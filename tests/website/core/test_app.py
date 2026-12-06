@@ -22,7 +22,8 @@ import json
 from fastapi.responses import PlainTextResponse
 from fastapi.testclient import TestClient
 
-from bundle.website.core.app import create_app
+from bundle.website.core import app as website_app
+from bundle.website.core.app import create_app, serve
 from bundle.website.core.manifest import SiteManifest
 from bundle.website.core.security import SELF_ONLY_CSP
 
@@ -133,3 +134,14 @@ def test_longest_route_override_wins(tmp_path):
         response = client.get("/docs/live/page")
 
     assert response.headers["Content-Security-Policy"] == "default-src 'self'"
+
+
+def test_serve_runs_the_site_on_the_requested_address(tmp_path, monkeypatch):
+    served = {}
+    monkeypatch.setattr(
+        website_app.uvicorn, "run", lambda app, host, port: served.update(title=app.title, host=host, port=port)
+    )
+
+    serve(SiteManifest(title="Served Site", static_path=tmp_path), host="0.0.0.0", port=8100)
+
+    assert served == {"title": "Served Site", "host": "0.0.0.0", "port": 8100}
