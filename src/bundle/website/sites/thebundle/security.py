@@ -52,3 +52,9 @@ EXCALIDRAW_CSP = "; ".join(
         "report-uri /csp-report",
     ]
 )
+
+# Excalidraw opens cross-origin windows, so the site does not isolate its opener.
+THEBUNDLE_SECURITY_HEADERS = {
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "strict-origin-when-cross-origin",
+}

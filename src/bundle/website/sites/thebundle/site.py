@@ -24,7 +24,7 @@ from __future__ import annotations
 from ...core.manifest import SiteManifest
 from ...core.static import default_components_path, default_static_path
 from .pages import initialize_pages
-from .security import EXCALIDRAW_CSP, THEBUNDLE_CSP
+from .security import EXCALIDRAW_CSP, THEBUNDLE_CSP, THEBUNDLE_SECURITY_HEADERS
 
 
 def site_manifest() -> SiteManifest:
@@ -36,4 +36,5 @@ def site_manifest() -> SiteManifest:
         initialize_pages=initialize_pages,
         content_security_policy=THEBUNDLE_CSP,
         route_content_security_policies={"/excalidraw": EXCALIDRAW_CSP},
+        security_headers=THEBUNDLE_SECURITY_HEADERS,
     )

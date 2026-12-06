@@ -27,7 +27,7 @@ from pathlib import Path
 
 from fastapi import FastAPI
 
-from .security import SELF_ONLY_CSP
+from .security import DEFAULT_SECURITY_HEADERS, SELF_ONLY_CSP
 
 InitializePages = Callable[[FastAPI], None]
 
@@ -44,3 +44,4 @@ class SiteManifest:
     initialize_pages: InitializePages | None = None
     content_security_policy: str = SELF_ONLY_CSP
     route_content_security_policies: Mapping[str, str] = field(default_factory=dict)
+    security_headers: Mapping[str, str] = field(default_factory=lambda: DEFAULT_SECURITY_HEADERS)
