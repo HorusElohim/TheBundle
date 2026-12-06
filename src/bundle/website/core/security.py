@@ -23,7 +23,8 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 
-from starlette.middleware.base import BaseHTTPMiddleware
+from starlette.datastructures import MutableHeaders
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 SELF_ONLY_CSP = "; ".join(
     [
@@ -43,11 +44,11 @@ SELF_ONLY_CSP = "; ".join(
 )
 
 
-class SecurityHeadersMiddleware(BaseHTTPMiddleware):
-    """Apply the site's CSP, or the longest matching route override, to every response."""
+class SecurityHeadersMiddleware:
+    """Apply the site's CSP, or the longest matching route override, to every HTTP response."""
 
-    def __init__(self, app, policy: str = SELF_ONLY_CSP, route_policies: Mapping[str, str] | None = None):
-        super().__init__(app)
+    def __init__(self, app: ASGIApp, policy: str = SELF_ONLY_CSP, route_policies: Mapping[str, str] | None = None):
+        self.app = app
         self.policy = policy
         self.route_policies = sorted((route_policies or {}).items(), key=lambda item: len(item[0]), reverse=True)
 
@@ -55,12 +56,18 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
         """Return the policy of the longest route prefix matching ``path``, else the site policy."""
         return next((policy for prefix, policy in self.route_policies if path.startswith(prefix)), self.policy)
 
-    async def dispatch(self, request, call_next):
-        """Attach CSP and baseline security headers to each response."""
-        response = await call_next(request)
-        policy = self.policy_for(request.url.path)
-        response.headers["Content-Security-Policy"] = policy
-        response.headers["Content-Security-Policy-Report-Only"] = policy
-        response.headers["X-Content-Type-Options"] = "nosniff"
-        response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
-        return response
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        policy = self.policy_for(scope["path"])
+
+        async def send_with_headers(message: Message) -> None:
+            if message["type"] == "http.response.start":
+                headers = MutableHeaders(scope=message)
+                headers["Content-Security-Policy"] = policy
+                headers["X-Content-Type-Options"] = "nosniff"
+                headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+            await send(message)
+
+        await self.app(scope, receive, send_with_headers)
