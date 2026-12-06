@@ -24,7 +24,7 @@ from __future__ import annotations
 from time import time
 
 import uvicorn
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 
@@ -86,20 +86,18 @@ def create_app(manifest: SiteManifest | None = None) -> FastAPI:
         name="components_static",
     )
 
-    # Serve favicon explicitly
-    @app.get("/favicon.ico", include_in_schema=False)
-    async def favicon():
-        """Return the favicon asset from the configured static root."""
-        return FileResponse(str(static_path / "favicon.ico"))
+    def serve_static_file(name: str, media_type: str | None = None):
+        """Serve ``name`` from the static root at the site root, or 404 when the site has none."""
+        path = static_path / name
 
-    # Serve site manifest explicitly
-    @app.get("/site.webmanifest", include_in_schema=False)
-    async def webmanifest():
-        """Return the PWA web manifest from the configured static root."""
-        return FileResponse(
-            str(static_path / "site.webmanifest"),
-            media_type="application/manifest+json",
-        )
+        @app.get(f"/{name}", include_in_schema=False)
+        async def static_file():
+            if not path.is_file():
+                raise HTTPException(status_code=404)
+            return FileResponse(path, media_type=media_type)
+
+    serve_static_file("favicon.ico")
+    serve_static_file("site.webmanifest", media_type="application/manifest+json")
 
     @app.api_route("/csp-report", methods=["POST", "REPORT"], include_in_schema=False)
     async def csp_report(request: Request):
