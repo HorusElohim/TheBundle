@@ -18,6 +18,7 @@
 # under the License.
 
 import json
+import logging
 
 from fastapi.responses import PlainTextResponse
 from fastapi.testclient import TestClient
@@ -145,3 +146,11 @@ def test_serve_runs_the_site_on_the_requested_address(tmp_path, monkeypatch):
     serve(SiteManifest(title="Served Site", static_path=tmp_path), host="0.0.0.0", port=8100)
 
     assert served == {"title": "Served Site", "host": "0.0.0.0", "port": 8100}
+
+
+def test_website_logs_go_through_the_host_logging_configuration():
+    app_logger = logging.getLogger(website_app.__name__)
+
+    assert app_logger.handlers == []
+    assert app_logger.propagate is True
+    assert app_logger.level == logging.NOTSET
