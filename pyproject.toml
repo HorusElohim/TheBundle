@@ -84,11 +84,11 @@ web = [
     "bleak>=0.22.1",
     "pyyaml",
 ]
+# website-core: what a third-party site needs (bundle.website.core); website adds TheBundle's own pages.
+website-core = ["fastapi", "uvicorn[standard]", "jinja2"]
 website = [
-    "fastapi",
-    "uvicorn[standard]",
+    "thebundle[website-core]",
     "websockets",
-    "jinja2",
     "httpx",
     "bleak>=0.22.1",
     "pyyaml",
