@@ -21,7 +21,7 @@ The app mounts:
 
 ## Install and run
 
-- Install website extras: `pip install -e ".[website]"`
+- Install website extras: `pip install -e ".[website]"` (TheBundle site) or `.[website-core]` (core only)
 - Start server: `bundle website site start bundle`
 - Open: `http://127.0.0.1:8000/`
 
@@ -183,8 +183,44 @@ Use these blocks instead of custom ad-hoc websocket loops when possible.
 
 ## Security and static serving notes
 
+- Each site declares its CSP in `SiteManifest`; TheBundle's policies live in `sites/thebundle/security.py`.
 - Component static mount only serves allowed static asset suffixes (`.css`, `.js`, `.mjs`, `.map`, fonts/images, etc.).
 - Python source files under `builtin/component/` are not exposed by `/components-static`.
+
+## Building a site in another project
+
+A site outside TheBundle needs only `thebundle[website-core]` (FastAPI, uvicorn, Jinja2):
+
+```python
+from pathlib import Path
+
+from fastapi import Request
+from fastapi.responses import HTMLResponse
+
+from bundle.website.core import SiteManifest, initialize_pages, serve
+from bundle.website.core.templating import PageModule, base_context
+
+SITE = Path(__file__).parent
+home = PageModule(SITE / "pages" / "home.py", "Home", href="/", template_paths=(SITE / "templates",))
+
+
+@home.router.get("/", response_class=HTMLResponse)
+async def index(request: Request):
+    return home.templates.TemplateResponse(request, "home.html", base_context(request))
+
+
+manifest = SiteManifest(
+    title="My Site",
+    static_path=SITE / "static",
+    initialize_pages=lambda app: initialize_pages(app, [home]),
+)
+serve(manifest, host="127.0.0.1", port=8100)
+```
+
+- `template_paths` holds the site's shared layout; page templates `{% extends "layout.html" %}`.
+- `static_path` must contain `favicon.ico` and `site.webmanifest`.
+- The default policy (`SELF_ONLY_CSP`) allows only the site's own origin. Widen it with
+  `content_security_policy=...`, or per route prefix with `route_content_security_policies={"/embed": ...}`.
 
 ## Excalidraw vendor workflow
 
