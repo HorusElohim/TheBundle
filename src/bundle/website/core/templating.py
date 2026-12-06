@@ -99,6 +99,8 @@ class PageModule:
 
     Holds both runtime objects (router, templates, logger) and page metadata
     (name, slug, href, description) so each page declares everything in one place.
+    ``template_paths`` adds site-wide template roots (for example a shared layout),
+    searched after the page's own templates and before TheBundle's base layout.
     """
 
     def __init__(
@@ -111,6 +113,7 @@ class PageModule:
         description: str = "",
         show_in_nav: bool = True,
         show_on_home: bool = True,
+        template_paths: Iterable[Path | str] = (),
     ) -> None:
         from fastapi import APIRouter
 
@@ -124,7 +127,7 @@ class PageModule:
         self.static_path = get_static_path(module_file)
         self.logger = get_logger(self.slug)
         self.router = APIRouter()
-        self.templates = create_templates(self.template_path)
+        self.templates = create_templates(self.template_path, *template_paths)
 
 
 __all__ = [
