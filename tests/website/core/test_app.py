@@ -26,7 +26,7 @@ from fastapi.testclient import TestClient
 from bundle.website.core import app as website_app
 from bundle.website.core.app import create_app, serve
 from bundle.website.core.manifest import SiteManifest
-from bundle.website.core.security import SELF_ONLY_CSP
+from bundle.website.core.security import DEFAULT_SECURITY_HEADERS, SELF_ONLY_CSP
 
 
 def test_create_app_uses_manifest_and_mounts_assets(tmp_path):
@@ -174,3 +174,23 @@ def test_csp_report_logs_at_most_the_report_limit(tmp_path, caplog):
     assert response.status_code == 204
     assert caplog.records
     assert all(len(record.getMessage()) <= len("CSP report: ") + website_app.CSP_REPORT_LOG_LIMIT for record in caplog.records)
+
+
+def test_site_sends_the_default_security_headers(tmp_path):
+    with TestClient(_site(tmp_path)) as client:
+        response = client.get("/home")
+
+    for name, value in DEFAULT_SECURITY_HEADERS.items():
+        assert response.headers[name] == value
+    assert "camera=()" in response.headers["Permissions-Policy"]
+    assert response.headers["Cross-Origin-Opener-Policy"] == "same-origin"
+
+
+def test_site_replaces_the_default_security_headers(tmp_path):
+    app = _site(tmp_path, security_headers={"X-Content-Type-Options": "nosniff"})
+
+    with TestClient(app) as client:
+        response = client.get("/home")
+
+    assert response.headers["X-Content-Type-Options"] == "nosniff"
+    assert "Permissions-Policy" not in response.headers

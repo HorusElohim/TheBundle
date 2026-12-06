@@ -22,6 +22,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from types import MappingProxyType
 
 from starlette.datastructures import MutableHeaders
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
@@ -43,12 +44,28 @@ SELF_ONLY_CSP = "; ".join(
     ]
 )
 
+DEFAULT_SECURITY_HEADERS: Mapping[str, str] = MappingProxyType(
+    {
+        "X-Content-Type-Options": "nosniff",
+        "Referrer-Policy": "strict-origin-when-cross-origin",
+        "Permissions-Policy": "camera=(), microphone=(), geolocation=(), payment=(), usb=()",
+        "Cross-Origin-Opener-Policy": "same-origin",
+    }
+)
+
 
 class SecurityHeadersMiddleware:
-    """Apply the site's CSP, or the longest matching route override, to every HTTP response."""
+    """Apply the site's headers and CSP (or the longest matching route override) to every HTTP response."""
 
-    def __init__(self, app: ASGIApp, policy: str = SELF_ONLY_CSP, route_policies: Mapping[str, str] | None = None):
+    def __init__(
+        self,
+        app: ASGIApp,
+        policy: str = SELF_ONLY_CSP,
+        route_policies: Mapping[str, str] | None = None,
+        headers: Mapping[str, str] = DEFAULT_SECURITY_HEADERS,
+    ):
         self.app = app
+        self.headers = headers
         self.policy = policy
         self.route_policies = sorted((route_policies or {}).items(), key=lambda item: len(item[0]), reverse=True)
 
@@ -65,9 +82,8 @@ class SecurityHeadersMiddleware:
         async def send_with_headers(message: Message) -> None:
             if message["type"] == "http.response.start":
                 headers = MutableHeaders(scope=message)
+                headers.update(self.headers)
                 headers["Content-Security-Policy"] = policy
-                headers["X-Content-Type-Options"] = "nosniff"
-                headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
             await send(message)
 
         await self.app(scope, receive, send_with_headers)

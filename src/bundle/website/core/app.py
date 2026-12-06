@@ -78,6 +78,7 @@ def create_app(manifest: SiteManifest | None = None) -> FastAPI:
         SecurityHeadersMiddleware,
         policy=resolved_manifest.content_security_policy,
         route_policies=resolved_manifest.route_content_security_policies,
+        headers=resolved_manifest.security_headers,
     )
 
     app.mount(static_mount_path, StaticFiles(directory=str(static_path)), name="static")
