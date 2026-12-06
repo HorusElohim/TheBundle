@@ -21,11 +21,13 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
-from dataclasses import dataclass
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from fastapi import FastAPI
+
+from .security import SELF_ONLY_CSP
 
 InitializePages = Callable[[FastAPI], None]
 
@@ -40,3 +42,5 @@ class SiteManifest:
     static_path: Path | None = None
     components_path: Path | None = None
     initialize_pages: InitializePages | None = None
+    content_security_policy: str = SELF_ONLY_CSP
+    route_content_security_policies: Mapping[str, str] = field(default_factory=dict)

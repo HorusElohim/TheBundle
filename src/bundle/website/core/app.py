@@ -72,7 +72,11 @@ def create_app(manifest: SiteManifest | None = None) -> FastAPI:
     app.state.asset_version = str(int(time()))
     app.state.static_mount_path = static_mount_path
     app.state.components_mount_path = components_mount_path
-    app.add_middleware(SecurityHeadersMiddleware)
+    app.add_middleware(
+        SecurityHeadersMiddleware,
+        policy=resolved_manifest.content_security_policy,
+        route_policies=resolved_manifest.route_content_security_policies,
+    )
 
     app.mount(static_mount_path, StaticFiles(directory=str(static_path)), name="static")
     app.mount(

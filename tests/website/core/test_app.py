@@ -24,6 +24,7 @@ from fastapi.testclient import TestClient
 
 from bundle.website.core.app import create_app
 from bundle.website.core.manifest import SiteManifest
+from bundle.website.core.security import SELF_ONLY_CSP
 
 
 def test_create_app_uses_manifest_and_mounts_assets(tmp_path):
@@ -86,3 +87,49 @@ def test_create_app_uses_manifest_and_mounts_assets(tmp_path):
             headers={"content-type": "application/csp-report"},
         )
         assert csp_raw.status_code == 204
+
+
+def _site(tmp_path, **manifest_fields):
+    static_dir = tmp_path / "static"
+    static_dir.mkdir()
+
+    def initialize_pages(app):
+        @app.get("/{path:path}", response_class=PlainTextResponse)
+        async def any_page(path: str):
+            return path
+
+    return create_app(SiteManifest(static_path=static_dir, initialize_pages=initialize_pages, **manifest_fields))
+
+
+def test_site_without_a_policy_allows_only_its_own_origin(tmp_path):
+    with TestClient(_site(tmp_path)) as client:
+        response = client.get("/home")
+
+    assert response.headers["Content-Security-Policy"] == SELF_ONLY_CSP
+
+
+def test_site_policy_applies_to_every_route_without_an_override(tmp_path):
+    app = _site(
+        tmp_path,
+        content_security_policy="default-src 'self'; img-src https://cdn.example",
+        route_content_security_policies={"/embed": "default-src https://embed.example"},
+    )
+
+    with TestClient(app) as client:
+        page = client.get("/home")
+        embed = client.get("/embed/frame")
+
+    assert page.headers["Content-Security-Policy"] == "default-src 'self'; img-src https://cdn.example"
+    assert embed.headers["Content-Security-Policy"] == "default-src https://embed.example"
+
+
+def test_longest_route_override_wins(tmp_path):
+    app = _site(
+        tmp_path,
+        route_content_security_policies={"/docs": "default-src 'none'", "/docs/live": "default-src 'self'"},
+    )
+
+    with TestClient(app) as client:
+        response = client.get("/docs/live/page")
+
+    assert response.headers["Content-Security-Policy"] == "default-src 'self'"
