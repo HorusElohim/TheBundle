@@ -20,6 +20,7 @@
 from click.testing import CliRunner
 
 from bundle.website import cli as website_cli
+from bundle.website.core import app as website_app
 
 
 def test_website_cli_exposes_site_group():
@@ -37,7 +38,7 @@ def test_website_site_start_bundle_invokes_uvicorn(monkeypatch):
         captured["port"] = port
         captured["title"] = app.title
 
-    monkeypatch.setattr(website_cli.uvicorn, "run", fake_run)
+    monkeypatch.setattr(website_app.uvicorn, "run", fake_run)
 
     runner = CliRunner()
     result = runner.invoke(

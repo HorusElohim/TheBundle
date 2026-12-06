@@ -23,6 +23,7 @@ from __future__ import annotations
 
 from time import time
 
+import uvicorn
 from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
@@ -129,3 +130,9 @@ def create_app(manifest: SiteManifest | None = None) -> FastAPI:
         resolved_manifest.initialize_pages(app)
 
     return app
+
+
+def serve(manifest: SiteManifest, *, host: str = "127.0.0.1", port: int = 8000) -> None:
+    """Run the site described by ``manifest`` until the server is stopped."""
+    WEB_LOGGER.info("running %s on http://%s:%s", manifest.title, host, port)
+    uvicorn.run(create_app(manifest), host=host, port=port)

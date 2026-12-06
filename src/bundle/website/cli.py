@@ -23,11 +23,10 @@ import sys
 from pathlib import Path
 
 import rich_click as click
-import uvicorn
 
 from bundle.core import logger, process, tracer
 
-from .core import create_app
+from .core import serve
 from .core.static import website_root
 
 log = logger.get_logger(__name__)
@@ -83,11 +82,7 @@ def site():
 @tracer.Sync.decorator.call_raise
 def site_start(name: str, host: str, port: int):
     """Start a website site by name."""
-    site_name = name.lower()
-    log.debug("creating the FastAPI app for site: %s", site_name)
-    app = create_app(manifest=_SITE_MANIFESTS[site_name]())
-    log.info(f"running on http://{host}:{port}")
-    uvicorn.run(app, host=host, port=port)
+    serve(_SITE_MANIFESTS[name.lower()](), host=host, port=port)
 
 
 @website.command()
