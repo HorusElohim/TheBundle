@@ -8,7 +8,7 @@
 
 ## Build, Test, and Development Commands
 - `pip install -e ".[test]"` installs the project with test tooling.
-- `pip install -e ".[website]"` installs optional web dependencies.
+- `pip install -e ".[website]"` installs optional web dependencies; `.[website-core]` installs only what `bundle.website.core` needs.
 - `pytest` runs the suite; use `pytest tests/pybind -k pkgconfig` to scope to a module.
 - `python -m build` builds sdist/wheel artifacts for distribution.
 
@@ -34,7 +34,7 @@
 
 ## Website Architecture
 - Layout: `website/core/` (framework), `website/builtin/` (built-in components), `website/sites/` (site implementations), `website/vendor/` (third-party).
-- Sites use `SiteManifest` to register pages via `initialize_pages(app, [...])`.
+- Sites use `SiteManifest` to register pages via `initialize_pages(app, [...])` and declare their CSP; `serve(manifest, host=, port=)` runs a site.
 - Pages use `PageModule(__file__, name=..., slug=..., ...)` to encapsulate router, logger, templates, and metadata.
 - Components are page-scoped: instantiate in the page module, attach with `components.attach_routes(page.router, *COMPONENTS)`.
 - Each component is atomic and folder-local: `component.py`, `template.html`, optional CSS/JS.
