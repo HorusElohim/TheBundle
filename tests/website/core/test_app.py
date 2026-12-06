@@ -154,3 +154,9 @@ def test_website_logs_go_through_the_host_logging_configuration():
     assert app_logger.handlers == []
     assert app_logger.propagate is True
     assert app_logger.level == logging.NOTSET
+
+
+def test_site_without_favicon_or_web_manifest_answers_not_found(tmp_path):
+    with TestClient(_site(tmp_path)) as client:
+        assert client.get("/favicon.ico").status_code == 404
+        assert client.get("/site.webmanifest").status_code == 404
