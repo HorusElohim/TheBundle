@@ -35,6 +35,7 @@ from .security import SecurityHeadersMiddleware
 from .static import ComponentStaticFiles, default_components_path, default_static_path
 
 WEB_LOGGER = get_logger(__name__)
+CSP_REPORT_LOG_LIMIT = 2048
 
 
 def _default_manifest() -> SiteManifest:
@@ -101,27 +102,13 @@ def create_app(manifest: SiteManifest | None = None) -> FastAPI:
 
     @app.api_route("/csp-report", methods=["POST", "REPORT"], include_in_schema=False)
     async def csp_report(request: Request):
-        """Accept CSP violation reports and log them for inspection."""
-        try:
-            payload = await request.json()
-        except Exception:
-            raw = await request.body()
-            WEB_LOGGER.warning(
-                "CSP report (non-json): %s",
-                raw[:2048].decode("utf-8", errors="replace"),
-            )
-            return Response(status_code=204)
-
-        reports = []
-        if isinstance(payload, list):
-            reports = payload
-        elif isinstance(payload, dict):
-            reports = [payload.get("csp-report", payload)]
-        else:
-            reports = [payload]
-
-        for report in reports:
-            WEB_LOGGER.warning("CSP report: %s", report)
+        """Log the start of a CSP violation report; anyone can post here, so the size is capped."""
+        report = b""
+        async for chunk in request.stream():
+            report += chunk
+            if len(report) >= CSP_REPORT_LOG_LIMIT:
+                break
+        WEB_LOGGER.warning("CSP report: %s", report[:CSP_REPORT_LOG_LIMIT].decode("utf-8", errors="replace"))
         return Response(status_code=204)
 
     if resolved_manifest.initialize_pages:
