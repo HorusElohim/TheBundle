@@ -160,3 +160,17 @@ def test_site_without_favicon_or_web_manifest_answers_not_found(tmp_path):
     with TestClient(_site(tmp_path)) as client:
         assert client.get("/favicon.ico").status_code == 404
         assert client.get("/site.webmanifest").status_code == 404
+
+
+def test_csp_report_logs_at_most_the_report_limit(tmp_path, caplog):
+    app_logger = logging.getLogger(website_app.__name__)
+    app_logger.addHandler(caplog.handler)
+    try:
+        with TestClient(_site(tmp_path)) as client:
+            response = client.post("/csp-report", json={"csp-report": {"blocked-uri": "x" * 200_000}})
+    finally:
+        app_logger.removeHandler(caplog.handler)
+
+    assert response.status_code == 204
+    assert caplog.records
+    assert all(len(record.getMessage()) <= len("CSP report: ") + website_app.CSP_REPORT_LOG_LIMIT for record in caplog.records)
