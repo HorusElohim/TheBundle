@@ -28,13 +28,13 @@ from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from bundle.core.logger import setup_root_logger
+from bundle.core.logger import get_logger
 
 from .manifest import SiteManifest
 from .security import SecurityHeadersMiddleware
 from .static import ComponentStaticFiles, default_components_path, default_static_path
 
-WEB_LOGGER = setup_root_logger(__name__, level=10)
+WEB_LOGGER = get_logger(__name__)
 
 
 def _default_manifest() -> SiteManifest:
