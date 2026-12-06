@@ -183,7 +183,7 @@ Use these blocks instead of custom ad-hoc websocket loops when possible.
 
 ## Security and static serving notes
 
-- Each site declares its CSP in `SiteManifest`; TheBundle's policies live in `sites/thebundle/security.py`.
+- Each site declares its CSP and security headers in `SiteManifest`; TheBundle's live in `sites/thebundle/security.py`.
 - Component static mount only serves allowed static asset suffixes (`.css`, `.js`, `.mjs`, `.map`, fonts/images, etc.).
 - Python source files under `builtin/component/` are not exposed by `/components-static`.
 
@@ -221,6 +221,9 @@ serve(manifest, host="127.0.0.1", port=8100)
 - `static_path` must contain `favicon.ico` and `site.webmanifest`.
 - The default policy (`SELF_ONLY_CSP`) allows only the site's own origin. Widen it with
   `content_security_policy=...`, or per route prefix with `route_content_security_policies={"/embed": ...}`.
+- `DEFAULT_SECURITY_HEADERS` (nosniff, referrer, Permissions-Policy, Cross-Origin-Opener-Policy) is sent on
+  every response; replace the set with `security_headers=...`.
+- Logging follows the host application's `bundle` logger configuration.
 
 ## Excalidraw vendor workflow
 
