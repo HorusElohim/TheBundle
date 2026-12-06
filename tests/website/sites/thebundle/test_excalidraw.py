@@ -29,3 +29,9 @@ def test_excalidraw_page_and_assets(client):
     script = client.get("/excalidraw/app.js")
     assert script.status_code == HTTPStatus.OK
     assert "excalidraw-web/index.html" in script.text
+
+
+def test_excalidraw_loads_its_drawing_assets_from_the_cdn(client):
+    response = client.get("/excalidraw")
+
+    assert "https://excalidraw.nyc3.cdn.digitaloceanspaces.com" in response.headers["Content-Security-Policy"]
