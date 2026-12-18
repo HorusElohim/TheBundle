@@ -17,8 +17,9 @@
 # specific language governing permissions and limitations
 # under the License.
 
-"""Local-first production monitoring and orchestration."""
+"""Live, read-only telemetry of the GPU host that serves Studio."""
 
-from .monitor import StudioMonitor, StudioSnapshot
+from .hub import StudioHub, StudioSettings
+from .telemetry import ComfyState, GPUSample, HostSample, StudioSnapshot, WorkerState
 
-__all__ = ["StudioMonitor", "StudioSnapshot"]
+__all__ = ["ComfyState", "GPUSample", "HostSample", "StudioHub", "StudioSettings", "StudioSnapshot", "WorkerState"]

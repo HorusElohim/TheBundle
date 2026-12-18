@@ -1,37 +1,47 @@
 # TheBundle Studio
 
-An independent private control-plane site for a hybrid local/cloud production pipeline. The first release is intentionally read-only. It reports control-node resources, GPU worker telemetry, the local ComfyUI queue and installed diffusion models/checkpoints. It never submits jobs, runs arbitrary browser commands, downloads models or invokes paid providers.
+A private, read-only control plane for the GPU host it runs on: live GPU, host and ComfyUI telemetry over a
+WebSocket. It never submits jobs, downloads models or calls paid providers.
 
 ## Run
 
-Install `thebundle[website-core]` from the checkout. Configure the SSH alias of the GPU worker (optional, using your existing trusted SSH configuration):
+Install `thebundle[website-core]` on the GPU host and start the site:
 
 ```sh
-export BUNDLE_STUDIO_WORKER_SSH=atlas
 bundle website site start studio --host 127.0.0.1 --port 8100
 ```
 
-Open `http://127.0.0.1:8100/` for the dashboard or `/api/status` for typed JSON telemetry. Refresh manually for current measurements. If the SSH alias is not set, worker telemetry is reported as not configured. If unavailable, the UI never invents GPU or queue statistics. The `Jetson` and `Atlas` labels describe the intended home-lab deployment; local metrics refer to whichever host actually serves Studio.
+`/` is the dashboard; `/ws/telemetry` streams a `StudioSnapshot` JSON each time a source changes;
+`/api/status` returns one snapshot in which every source has answered, for scripts.
 
-## Private GPU connection
+| Variable | Default | Meaning |
+|---|---|---|
+| `BUNDLE_STUDIO_NODE_NAME` | the hostname | Name shown for this host |
+| `BUNDLE_STUDIO_COMFY_PORT` | `8188` | ComfyUI port on this host's loopback |
 
-Start ComfyUI on the GPU worker using a loopback-only listener, then establish a tunnel from the Studio host using the existing authenticated SSH relationship:
+## How it works
 
-```sh
-ssh -N -o BatchMode=yes -o ExitOnForwardFailure=yes -o StrictHostKeyChecking=yes \
-    -L 127.0.0.1:8188:127.0.0.1:8188 atlas
-```
+- **One set of sources for every viewer** (`bundle.studio.StudioHub`). They start with the first viewer and stop
+  with the last one, so an unwatched Studio spawns nothing. Each viewer holds only the latest snapshot: a slow
+  client skips stale ones instead of queueing them.
+- **GPU**: a single `nvidia-smi --query-gpu=... --loop-ms=1000` process, read line by line through
+  `bundle.core.process.ProcessStream` with bounded output. A failed stream restarts with back-off (2 s to 60 s)
+  and the outage is logged once.
+- **Host**: CPU load from `/proc/stat`, memory from `/proc/meminfo`, storage of the home directory.
+- **ComfyUI**: `GET /prompt` on `127.0.0.1` only (bounded, no redirects); the model inventory is read once each
+  time ComfyUI comes online. Workflow payloads are never read.
+- **Never invented**: a value nobody measured is `null` and renders as `—`; charts break where samples are
+  missing; timestamps come from the server. A restarted stream never replays the previous session's values.
 
-If another local port is required, set `BUNDLE_STUDIO_COMFY_PORT` accordingly. The monitor always connects directly to `127.0.0.1` and never accepts a destination from browser input. It queries only `/prompt`, `/models/diffusion_models`, and `/models/checkpoints` via GET. Existing SSH authentication and verified host keys are required. No credentials are stored by Studio.
+## Security
 
-The repository also contains `pods/pods/ai/comfyui`. Before using it remotely, review and override its published port (bind it only to `127.0.0.1`), `INSTALL_CUSTOM_NODES=0`, and CUDA/ComfyUI version pins. Do not start Docker or change firewall settings remotely without a separate operator-approved plan. A native isolated installation can use the same Studio interface.
-
-## Remote access
-
-Studio defaults to loopback. On a host with a verified WireGuard connection, bind **only** to the host's WireGuard interface address, using `--host <VPN_ADDRESS> --port 8100`. The Studio CLI rejects wildcard and public addresses. Do not publish this port on the router or mount this site into a publicly exposed reverse proxy. The MVP has no application-level login; the private VPN and host firewall are its security boundary. Restrict access to trusted peers. Keep the existing SSH access as a fallback. Deployment and service persistence are separate operator tasks.
+There is no application login: the network is the boundary. The CLI refuses wildcard and public bind addresses.
+Bind to loopback, or to a private address that only trusted peers reach (for example through WireGuard, with a
+host firewall that admits only them). The WebSocket refuses other origins, so a page on another site cannot read
+the stream from a peer's browser. Never publish the port on a router or behind a public reverse proxy.
 
 ## Next increments
 
-1. Local ComfyUI installation and a reproducible native workflow benchmark.
+1. A local ComfyUI installation and a reproducible native workflow benchmark.
 2. Typed workflow submission, durable job tracking and private asset delivery.
-3. Provider adapters and explicit approvals for any paid job.
+3. Provider adapters with explicit approval for any paid job.

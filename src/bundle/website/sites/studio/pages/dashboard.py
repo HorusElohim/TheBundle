@@ -17,34 +17,67 @@
 # specific language governing permissions and limitations
 # under the License.
 
-"""Server-rendered Studio dashboard and typed telemetry API."""
+"""Studio dashboard: a static shell fed by a live telemetry websocket, plus a one-shot status API."""
 
-from fastapi import Request
+import asyncio
+from urllib.parse import urlsplit
+
+from fastapi import Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import HTMLResponse
+from starlette.requests import HTTPConnection
 
-from bundle.studio import StudioMonitor, StudioSnapshot
-from bundle.studio.monitor import GIB
+from bundle.studio import StudioHub, StudioSnapshot
 from bundle.website.core.templating import PageModule, base_context
 
 page = PageModule(__file__, "Studio", href="/")
 
 
-def get_snapshot() -> StudioSnapshot:
-    """Construct the monitor from host configuration, not browser input."""
-    return StudioMonitor.from_env().snapshot()
+def hub(connection: HTTPConnection) -> StudioHub:
+    return connection.app.state.studio_hub
+
+
+def same_origin(websocket: WebSocket) -> bool:
+    """Browsers always send Origin: refuse pages of other sites reading the stream (CSWSH)."""
+    origin = websocket.headers.get("origin")
+    return origin is None or urlsplit(origin).netloc == websocket.headers.get("host")
 
 
 @page.router.get("/", response_class=HTMLResponse)
-def dashboard(request: Request) -> HTMLResponse:
-    """Render current observations; a manual refresh requests a new snapshot."""
-    return page.templates.TemplateResponse(
-        request,
-        "dashboard.html",
-        base_context(request, {"snapshot": get_snapshot(), "gib": GIB}),
-    )
+async def dashboard(request: Request) -> HTMLResponse:
+    return page.templates.TemplateResponse(request, "dashboard.html", base_context(request))
 
 
 @page.router.get("/api/status", response_model=StudioSnapshot)
-def status() -> StudioSnapshot:
-    """Return telemetry only: this site has no execution or proxy endpoint."""
-    return get_snapshot()
+async def status(request: Request) -> StudioSnapshot:
+    """One settled snapshot, for scripts; the dashboard uses the websocket."""
+    return await hub(request).settled_snapshot()
+
+
+async def _send_snapshots(websocket: WebSocket, viewer: asyncio.Queue[StudioSnapshot]) -> None:
+    while True:
+        await websocket.send_text((await viewer.get()).model_dump_json())
+
+
+async def _until_closed(websocket: WebSocket) -> None:
+    """The client only listens; its next message is the close, which must stop the sources at once."""
+    while (await websocket.receive())["type"] != "websocket.disconnect":
+        pass
+
+
+@page.router.websocket("/ws/telemetry")
+async def telemetry(websocket: WebSocket) -> None:
+    if not same_origin(websocket):
+        await websocket.close(code=1008)
+        return
+    await websocket.accept()
+    async with hub(websocket).watch() as viewer:
+        tasks = [asyncio.create_task(_send_snapshots(websocket, viewer)), asyncio.create_task(_until_closed(websocket))]
+        try:
+            done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            for task in tasks:
+                task.cancel()
+    for task in done:
+        error = task.exception()
+        if error is not None and not isinstance(error, (WebSocketDisconnect, OSError)):
+            raise error

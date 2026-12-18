@@ -23,20 +23,23 @@ from pathlib import Path
 
 from fastapi import FastAPI
 
+from bundle.studio import StudioHub, StudioSettings
+
 from ...core import SiteManifest, initialize_pages
 from ...core.security import DEFAULT_SECURITY_HEADERS
 from .pages import dashboard
 
 
-def _initialize(app: FastAPI) -> None:
-    initialize_pages(app, [dashboard.page])
+def site_manifest(settings: StudioSettings | None = None) -> SiteManifest:
+    """Return the Studio manifest; `settings` defaults to the host's environment."""
 
+    def initialize(app: FastAPI) -> None:
+        app.state.studio_hub = StudioHub(settings or StudioSettings.from_env())
+        initialize_pages(app, [dashboard.page])
 
-def site_manifest() -> SiteManifest:
-    """Return a self-contained, read-only Studio site manifest."""
     return SiteManifest(
         title="TheBundle Studio",
         static_path=Path(__file__).parent / "static",
-        initialize_pages=_initialize,
+        initialize_pages=initialize,
         security_headers={**DEFAULT_SECURITY_HEADERS, "Cache-Control": "no-store"},
     )
