@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#101114">
+  <link rel="stylesheet" href="{{ url_for('static', path='studio.css') }}?v={{ asset_version }}">
+  <link rel="manifest" href="{{ url_for('static', path='site.webmanifest') }}">
+  <title>TheBundle Studio</title>
+</head>
+<body>
+  {% macro status(value) %}
+    <span class="status {{ value }}"><span class="dot"></span>{% if value == 'online' %}Online{% elif value == 'not_configured' %}Not configured{% else %}Unavailable{% endif %}</span>
+  {% endmacro %}
+  {% macro size(value, unit=gib) %}{{ '%.1f'|format(value / unit) ~ ' GiB' if value is not none else '—' }}{% endmacro %}
+  <main class="shell">
+    <header class="topbar">
+      <div class="brand"><span class="mark" aria-hidden="true">∞</span><span>TheBundle <strong>Studio</strong></span></div>
+      <a class="refresh" href="/" aria-label="Refresh system status">Refresh <span aria-hidden="true">↻</span></a>
+    </header>
+    <section class="heading">
+      <div><h1>Overview</h1><p class="subtitle">Local compute &amp; production status.</p></div>
+      <p class="timestamp"><span class="dot"></span> {{ snapshot.observed_at.strftime('%H:%M:%S UTC') }}</p>
+    </section>
+    <section class="infrastructure" aria-label="Infrastructure">
+      <article class="panel control">
+        <div class="panel-top"><div><p class="eyebrow">Control node</p><h2>Jetson</h2></div>{{ status('online') }}</div>
+        <p class="metric">{{ snapshot.control.cpu_count if snapshot.control.cpu_count is not none else '—' }}<span> CPU cores</span></p>
+        <div class="metric-row"><span>Memory available</span><strong>{{ size(snapshot.control.ram_available_bytes) }} / {{ size(snapshot.control.ram_total_bytes) }}</strong></div>
+        {% if snapshot.control.ram_total_bytes and snapshot.control.ram_available_bytes is not none %}<meter aria-label="Control node memory available" min="0" max="{{ snapshot.control.ram_total_bytes }}" value="{{ snapshot.control.ram_available_bytes }}"></meter>{% endif %}
+        <div class="metric-row"><span>Storage free</span><strong>{{ size(snapshot.control.disk_free_bytes) }} / {{ size(snapshot.control.disk_total_bytes) }}</strong></div>
+        {% if snapshot.control.disk_total_bytes %}<meter aria-label="Control node storage free" min="0" max="{{ snapshot.control.disk_total_bytes }}" value="{{ snapshot.control.disk_free_bytes }}"></meter>{% endif %}
+      </article>
+      <article class="panel worker">
+        <div class="panel-top"><div><p class="eyebrow">GPU worker</p><h2>Atlas</h2></div>{{ status(snapshot.worker.status) }}</div>
+        {% if snapshot.worker.gpus %}
+          {% for gpu in snapshot.worker.gpus %}
+          <div class="gpu">
+            <p class="gpu-name">{{ gpu.name }}</p>
+            <div class="metric-row"><span>VRAM used</span><strong>{{ size(gpu.memory_used_mib, 1024) }} / {{ size(gpu.memory_total_mib, 1024) }}</strong></div>
+            {% if gpu.memory_total_mib and gpu.memory_used_mib is not none %}<meter aria-label="GPU memory used" min="0" max="{{ gpu.memory_total_mib }}" value="{{ gpu.memory_used_mib }}"></meter>{% endif %}
+            <div class="mini-metrics"><div><p>GPU load</p><strong>{{ (gpu.utilization_pct ~ '%') if gpu.utilization_pct is not none else '—' }}</strong></div><div><p>Temperature</p><strong>{{ (gpu.temperature_c ~ ' °C') if gpu.temperature_c is not none else '—' }}</strong></div></div>
+          </div>
+          {% endfor %}
+        {% else %}
+          <p class="empty">{% if snapshot.worker.status == 'not_configured' %}Set the worker SSH alias on the Studio host.{% else %}GPU telemetry could not be collected. Check the SSH connection and NVIDIA driver.{% endif %}</p>
+        {% endif %}
+      </article>
+    </section>
+    <section class="production" aria-label="Production">
+      <article class="panel engine">
+        <div class="panel-top"><div><p class="eyebrow">Local generation</p><h2>ComfyUI</h2></div>{{ status(snapshot.comfy.status) }}</div>
+        <p class="metric">{{ snapshot.comfy.queue_remaining if snapshot.comfy.queue_remaining is not none else '—' }}<span> Active &amp; queued jobs</span></p>
+        {% if snapshot.comfy.status == 'unavailable' %}<p class="empty">Start the worker and its private SSH tunnel to view the queue.</p>{% endif %}
+        <div class="engine-footer"><span class="dot quiet"></span> Read-only monitoring</div>
+      </article>
+      <article class="panel models">
+        <div class="panel-top"><div><p class="eyebrow">Model library</p><h2>Installed models</h2></div><span class="count">{{ snapshot.comfy.models|length if snapshot.comfy.models is not none else '—' }}</span></div>
+        {% if snapshot.comfy.models %}<ul class="model-list">{% for model in snapshot.comfy.models %}<li>{{ model }}</li>{% endfor %}</ul>
+        {% elif snapshot.comfy.models is not none %}<p class="empty">No diffusion models or checkpoints installed.</p>
+        {% else %}<p class="empty">Model inventory will appear when the local engine is connected.</p>{% endif %}
+      </article>
+    </section>
+    <footer><span>TheBundle Studio</span><span>Private infrastructure · <a href="/api/status">Status API</a></span></footer>
+  </main>
+</body>
+</html>
