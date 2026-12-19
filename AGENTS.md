@@ -47,6 +47,8 @@
 - Each pod is a folder under `pods/pods/` containing a `docker-compose.yml` (required for discovery).
 - CLI: `bundle pods list|status|build|run|down|logs [pod_name]`.
 - Root path via `--pods-root` flag or `BUNDLE_PODS_ROOT` env var.
+- `PodManager.state(pod)` is the one typed lifecycle (`PodState`: absent/stopped/starting/running/healthy/unhealthy/failing); `bundle pods status` and Studio both read it.
+- Pod defaults: publish ports on `127.0.0.1` (Docker bypasses ufw), pin image inputs as build args, declare a `HEALTHCHECK`, keep data in a configurable bind mount, make third-party code opt-in.
 
 ## Coding Vibes
 - Less code for the same result is always better. Elegant minimalism: fewer moving parts, clearer intent.
