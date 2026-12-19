@@ -43,6 +43,7 @@ TEMPLATES = {
         "267:258/value": ("int", "Height"),
         "267:225/value": ("int", "Duration"),
         "75/filename_prefix": ("string", "Save Video · filename_prefix"),
+        "267:247/text": ("text", "CLIP Text Encode (Prompt) · negative"),  # its title does not say so; its link does
     },
     "video_wan2_2_14B_t2v": {
         "128:89/text": ("text", "CLIP Text Encode (Positive Prompt)"),
@@ -51,6 +52,7 @@ TEMPLATES = {
         "128:74/height": ("int", "Empty Hunyuan Video 1.0 Latent · height"),
         "128:126/value": ("float", "Float (Duration)"),
         "80/filename_prefix": ("string", "Save Video · filename_prefix"),
+        "128:72/text": ("text", "CLIP Text Encode (Negative Prompt)"),
     },
 }
 
@@ -68,7 +70,7 @@ def test_controls_of_the_shipped_templates(name):
         assert (controls[key].kind, controls[key].label) == (kind, label)
     node, _, field = next(iter(TEMPLATES[name])).rpartition("/")
     assert controls[f"{node}/{field}"].default == api[node]["inputs"][field]
-    assert next(iter(controls.values())).kind == "text" and "Negative" not in next(iter(controls.values())).label
+    assert next(iter(controls)) == next(iter(TEMPLATES[name]))  # the prompt leads the form, negative prompts trail
     # Wan's second sampler adds no noise, so its seed is not a control.
     assert "128:78/noise_seed" not in controls
 

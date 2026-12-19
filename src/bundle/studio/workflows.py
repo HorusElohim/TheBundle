@@ -105,7 +105,7 @@ def parse_graph(document: Any) -> dict[str, Any] | None:
     return document
 
 
-def _control(node_id: str, node: dict, name: str, value: Any) -> Control | None:
+def _control(node_id: str, node: dict, name: str, value: Any, negative: bool) -> Control | None:
     """The form field for one literal input, if it is a prompt, seed, size, frame count or filename prefix."""
     kind: ControlKind | None = None
     class_type, title = node["class_type"], node.get("_meta", {}).get("title") or node["class_type"]
@@ -123,16 +123,27 @@ def _control(node_id: str, node: dict, name: str, value: Any) -> Control | None:
     if kind is None:
         return None
     label = title if name in {"text", "value"} else f"{title} · {name}"
+    if kind == "text" and negative and "negative" not in label.lower():
+        label = f"{label} · negative"
     return Control(key=f"{node_id}/{name}", node=node_id, input=name, label=label, kind=kind, default=value)
 
 
 def detect_controls(api: dict[str, Any]) -> list[Control]:
-    """The controllable inputs of an API prompt: prompts (negative last), seeds, sizes and frames, the output prefix."""
+    """The controllable inputs of an API prompt: prompts (negative last), seeds, sizes and frames, the output prefix.
+
+    A prompt is negative when its node feeds a `negative` input, whatever its title says.
+    """
+    negatives = {
+        value[0]
+        for node in api.values()
+        for name, value in node["inputs"].items()
+        if name == "negative" and isinstance(value, list)
+    }
     controls = [
         control
         for node_id, node in api.items()
         for name, value in node["inputs"].items()
-        if not isinstance(value, list) and (control := _control(node_id, node, name, value))
+        if not isinstance(value, list) and (control := _control(node_id, node, name, value, node_id in negatives))
     ]
     return sorted(controls, key=lambda control: (KIND_ORDER[control.kind], "negative" in control.label.lower()))
 
