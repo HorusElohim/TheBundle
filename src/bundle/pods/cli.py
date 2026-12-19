@@ -110,12 +110,15 @@ async def list_pods(ctx: click.Context) -> None:
 @click.pass_context
 @tracer.Sync.decorator.call_raise
 async def status(ctx: click.Context, pod_name: str) -> None:
-    """Show docker compose status for a pod."""
+    """Show a pod's lifecycle status and its containers."""
     mgr = _get_manager(ctx)
-    pod = mgr.get(pod_name)
-    result = await mgr.status(pod)
-    output = result.stdout.strip() if result.stdout.strip() else "No compose status output."
-    log.info("%s", output)
+    state = await mgr.state(mgr.get(pod_name))
+    table = Table(title=f"{state.pod}: {state.status}", title_style="bold cyan")
+    for column in ("Container", "State", "Health", "Status", "Ports"):
+        table.add_column(column)
+    for container in state.containers:
+        table.add_row(container.name, container.state, container.health or "-", container.status, "\n".join(container.ports))
+    Console().print(table)
 
 
 @pods.command("build")
