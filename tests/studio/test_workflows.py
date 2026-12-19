@@ -1,0 +1,144 @@
+# Copyright 2026 HorusElohim
+#
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+
+"""The workflow library on the shipped LTX-2.3 and Wan 2.2 templates: parsed only, nothing runs."""
+
+import json
+
+import pytest
+
+from bundle.studio.graph import graph_for, widget_slots
+from bundle.studio.hub import SEED_WORKFLOWS
+from bundle.studio.workflows import (
+    EXPORT_HINT,
+    WorkflowError,
+    WorkflowLibrary,
+    apply_values,
+    detect_controls,
+    parse_api,
+    resolve_seeds,
+)
+
+TEMPLATES = {
+    "video_ltx2_3_t2v": {
+        "267:266/value": ("text", "Prompt"),
+        "267:237/noise_seed": ("seed", "RandomNoise · noise_seed"),
+        "267:257/value": ("int", "Width"),
+        "267:258/value": ("int", "Height"),
+        "267:225/value": ("int", "Duration"),
+        "75/filename_prefix": ("string", "Save Video · filename_prefix"),
+    },
+    "video_wan2_2_14B_t2v": {
+        "128:89/text": ("text", "CLIP Text Encode (Positive Prompt)"),
+        "128:81/noise_seed": ("seed", "KSampler (Advanced) · noise_seed"),
+        "128:74/width": ("int", "Empty Hunyuan Video 1.0 Latent · width"),
+        "128:74/height": ("int", "Empty Hunyuan Video 1.0 Latent · height"),
+        "128:126/value": ("float", "Float (Duration)"),
+        "80/filename_prefix": ("string", "Save Video · filename_prefix"),
+    },
+}
+
+
+def template(name: str) -> tuple[dict, dict]:
+    read = lambda suffix: json.loads((SEED_WORKFLOWS / f"{name}{suffix}").read_text(encoding="utf-8"))  # noqa: E731
+    return read(".api.json"), read(".json")
+
+
+@pytest.mark.parametrize("name", TEMPLATES)
+def test_controls_of_the_shipped_templates(name):
+    api, _ = template(name)
+    controls = {control.key: control for control in detect_controls(api)}
+    for key, (kind, label) in TEMPLATES[name].items():
+        assert (controls[key].kind, controls[key].label) == (kind, label)
+    node, _, field = next(iter(TEMPLATES[name])).rpartition("/")
+    assert controls[f"{node}/{field}"].default == api[node]["inputs"][field]
+    assert next(iter(controls.values())).kind == "text" and "Negative" not in next(iter(controls.values())).label
+    # Wan's second sampler adds no noise, so its seed is not a control.
+    assert "128:78/noise_seed" not in controls
+
+
+@pytest.mark.parametrize("name", TEMPLATES)
+def test_random_seed_and_values_reach_prompt_and_editor_graph(name):
+    api, graph = template(name)
+    prompt_key, seed_key = list(TEMPLATES[name])[:2]
+    requested = apply_values(api, {prompt_key: "a lighthouse in a storm", seed_key: -1})
+    prompt, seeds = resolve_seeds(requested)
+    node, _, field = seed_key.rpartition("/")
+    assert requested[node]["inputs"][field] == -1
+    assert 0 <= prompt[node]["inputs"][field] == seeds[seed_key] < 2**53
+    assert api[node]["inputs"][field] != -1  # the library prompt is untouched
+    shown = graph_for(graph, api, prompt)
+    assert shown is not None
+    for key in (prompt_key, seed_key):
+        node, _, field = key.rpartition("/")
+        slots = widget_slots(shown, node, api[node]["inputs"], field)
+        assert slots and all(values[index] == prompt[node]["inputs"][field] for values, index in slots)
+
+
+@pytest.mark.parametrize("name", TEMPLATES)
+def test_every_literal_of_a_template_is_found_where_its_editor_graph_holds_it(name):
+    """The widget mapping never lands on a wrong value: each located widget holds the API export's value."""
+    api, graph = template(name)
+    located = 0
+    for node_id, node in api.items():
+        for field, value in node["inputs"].items():
+            if isinstance(value, list):
+                continue
+            slots = widget_slots(graph, node_id, node["inputs"], field)
+            if slots is not None:
+                located += 1
+                assert all(values[index] == value for values, index in slots), (node_id, field)
+    assert located >= 40
+
+
+def test_a_structural_change_drops_the_editor_graph():
+    api, graph = template("video_ltx2_3_t2v")
+    changed = json.loads(json.dumps(api))
+    changed["267:240"]["inputs"]["text"] = ["267:266", 0]
+    assert graph_for(graph, api, changed) is None
+    assert graph_for(graph, api, api) == graph
+
+
+def test_invalid_values_and_unknown_inputs_are_refused():
+    api, _ = template("video_ltx2_3_t2v")
+    with pytest.raises(WorkflowError, match="Width"):
+        apply_values(api, {"267:257/value": "wide"})
+    with pytest.raises(WorkflowError, match="seed"):
+        apply_values(api, {"267:237/noise_seed": -2})
+    with pytest.raises(WorkflowError, match="Unknown inputs"):
+        apply_values(api, {"267:240/clip": 1})
+
+
+def test_editor_documents_are_refused_with_the_export_hint():
+    _, graph = template("video_ltx2_3_t2v")
+    with pytest.raises(WorkflowError) as refused:
+        parse_api(graph)
+    assert str(refused.value) == EXPORT_HINT and "Workflow → Export (API)" in EXPORT_HINT
+
+
+def test_library_is_seeded_once_and_keeps_the_owners_changes(tmp_path):
+    library = WorkflowLibrary(tmp_path, SEED_WORKFLOWS)
+    assert library.names() == ["video_ltx2_3_t2v", "video_wan2_2_14B_t2v"]
+    assert library.get("video_ltx2_3_t2v").graph is not None
+    api, _ = template("video_wan2_2_14B_t2v")
+    library.save("video_wan2_2_14B_t2v", api)  # saved without its graph
+    WorkflowLibrary(tmp_path, SEED_WORKFLOWS)
+    assert library.get("video_wan2_2_14B_t2v").graph is None
+    with pytest.raises(WorkflowError):
+        library.save("../escape", api)
