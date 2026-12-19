@@ -5,11 +5,29 @@ const WINDOW_MS = 120_000;
 const GAP_MS = 5_000;
 const STALE_MS = 6_000;
 const STATUS_LABEL = { connecting: "Connecting", online: "Online", unavailable: "Unavailable" };
+const POD_LABEL = {
+  absent: "Not created",
+  stopped: "Stopped",
+  starting: "Starting",
+  running: "Running",
+  healthy: "Healthy",
+  unhealthy: "Unhealthy",
+  failing: "Failing",
+};
 const GIB = 2 ** 30;
 
 const history = new Map();
+const rendered = new Map();
 const live = document.getElementById("live");
 let lastMessageAt = 0;
+
+// Lists are rebuilt only when their content changed, not on every snapshot.
+function changed(key, value) {
+  const json = JSON.stringify(value);
+  if (rendered.get(key) === json) return false;
+  rendered.set(key, json);
+  return true;
+}
 
 const dash = (value, digits = 0) => (value == null ? "—" : Number(value).toFixed(digits));
 const ratio = (part, whole) => (part == null || !whole ? null : part / whole);
@@ -131,11 +149,32 @@ function renderComfy(comfy) {
   setText('[data-bind="comfy.queue_remaining"]', dash(comfy.queue_remaining));
   setText('[data-bind="comfy.models_count"]', comfy.models == null ? "—" : String(comfy.models.length));
   document.querySelector('[data-empty="comfy"]').hidden = online || comfy.status === "connecting";
+  if (!changed("models", comfy.models)) return;
   const list = document.getElementById("model-list");
   list.replaceChildren(...(comfy.models ?? []).map((name) => Object.assign(document.createElement("li"), { textContent: name })));
   const empty = document.querySelector('[data-empty="models"]');
   empty.hidden = Boolean(comfy.models?.length);
   empty.textContent = comfy.models ? "No diffusion models or checkpoints installed." : "The inventory appears once ComfyUI is online.";
+}
+
+function renderPods(pods) {
+  const card = document.querySelector(".card.pods");
+  card.hidden = pods == null;
+  if (!pods || !changed("pods", pods)) return;
+  setStatus("pods.status", pods.status);
+  const template = document.getElementById("pod-template");
+  const items = pods.pods.map((pod) => {
+    const item = template.content.firstElementChild.cloneNode(true);
+    const chip = item.querySelector('[data-field="status"]');
+    item.querySelector('[data-field="pod"]').textContent = pod.pod;
+    chip.textContent = POD_LABEL[pod.status] ?? pod.status;
+    chip.dataset.pod = pod.status;
+    const rows = pod.containers.map((container) => [container.name, container.status, ...container.ports].join(" · "));
+    item.querySelector(".containers").replaceChildren(...rows.map((text) => Object.assign(document.createElement("li"), { textContent: text })));
+    return item;
+  });
+  document.getElementById("pod-list").replaceChildren(...items);
+  document.querySelector('[data-empty="pods"]').hidden = pods.status !== "unavailable";
 }
 
 function render(snapshot) {
@@ -147,6 +186,7 @@ function render(snapshot) {
   renderGpus(snapshot.worker, t);
   renderHost(snapshot.host, t);
   renderComfy(snapshot.comfy);
+  renderPods(snapshot.pods);
 }
 
 function setLive(state) {

@@ -32,8 +32,8 @@ from pathlib import Path
 from bundle.core import logger
 from bundle.core.data import Data, Field
 
-from .sources import poll_comfy, sample_host, stream_gpus
-from .telemetry import GPU_FIELDS, StudioSnapshot
+from .sources import poll_comfy, poll_pods, sample_host, stream_gpus
+from .telemetry import GPU_FIELDS, PodsState, StudioSnapshot
 
 log = logger.get_logger(__name__)
 
@@ -54,14 +54,21 @@ class StudioSettings(Data):
     disk_path: Path = Field(default_factory=Path.home)
     host_period_s: float = Field(default=2.0, gt=0)
     comfy_period_s: float = Field(default=2.0, gt=0)
+    pods: tuple[str, ...] = ()  # bundle.pods names (e.g. ai/comfyui) whose lifecycle is shown
+    pods_period_s: float = Field(default=5.0, gt=0)
 
     @classmethod
     def from_env(cls) -> StudioSettings:
         overrides = {
             "node_name": os.getenv("BUNDLE_STUDIO_NODE_NAME"),
             "comfy_port": os.getenv("BUNDLE_STUDIO_COMFY_PORT"),
+            "pods": tuple(name.strip() for name in os.getenv("BUNDLE_STUDIO_PODS", "").split(",") if name.strip()),
         }
         return cls(**{key: value for key, value in overrides.items() if value})
+
+    def snapshot(self) -> StudioSnapshot:
+        """A snapshot in which nothing has been measured yet."""
+        return StudioSnapshot(observed_at=_now(), pods=PodsState() if self.pods else None)
 
 
 def _now() -> datetime:
@@ -85,7 +92,7 @@ class StudioHub:
 
     def __init__(self, settings: StudioSettings) -> None:
         self.settings = settings
-        self.snapshot = StudioSnapshot(observed_at=_now())
+        self.snapshot = settings.snapshot()
         self._viewers: set[asyncio.Queue[StudioSnapshot]] = set()
         # Running sources, and cancelled ones still killing their process: held until done.
         self._sources: set[asyncio.Task[None]] = set()
@@ -120,11 +127,14 @@ class StudioHub:
     def _start(self) -> None:
         settings = self.settings
         log.debug("starting Studio sources")
-        for source in (
+        sources = [
             stream_gpus(settings.gpu_command, self.publish),
             sample_host(settings.node_name, settings.disk_path, settings.host_period_s, self.publish),
             poll_comfy(settings.comfy_port, settings.comfy_period_s, self.publish),
-        ):
+        ]
+        if settings.pods:
+            sources.append(poll_pods(settings.pods, settings.pods_period_s, self.publish))
+        for source in sources:
             task = asyncio.create_task(source)
             task.add_done_callback(self._sources.discard)
             self._sources.add(task)
@@ -135,4 +145,4 @@ class StudioHub:
         log.debug("stopping Studio sources")
         for source in self._sources:
             source.cancel()
-        self.snapshot = StudioSnapshot(observed_at=_now())
+        self.snapshot = self.settings.snapshot()

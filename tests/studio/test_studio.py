@@ -21,8 +21,10 @@
 
 import asyncio
 import json
+import os
 import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from threading import Thread
 
 import pytest
@@ -40,6 +42,7 @@ from bundle.website.sites.studio import site_manifest
 GPU_ROW = "0, NVIDIA GeForce RTX 3090, 24576, 9216, 87, 64, 301.25, 350.00"
 # nvidia-smi in loop mode: the same rows again every period, until it is stopped.
 FAKE_NVIDIA_SMI = f"import sys, time\nwhile True:\n    print({GPU_ROW!r}, flush=True)\n    time.sleep(0.1)\n"
+posix_only = pytest.mark.skipif(sys.platform == "win32", reason="the stand-in docker is a POSIX script")
 
 
 def settings(**overrides) -> StudioSettings:
@@ -158,6 +161,35 @@ def test_dashboard_is_a_shell_fed_by_the_websocket():
     assert page.status_code == 200
     assert "studio.js" in page.text and "gpu-template" in page.text
     assert "'unsafe-inline'" not in page.headers["content-security-policy"]
+
+
+def docker_on_path(directory: Path, monkeypatch, script: str) -> None:
+    (directory / "docker").write_text(f"#!/bin/sh\n{script}\n")
+    (directory / "docker").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{directory}{os.pathsep}{os.environ['PATH']}")
+
+
+@posix_only
+def test_pods_stream_their_lifecycle_through_bundle_pods(tmp_path, monkeypatch):
+    row = {"Name": "thebundle.ai.comfyui", "Service": "comfyui", "State": "running", "Health": "starting"}
+    docker_on_path(tmp_path, monkeypatch, f"echo '{json.dumps(row)}'")
+    with client(pods=("ai/comfyui",), pods_period_s=0.1) as app, app.websocket_connect("/ws/telemetry") as socket:
+        snapshot = receive_until(socket, lambda s: s["pods"]["status"] == "online")
+    [pod] = snapshot["pods"]["pods"]
+    assert (pod["pod"], pod["status"], pod["containers"][0]["health"]) == ("ai/comfyui", "starting", "starting")
+
+
+@posix_only
+def test_pods_are_unavailable_while_docker_does_not_answer(tmp_path, monkeypatch):
+    docker_on_path(tmp_path, monkeypatch, "echo 'Cannot connect to the Docker daemon' >&2; exit 1")
+    with client(pods=("ai/comfyui",)) as app:
+        status = app.get("/api/status").json()
+    assert status["pods"] == {"status": "unavailable", "pods": []}
+
+
+def test_pods_are_absent_from_the_snapshot_unless_configured():
+    with client() as app:
+        assert app.get("/api/status").json()["pods"] is None
 
 
 def test_cli_starts_studio_on_loopback_by_default(monkeypatch):

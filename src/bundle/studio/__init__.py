@@ -20,6 +20,15 @@
 """Live, read-only telemetry of the GPU host that serves Studio."""
 
 from .hub import StudioHub, StudioSettings
-from .telemetry import ComfyState, GPUSample, HostSample, StudioSnapshot, WorkerState
+from .telemetry import ComfyState, GPUSample, HostSample, PodsState, StudioSnapshot, WorkerState
 
-__all__ = ["ComfyState", "GPUSample", "HostSample", "StudioHub", "StudioSettings", "StudioSnapshot", "WorkerState"]
+__all__ = [
+    "ComfyState",
+    "GPUSample",
+    "HostSample",
+    "PodsState",
+    "StudioHub",
+    "StudioSettings",
+    "StudioSnapshot",
+    "WorkerState",
+]

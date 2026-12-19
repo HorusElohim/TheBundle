@@ -29,6 +29,7 @@ from pathlib import Path
 from typing import Literal
 
 from bundle.core.data import Data, Field
+from bundle.pods import PodState
 
 Status = Literal["connecting", "online", "unavailable"]
 
@@ -84,6 +85,13 @@ class ComfyState(Data):
     models: list[str] | None = None
 
 
+class PodsState(Data):
+    """The configured pods' lifecycle, as `bundle.pods` reads it; `status` says whether Docker answered."""
+
+    status: Status = "connecting"
+    pods: list[PodState] = Field(default_factory=list)
+
+
 class StudioSnapshot(Data):
     """The latest observation of every source, stamped when any of them changed."""
 
@@ -91,11 +99,13 @@ class StudioSnapshot(Data):
     host: HostSample | None = None
     worker: WorkerState = Field(default_factory=WorkerState)
     comfy: ComfyState = Field(default_factory=ComfyState)
+    pods: PodsState | None = None  # None: no pod is configured
 
     @property
     def settled(self) -> bool:
         """Every source answered at least once since watching started."""
-        return self.host is not None and "connecting" not in (self.worker.status, self.comfy.status)
+        statuses = (self.worker.status, self.comfy.status, *((self.pods.status,) if self.pods else ()))
+        return self.host is not None and "connecting" not in statuses
 
 
 def _number(text: str, kind: type[int] | type[float]) -> int | float | None:

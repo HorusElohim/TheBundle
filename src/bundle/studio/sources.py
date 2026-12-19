@@ -30,11 +30,14 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from click import ClickException
+
 from bundle.core import logger
 from bundle.core.data import Field
 from bundle.core.process import Command, ProcessError, ProcessResult, ProcessStream
+from bundle.pods import PodManager
 
-from .telemetry import ComfyState, CPUMeter, GPUSample, WorkerState, host_sample, parse_gpu_line
+from .telemetry import ComfyState, CPUMeter, GPUSample, PodsState, WorkerState, host_sample, parse_gpu_line
 
 log = logger.get_logger(__name__)
 
@@ -158,4 +161,28 @@ async def poll_comfy(port: int, period_s: float, publish: Publish) -> None:
             if models is None:
                 models = await asyncio.to_thread(_comfy_models, port)
             publish(comfy=ComfyState(status="online", queue_remaining=queue, models=models))
+        await asyncio.sleep(period_s)
+
+
+async def poll_pods(names: tuple[str, ...], period_s: float, publish: Publish) -> None:
+    """Read the configured pods' lifecycle through `bundle.pods`, read-only; back off while Docker is unreachable."""
+    manager: PodManager | None = None
+    retry, available = period_s, None
+    while True:
+        try:
+            manager = manager or PodManager.create()
+            pods = [await manager.state(manager.get(name)) for name in names]
+        except (ClickException, OSError) as error:
+            manager = None
+            publish(pods=PodsState(status="unavailable"))
+            if available is not False:
+                log.warning("pod telemetry unavailable (%s); retrying with back-off up to %ss", error, RETRY_MAX_S)
+            available = False
+            await asyncio.sleep(retry)
+            retry = min(retry * 2, RETRY_MAX_S)
+            continue
+        publish(pods=PodsState(status="online", pods=pods))
+        if not available:
+            log.info("pod telemetry online")
+        retry, available = period_s, True
         await asyncio.sleep(period_s)

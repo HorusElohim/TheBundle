@@ -55,6 +55,15 @@
       <p class="hint" data-empty="comfy">Not reachable on this host's loopback port.</p>
     </section>
 
+    <section class="card pods" aria-labelledby="pods-title" hidden>
+      <div class="card-head">
+        <div><p class="eyebrow">Infrastructure</p><h2 id="pods-title">Pods</h2></div>
+        <span class="chip" data-status="pods.status">Connecting</span>
+      </div>
+      <ul class="pod-list" id="pod-list"></ul>
+      <p class="hint" data-empty="pods">Docker is not answering on this host.</p>
+    </section>
+
     <section class="card models" aria-labelledby="models-title">
       <div class="card-head">
         <div><p class="eyebrow">Library</p><h2 id="models-title">Models</h2></div>
@@ -83,6 +92,13 @@
       </svg></div>
       <p class="legend"><span class="key util">Load</span><span class="key vram">VRAM</span><span>last 2 min → now</span></p>
     </article>
+  </template>
+
+  <template id="pod-template">
+    <li class="pod">
+      <div class="pod-head"><strong data-field="pod"></strong><span class="chip" data-field="status"></span></div>
+      <ul class="containers"></ul>
+    </li>
   </template>
 </body>
 </html>
