@@ -5,17 +5,23 @@ API format from the pinned frontend (`workflows/*.api.json`), with the prompt, s
 listed in `bench.py` overridden. No custom nodes, no paid API nodes.
 
 ```sh
-# on the GPU host, with the pod healthy and the profile's models in data/models/
+# on the GPU host, with the pod healthy, Studio serving and the profile's models in data/models/
 python3 bench.py --list
-python3 bench.py wan22-14b-t2v-lightning
+BUNDLE_STUDIO_URL=http://192.168.1.20:8100 python3 bench.py ltx23-t2v
 python3 bench.py --report
 ```
+
+Every run is submitted as a Studio job (`POST /api/jobs` with the template's library name and the overridden API
+prompt), so the benchmark goes through the shipped job path: its runs are listed on Studio's Jobs page with their
+result player, and their outputs carry the template's editor graph. `BUNDLE_STUDIO_URL` defaults to
+`http://127.0.0.1:8100`.
 
 A profile runs twice: **cold** right after `POST /free` (models unloaded from VRAM, caches cleared; the files may still
 be in the host page cache) and **warm** with the next seed. Each run writes `results/<UTC stamp>-<profile>.json`
 with the ComfyUI, frontend, template and PyTorch versions, the server arguments, the GPU, the SHA-256 of every model
 file the workflow references, ComfyUI's own execution time, peak VRAM (`nvidia-smi` every 200 ms, whole GPU), peak host
-memory and swap (`/proc/meminfo`, page cache excluded) and the output paths under the pod's `data/output/bench/`.
+memory and swap (`/proc/meminfo`, page cache excluded), the Studio job id and the output paths under the pod's
+`data/output/bench/`.
 
 ## Models
 

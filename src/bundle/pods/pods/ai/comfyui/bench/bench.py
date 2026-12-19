@@ -23,8 +23,11 @@ Each profile is an official ComfyUI template, exported to API format from the pi
 overridden. A profile runs twice: cold (models unloaded and caches cleared first) and warm (next seed). For every run
 it records the versions, model checksums, runtime, peak VRAM, peak host memory and the output files.
 
+Runs are submitted as Studio jobs (`POST /api/jobs` on `BUNDLE_STUDIO_URL`), so the benchmark exercises the shipped
+job path, its runs appear in Studio's Jobs page, and each output carries its editor workflow.
+
     python bench.py --list
-    python bench.py wan22-14b-t2v-lightning
+    BUNDLE_STUDIO_URL=http://192.168.1.20:8100 python bench.py ltx23-t2v
     python bench.py --report    # Markdown table of every recorded result
 """
 
@@ -33,18 +36,20 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import subprocess
 import sys
 import threading
 import time
 import urllib.request
-import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 POD = HERE.parent
-COMFY = "http://127.0.0.1:8188"
+COMFY = "http://127.0.0.1:8188"  # read-only system stats and the cold-start /free; jobs go through Studio
+STUDIO = os.environ.get("BUNDLE_STUDIO_URL", "http://127.0.0.1:8100")
+FINAL_STATES = {"succeeded", "failed", "interrupted", "cancelled"}
 SEED = 20261219
 
 CINEMATIC_PROMPT = (
@@ -98,9 +103,9 @@ LOADER_INPUTS = {  # loader input name -> models folder
 }
 
 
-def comfy(path: str, payload: dict | None = None, timeout: float = 30) -> dict:
+def call(base: str, path: str, payload: dict | None = None, timeout: float = 30) -> dict:
     data = None if payload is None else json.dumps(payload).encode()
-    request = urllib.request.Request(COMFY + path, data=data, headers={"Content-Type": "application/json"})
+    request = urllib.request.Request(base + path, data=data, headers={"Content-Type": "application/json"})
     with urllib.request.urlopen(request, timeout=timeout) as response:
         body = response.read()
     return json.loads(body) if body else {}
@@ -188,45 +193,33 @@ class PeakSampler:
         }
 
 
-def history(prompt_id: str) -> dict | None:
-    """The prompt's history entry; None while running, or while saving a large video keeps ComfyUI from answering."""
-    try:
-        return comfy(f"/history/{prompt_id}").get(prompt_id)
-    except TimeoutError:
-        return None
-
-
-def run_once(workflow: dict) -> dict:
-    """Queue the workflow and wait for its history entry; ComfyUI's own timestamps give the runtime."""
+def run_once(template: str, workflow: dict) -> dict:
+    """Run the workflow as a Studio job and wait for it to end; ComfyUI's own timestamps give the runtime."""
     sampler = PeakSampler()
     started = time.monotonic()
-    prompt_id = comfy("/prompt", {"prompt": workflow, "client_id": str(uuid.uuid4())})["prompt_id"]
-    while not (entry := history(prompt_id)) or not entry["status"].get("completed", False):
-        if entry and entry["status"].get("status_str") == "error":
-            break
+    job = call(STUDIO, "/api/jobs", {"workflow": template, "prompt": workflow})
+    while job["state"] not in FINAL_STATES:
         time.sleep(1)
+        job = call(STUDIO, f"/api/jobs/{job['id']}")
     wall_s = time.monotonic() - started
     peaks = sampler.stop()
-    messages = dict((kind, data) for kind, data in entry["status"]["messages"])
-    if entry["status"].get("status_str") != "success":
-        error = messages.get("execution_error", {})
-        raise RuntimeError(f"{error.get('node_type')} {error.get('node_id')}: {error.get('exception_message', messages)}")
-    runtime_s = (messages["execution_success"]["timestamp"] - messages["execution_start"]["timestamp"]) / 1000
-    outputs = [
-        f"data/output/{item.get('subfolder', '')}/{item['filename']}".replace("//", "/")
-        for node in entry["outputs"].values()
-        for items in node.values()
-        if isinstance(items, list)
-        for item in items
-        if isinstance(item, dict) and "filename" in item
-    ]
-    return {"prompt_id": prompt_id, "runtime_s": round(runtime_s, 1), "wall_s": round(wall_s, 1), **peaks, "outputs": outputs}
+    if job["state"] != "succeeded":
+        raise RuntimeError(f"job {job['id']} {job['state']}: {job['error']}")
+    runtime_s = (datetime.fromisoformat(job["finished_at"]) - datetime.fromisoformat(job["started_at"])).total_seconds()
+    return {
+        "job_id": job["id"],
+        "prompt_id": job["provider_job_id"],
+        "runtime_s": round(runtime_s, 1),
+        "wall_s": round(wall_s, 1),
+        **peaks,
+        "outputs": [f"data/output/{asset['path']}" for asset in job["assets"]],
+    }
 
 
 def benchmark(name: str) -> dict:
     profile = PROFILES[name]
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-    stats = comfy("/system_stats")
+    stats = call(COMFY, "/system_stats")
     system, device = stats["system"], stats["devices"][0]
     record = {
         "profile": name,
@@ -243,11 +236,11 @@ def benchmark(name: str) -> dict:
         "host_ram_gib": round(system["ram_total"] / 1024**3, 1),
         "runs": [],
     }
-    comfy("/free", {"unload_models": True, "free_memory": True})
+    call(COMFY, "/free", {"unload_models": True, "free_memory": True})
     time.sleep(5)
     for kind, seed in (("cold", SEED), ("warm", SEED + 1)):
         print(f"{name}: {kind} run, seed {seed}", flush=True)
-        run = run_once(workflow_for(profile, seed, f"bench/{name}/{stamp}-{kind}"))
+        run = run_once(profile["template"], workflow_for(profile, seed, f"bench/{name}/{stamp}-{kind}"))
         record["runs"].append({"kind": kind, "seed": seed, **run})
         print(f"{name}: {kind} {run['runtime_s']} s, peak VRAM {run['peak_vram_mib']} MiB", flush=True)
     record["models"] = used_models(workflow_for(profile, SEED, ""))  # hashed after the runs, so the cold run stays cold
