@@ -25,6 +25,7 @@ Open `http://127.0.0.1:8188` on the GPU host. Requires Docker with the NVIDIA Co
 | `COMFYUI_DATA` | `./data` | Holds `models`, `input`, `output`, `custom_nodes`, `user` and `cache` in one bind mount. The directory must exist: Docker would otherwise create it owned by root. |
 | `COMFYUI_UID` / `COMFYUI_GID` | `1000` | The image runs as this user, so files in `COMFYUI_DATA` stay writable on the host. Set them to `id -u` / `id -g` of the data owner and rebuild. |
 | `COMFYUI_VERSION` | `v0.49.3` | A ComfyUI git tag; also the image tag (`thebundle/ai/comfyui:<version>`). |
+| `VRAM` | `auto` | ComfyUI offloads idle models (text encoder, the other Wan 2.2 expert) to host memory. `high` keeps them all in VRAM: Wan 2.2 14B then runs out of memory on a 24 GB GPU. |
 
 Pinned in the `Dockerfile` as build arguments: `PYTHON_IMAGE` (`python:3.12.16-slim-bookworm`), `TORCH_VERSION`,
 `TORCHVISION_VERSION`, `TORCHAUDIO_VERSION` and `TORCH_INDEX_URL` (CUDA 13.0 wheels, which need an NVIDIA driver

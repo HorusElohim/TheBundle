@@ -20,7 +20,7 @@ services:
     environment:
       HF_HOME: /opt/content/cache/huggingface
       HF_TOKEN: ${HF_TOKEN:-}
-      VRAM: ${VRAM:-high}
+      VRAM: ${VRAM:-auto}
       CORS_HEADER: ${COMFYUI_CORS_ORIGIN:-}
       INSTALL_CUSTOM_NODES: ${INSTALL_CUSTOM_NODES:-0}
       CUSTOM_NODES_UPDATE: ${CUSTOM_NODES_UPDATE:-0}
