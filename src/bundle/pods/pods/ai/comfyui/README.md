@@ -55,6 +55,11 @@ The container never downloads models. Put files under `COMFYUI_DATA/models/<kind
 start. `HF_TOKEN` exists only for custom nodes that fetch gated Hugging Face repositories, and every custom node
 can read it.
 
+## Benchmark
+
+`bench/` holds a reproducible cinematic benchmark (Wan 2.2 14B and LTX-2.3 templates): runtime, peak VRAM, versions
+and model checksums per run, with results from an RTX 3090. See [bench/README.md](bench/README.md).
+
 ## Custom nodes (opt-in)
 
 With `INSTALL_CUSTOM_NODES=1` the start installs ComfyUI-Manager, VideoHelperSuite, AnimateDiff-Evolved,

@@ -3,3 +3,4 @@ data/
 *.log
 README.md
 docker-compose.yml
+bench/
