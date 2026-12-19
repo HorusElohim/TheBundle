@@ -27,8 +27,10 @@ Open `http://127.0.0.1:8188` on the GPU host. Requires Docker with the NVIDIA Co
 | `COMFYUI_VERSION` | `v0.49.3` | A ComfyUI git tag; also the image tag (`thebundle/ai/comfyui:<version>`). |
 
 Pinned in the `Dockerfile` as build arguments: `PYTHON_IMAGE` (`python:3.12.16-slim-bookworm`), `TORCH_VERSION`,
-`TORCHVISION_VERSION`, `TORCHAUDIO_VERSION` and `TORCH_INDEX_URL` (CUDA 12.8 wheels). Torch is installed before
-ComfyUI's requirements, so only the pinned CUDA build is downloaded.
+`TORCHVISION_VERSION`, `TORCHAUDIO_VERSION` and `TORCH_INDEX_URL` (CUDA 13.0 wheels, which need an NVIDIA driver
+>= 580; ComfyUI warns that older CUDA builds run far slower on Ampere and newer GPUs). For an older driver, build
+with `--build-arg TORCH_INDEX_URL=https://download.pytorch.org/whl/cu128`. Torch is installed before ComfyUI's
+requirements, so only the pinned CUDA build is downloaded.
 
 ## Lifecycle and health
 
