@@ -29,6 +29,7 @@ from contextlib import asynccontextmanager, suppress
 from datetime import datetime, timezone
 from pathlib import Path
 
+import bundle.pods
 from bundle.core import logger
 from bundle.core.data import Data, Field
 
@@ -38,6 +39,8 @@ from .telemetry import GPU_FIELDS, PodsState, StudioSnapshot
 log = logger.get_logger(__name__)
 
 GPU_PERIOD_MS = 1000
+# The workflow library starts with the ComfyUI pod's benchmark templates.
+SEED_WORKFLOWS = Path(bundle.pods.__file__).parent / "pods" / "ai" / "comfyui" / "bench" / "workflows"
 
 
 class StudioSettings(Data):
@@ -56,6 +59,9 @@ class StudioSettings(Data):
     comfy_period_s: float = Field(default=2.0, gt=0)
     pods: tuple[str, ...] = ()  # bundle.pods names (e.g. ai/comfyui) whose lifecycle is shown
     pods_period_s: float = Field(default=5.0, gt=0)
+    data_dir: Path = Field(default_factory=lambda: Path.home() / ".local" / "share" / "thebundle-studio")
+    comfy_output: Path | None = None  # ComfyUI's output folder on this host; job assets are served from it
+    workflow_seeds: Path | None = SEED_WORKFLOWS
 
     @classmethod
     def from_env(cls) -> StudioSettings:
@@ -63,6 +69,8 @@ class StudioSettings(Data):
             "node_name": os.getenv("BUNDLE_STUDIO_NODE_NAME"),
             "comfy_port": os.getenv("BUNDLE_STUDIO_COMFY_PORT"),
             "pods": tuple(name.strip() for name in os.getenv("BUNDLE_STUDIO_PODS", "").split(",") if name.strip()),
+            "data_dir": os.getenv("BUNDLE_STUDIO_DATA"),
+            "comfy_output": os.getenv("BUNDLE_STUDIO_COMFY_OUTPUT"),
         }
         return cls(**{key: value for key, value in overrides.items() if value})
 

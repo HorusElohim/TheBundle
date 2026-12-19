@@ -1,0 +1,25 @@
+{% extends "layout.html" %}
+{% block scripts %}
+  <script type="module" src="{{ url_for('static', path='workflows.js') }}?v={{ asset_version }}"></script>
+{% endblock %}
+{% block title %}Workflows · TheBundle Studio{% endblock %}
+{% block main %}
+  <main class="page">
+    <div class="page-head"><div><p class="eyebrow">Library</p><h1>Workflows</h1></div></div>
+    <ul class="workflow-list" data-workflows></ul>
+    <p class="hint" data-workflows-empty hidden>The library is empty. Upload a workflow below.</p>
+
+    <section class="card upload" aria-labelledby="upload-title">
+      <div class="card-head"><div><p class="eyebrow">Add</p><h2 id="upload-title">Upload a workflow</h2></div></div>
+      <p class="hint">Studio runs ComfyUI's API format: in ComfyUI choose <strong>Workflow → Export (API)</strong>. Add the
+        regular workflow file as its editor graph to open its jobs in ComfyUI later.</p>
+      <form class="form" data-upload>
+        <label>API workflow<input type="file" name="api" accept=".json,application/json" required></label>
+        <label>Editor graph (optional)<input type="file" name="graph" accept=".json,application/json"></label>
+        <label>Name<input name="name" pattern="[A-Za-z0-9][A-Za-z0-9._\-]{0,79}" required autocomplete="off"></label>
+        <div class="actions"><button type="submit" class="primary">Upload</button></div>
+        <p class="status" data-status role="status"></p>
+      </form>
+    </section>
+  </main>
+{% endblock %}

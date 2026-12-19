@@ -1,0 +1,164 @@
+# Copyright 2026 HorusElohim
+#
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+
+"""The ComfyUI provider: its HTTP API and WebSocket on the host's loopback port, nothing else."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from typing import Any, NamedTuple
+from urllib.parse import quote
+
+import httpx
+from websockets import ConnectionClosed, InvalidHandshake
+from websockets.asyncio.client import ClientConnection, connect
+
+CLIENT_ID = "thebundle-studio"  # stable, so ComfyUI keeps addressing Studio's jobs to Studio across its restarts
+TIMEOUT = httpx.Timeout(10.0, read=60.0)  # ComfyUI answers slowly while it writes a large video
+MAX_MESSAGE_BYTES = 16 * 1024**2
+
+
+class ComfyUnavailable(Exception):
+    """ComfyUI did not answer on its loopback port."""
+
+
+class ComfyRejected(Exception):
+    """ComfyUI answered and refused the prompt; the message is its own explanation."""
+
+
+class ComfyQueue(NamedTuple):
+    running: frozenset[str]
+    pending: frozenset[str]
+
+
+def _rejection(body: Any) -> str:
+    """ComfyUI's validation answer as one line: the error, then each failing node."""
+    if not isinstance(body, dict):
+        return "ComfyUI refused the prompt"
+    error = body.get("error") if isinstance(body.get("error"), dict) else {}
+    parts = [str(error.get("message") or "ComfyUI refused the prompt")]
+    for node_id, node in (body.get("node_errors") or {}).items():
+        for item in node.get("errors", []) if isinstance(node, dict) else ():
+            details = f" ({item['details']})" if item.get("details") else ""
+            parts.append(f"{node.get('class_type', 'node')} {node_id}: {item.get('message')}{details}")
+    return "; ".join(parts)
+
+
+class ComfyEvents:
+    """ComfyUI's WebSocket for Studio's client id: JSON messages only (binary previews are skipped)."""
+
+    def __init__(self, connection: ClientConnection) -> None:
+        self._connection = connection
+
+    async def receive(self, timeout_s: float) -> dict[str, Any] | None:
+        """The next message, or None after `timeout_s` of silence; a closed socket is `ComfyUnavailable`."""
+        try:
+            while True:
+                message = await asyncio.wait_for(self._connection.recv(), timeout_s)
+                if isinstance(message, str):
+                    return json.loads(message)
+        except asyncio.TimeoutError:
+            return None
+        except ConnectionClosed as error:
+            raise ComfyUnavailable(f"ComfyUI closed its WebSocket ({error})") from None
+
+
+class ComfyProvider:
+    def __init__(self, port: int, client_id: str = CLIENT_ID) -> None:
+        self.port, self.client_id = port, client_id
+        self._http = httpx.AsyncClient(
+            base_url=f"http://127.0.0.1:{port}", timeout=TIMEOUT, trust_env=False, follow_redirects=False
+        )
+
+    async def aclose(self) -> None:
+        await self._http.aclose()
+
+    async def _request(self, method: str, path: str, **kwargs: Any) -> httpx.Response:
+        try:
+            return await self._http.request(method, path, **kwargs)
+        except httpx.HTTPError as error:
+            raise ComfyUnavailable(f"ComfyUI is not reachable ({type(error).__name__})") from None
+
+    async def _json(self, method: str, path: str, **kwargs: Any) -> Any:
+        response = await self._request(method, path, **kwargs)
+        if response.status_code != 200:
+            raise ComfyUnavailable(f"ComfyUI answered {response.status_code} to {path}")
+        return response.json()
+
+    async def submit(self, prompt: dict[str, Any], graph: dict[str, Any] | None) -> str:
+        """Queue the prompt and return its prompt_id; the editor graph rides along as ComfyUI's own UI sends it."""
+        payload: dict[str, Any] = {"prompt": prompt, "client_id": self.client_id}
+        if graph is not None:
+            payload["extra_data"] = {"extra_pnginfo": {"workflow": graph}}
+        response = await self._request("POST", "/prompt", json=payload)
+        try:
+            body = response.json()
+        except ValueError:
+            body = None
+        if response.status_code != 200 or not isinstance(body, dict) or not isinstance(body.get("prompt_id"), str):
+            raise ComfyRejected(_rejection(body))
+        return body["prompt_id"]
+
+    async def history(self, prompt_id: str) -> dict[str, Any] | None:
+        """The prompt's history entry, or None: ComfyUI writes one when a prompt ends and forgets all on restart."""
+        entry = (await self._json("GET", f"/history/{quote(prompt_id, safe='')}")).get(prompt_id)
+        return entry if isinstance(entry, dict) else None
+
+    async def queue(self) -> ComfyQueue:
+        queue = await self._json("GET", "/queue")
+
+        def ids(items: Any) -> frozenset[str]:
+            return frozenset(item[1] for item in items or () if isinstance(item, list) and len(item) > 1)
+
+        return ComfyQueue(running=ids(queue.get("queue_running")), pending=ids(queue.get("queue_pending")))
+
+    async def delete_queued(self, prompt_id: str) -> None:
+        await self._request("POST", "/queue", json={"delete": [prompt_id]})
+
+    async def interrupt(self, prompt_id: str) -> None:
+        """Interrupt the prompt only if it is the one executing."""
+        await self._request("POST", "/interrupt", json={"prompt_id": prompt_id})
+
+    async def open_workflow(self, folder: str, name: str, graph: dict[str, Any]) -> None:
+        """Make `workflows/<folder>/` hold just this graph, which ComfyUI opens from `/?workflows=<folder>`."""
+        directory = f"workflows/{folder}"
+        listing = await self._request("GET", "/userdata", params={"dir": directory})
+        for stale in listing.json() if listing.status_code == 200 else ():
+            await self._request("DELETE", f"/userdata/{quote(f'{directory}/{stale}', safe='')}")
+        response = await self._request(
+            "POST",
+            f"/userdata/{quote(f'{directory}/{name}.json', safe='')}",
+            params={"overwrite": "true"},
+            content=json.dumps(graph).encode(),
+        )
+        if response.status_code != 200:
+            raise ComfyUnavailable(f"ComfyUI refused to store the workflow ({response.status_code})")
+
+    @asynccontextmanager
+    async def events(self) -> AsyncIterator[ComfyEvents]:
+        url = f"ws://127.0.0.1:{self.port}/ws?clientId={quote(self.client_id)}"
+        try:
+            connection = await connect(url, open_timeout=5, max_size=MAX_MESSAGE_BYTES, proxy=None)
+        except (OSError, TimeoutError, InvalidHandshake) as error:
+            raise ComfyUnavailable(f"ComfyUI WebSocket is not reachable ({type(error).__name__})") from None
+        async with connection:
+            yield ComfyEvents(connection)

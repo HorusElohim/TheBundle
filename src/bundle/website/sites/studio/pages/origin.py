@@ -21,7 +21,10 @@
 
 from urllib.parse import urlsplit
 
+from fastapi import HTTPException, Request
 from starlette.requests import HTTPConnection
+
+MAX_BODY_BYTES = 32 * 1024**2  # a large ComfyUI workflow with its editor graph is a few MB
 
 
 def same_origin(connection: HTTPConnection) -> bool:
@@ -30,3 +33,11 @@ def same_origin(connection: HTTPConnection) -> bool:
         return False
     origin = connection.headers.get("origin")
     return origin is None or urlsplit(origin).netloc == connection.headers.get("host")
+
+
+def refuse_cross_site(request: Request) -> None:
+    """Route dependency: `same_origin`, and a bounded body, for every Studio API that reads or acts."""
+    if not same_origin(request):
+        raise HTTPException(status_code=403, detail="Cross-site request refused")
+    if int(request.headers.get("content-length") or 0) > MAX_BODY_BYTES:
+        raise HTTPException(status_code=413, detail="Request body too large")

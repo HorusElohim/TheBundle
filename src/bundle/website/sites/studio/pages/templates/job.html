@@ -1,0 +1,55 @@
+{% extends "layout.html" %}
+{% block scripts %}
+  <script type="module" src="{{ url_for('static', path='jobs.js') }}?v={{ asset_version }}"></script>
+{% endblock %}
+{% block title %}Job · TheBundle Studio{% endblock %}
+{% block main %}
+  <main class="page" data-job="{{ job_id }}">
+    <div class="page-head">
+      <div>
+        <p class="eyebrow"><a href="/jobs">Jobs</a></p>
+        <h1 data-field="workflow">—</h1>
+        <p class="sub"><span class="chip" data-field="state">—</span><span data-field="progress"></span></p>
+      </div>
+      <div class="actions">
+        <button type="button" data-action="rerun">Re-run</button>
+        <button type="button" data-action="cancel" disabled>Cancel</button>
+        <button type="button" data-action="open" disabled>Open in ComfyUI</button>
+      </div>
+    </div>
+    <p class="error" data-field="error" hidden></p>
+    <p class="notice" data-notice role="status" hidden></p>
+
+    <div class="detail-grid">
+      <section class="card media" aria-labelledby="result-title">
+        <div class="card-head"><div><p class="eyebrow">Output</p><h2 id="result-title">Result</h2></div></div>
+        <div class="players" data-media></div>
+        <p class="hint" data-media-empty>The result appears here when the job succeeds.</p>
+      </section>
+
+      <section class="card" aria-labelledby="facts-title">
+        <div class="card-head"><div><p class="eyebrow">Job</p><h2 id="facts-title">Details</h2></div></div>
+        <dl class="facts">
+          <div><dt>Job</dt><dd data-field="id">—</dd></div>
+          <div><dt>Provider</dt><dd data-field="provider">—</dd></div>
+          <div><dt>ComfyUI prompt</dt><dd data-field="provider_job_id">—</dd></div>
+          <div><dt>Created</dt><dd data-field="created_at">—</dd></div>
+          <div><dt>Submitted</dt><dd data-field="submitted_at">—</dd></div>
+          <div><dt>Started</dt><dd data-field="started_at">—</dd></div>
+          <div><dt>Finished</dt><dd data-field="finished_at">—</dd></div>
+          <div><dt>Runtime</dt><dd data-field="runtime">—</dd></div>
+        </dl>
+      </section>
+
+      <section class="card params" aria-labelledby="params-title">
+        <div class="card-head"><div><p class="eyebrow">Request</p><h2 id="params-title">Parameters</h2></div></div>
+        <dl class="facts" data-parameters></dl>
+      </section>
+
+      <section class="card prompt" aria-labelledby="prompt-title">
+        <div class="card-head"><div><p class="eyebrow">Submitted</p><h2 id="prompt-title">API prompt</h2></div></div>
+        <details><summary>Show the JSON sent to ComfyUI</summary><pre data-prompt></pre></details>
+      </section>
+    </div>
+  </main>
+{% endblock %}

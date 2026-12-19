@@ -1,0 +1,41 @@
+{% extends "layout.html" %}
+{% block scripts %}
+  <script type="module" src="{{ url_for('static', path='workflows.js') }}?v={{ asset_version }}"></script>
+{% endblock %}
+{% block title %}{{ workflow }} · TheBundle Studio{% endblock %}
+{% block main %}
+  <main class="page" data-workflow="{{ workflow }}">
+    <div class="page-head">
+      <div>
+        <p class="eyebrow"><a href="/workflows">Workflows</a></p>
+        <h1>{{ workflow }}</h1>
+        <p class="sub" data-summary>—</p>
+      </div>
+    </div>
+
+    <div class="detail-grid">
+      <form class="card form run" data-run aria-labelledby="run-title">
+        <div class="card-head"><div><p class="eyebrow">Run</p><h2 id="run-title">Inputs</h2></div></div>
+        <div class="fields" data-controls></div>
+        <p class="hint">A seed of −1 draws a random one; the seed actually used is recorded with the job.</p>
+        <div class="actions">
+          <button type="submit" class="primary">Run</button>
+          <button type="button" data-reset>Defaults</button>
+        </div>
+        <p class="status" data-status role="status"></p>
+      </form>
+
+      <section class="card form raw" aria-labelledby="raw-title">
+        <div class="card-head"><div><p class="eyebrow">API JSON</p><h2 id="raw-title">Edit directly</h2></div></div>
+        <p class="hint">Run or save the JSON as written here; the form above is not applied to it.</p>
+        <textarea data-raw spellcheck="false" aria-label="API JSON"></textarea>
+        <div class="actions">
+          <button type="button" data-run-raw class="primary">Run this JSON</button>
+          <input data-save-name aria-label="Save as name" placeholder="name" autocomplete="off">
+          <button type="button" data-save>Save as workflow</button>
+        </div>
+        <p class="status" data-raw-status role="status"></p>
+      </section>
+    </div>
+  </main>
+{% endblock %}

@@ -1,0 +1,263 @@
+// TheBundle Studio jobs: the live job lists (dashboard and Jobs page) and the job detail page.
+// Every value comes from the server; what it does not know renders as "—".
+
+const DASH = "—";
+const STATE_LABEL = {
+  queued: "Queued",
+  submitted: "Submitted",
+  running: "Running",
+  succeeded: "Succeeded",
+  failed: "Failed",
+  interrupted: "Interrupted",
+  cancelled: "Cancelled",
+};
+const FINAL = new Set(["succeeded", "failed", "interrupted", "cancelled"]);
+
+const time = (iso) => (iso ? new Date(iso).toLocaleString() : DASH);
+
+function runtime(job) {
+  if (!job.started_at || !job.finished_at) return DASH;
+  const seconds = (Date.parse(job.finished_at) - Date.parse(job.started_at)) / 1000;
+  return seconds < 90 ? `${seconds.toFixed(1)} s` : `${Math.floor(seconds / 60)} min ${Math.round(seconds % 60)} s`;
+}
+
+function progressText(job) {
+  const progress = job.progress;
+  if (!progress) return job.state === "running" && job.started_at ? `since ${new Date(job.started_at).toLocaleTimeString()}` : "";
+  const step = progress.value != null && progress.max != null ? ` · ${progress.value}/${progress.max}` : "";
+  return `${progress.label ?? progress.node ?? DASH}${step}`;
+}
+
+const assetUrl = (job, index, download = false) => `/api/jobs/${job.id}/assets/${index}${download ? "?download=1" : ""}`;
+const kind = (asset) => (asset.media_type ?? "").split("/")[0];
+
+function element(tag, properties = {}, children = []) {
+  const node = Object.assign(document.createElement(tag), properties);
+  node.append(...children);
+  return node;
+}
+
+function chip(state) {
+  return element("span", { className: "chip", textContent: STATE_LABEL[state] ?? state }, []);
+}
+
+function thumbnail(job) {
+  const index = job.state === "succeeded" ? job.assets.findIndex((asset) => asset.size != null) : -1;
+  const asset = job.assets[index];
+  if (asset && kind(asset) === "video") {
+    return element("video", { className: "thumb", src: `${assetUrl(job, index)}#t=0.5`, muted: true, preload: "metadata" });
+  }
+  if (asset && kind(asset) === "image") return element("img", { className: "thumb", src: assetUrl(job, index), alt: "" });
+  return element("span", { className: "thumb empty", textContent: STATE_LABEL[job.state] ?? DASH });
+}
+
+function jobRow(job) {
+  const state = chip(job.state);
+  state.dataset.state = job.state;
+  const link = element("a", { className: "job-row", href: `/jobs/${job.id}` }, [
+    thumbnail(job),
+    element("span", { className: "job-main" }, [
+      element("strong", { textContent: job.workflow ?? "API prompt" }),
+      element("small", { textContent: `${time(job.created_at)} · ${job.id.slice(0, 8)}` }),
+    ]),
+    element("span", { className: "job-progress", textContent: progressText(job) || runtime(job) }),
+    state,
+  ]);
+  const item = element("li", {}, [link]);
+  item.dataset.id = job.id;
+  item.dataset.state = job.state;
+  item.dataset.created = job.created_at;
+  return item;
+}
+
+function connect(onJob, delay = 1000) {
+  const socket = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws/jobs`);
+  socket.onopen = () => (delay = 1000);
+  socket.onmessage = (event) => onJob(JSON.parse(event.data));
+  socket.onclose = () => setTimeout(() => connect(onJob, Math.min(delay * 2, 15_000)), delay);
+}
+
+async function api(path, options = {}) {
+  const response = await fetch(path, { headers: { "Content-Type": "application/json" }, ...options });
+  const body = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(body.detail ?? `${response.status} ${response.statusText}`);
+  return body;
+}
+
+// Lists: the dashboard's recent jobs and the Jobs page, filtered by state, kept live.
+
+function initList(list) {
+  const limit = Number(list.dataset.limit ?? 50);
+  const empty = list.parentElement.querySelector("[data-jobs-empty]");
+  const buttons = [...document.querySelectorAll("[data-filter]")];
+  let filter = new URLSearchParams(location.search).get("state") ?? "";
+
+  const show = (job) => !filter || job.state === filter;
+  const refreshEmpty = () => (empty.hidden = list.childElementCount > 0);
+
+  function upsert(job) {
+    const old = list.querySelector(`[data-id="${job.id}"]`);
+    if (!show(job)) {
+      old?.remove();
+    } else if (old) {
+      old.replaceWith(jobRow(job));
+    } else {
+      // Newest first: an older job that changed is placed by its creation time, not on top.
+      const next = [...list.children].find((row) => row.dataset.created < job.created_at);
+      list.insertBefore(jobRow(job), next ?? null);
+      while (list.childElementCount > limit) list.lastElementChild.remove();
+    }
+    refreshEmpty();
+  }
+
+  async function load() {
+    for (const button of buttons) button.setAttribute("aria-pressed", String(button.dataset.filter === filter));
+    const query = new URLSearchParams({ limit: String(limit), ...(filter ? { state: filter } : {}) });
+    const jobs = await api(`/api/jobs?${query}`);
+    list.replaceChildren(...jobs.map(jobRow));
+    refreshEmpty();
+  }
+
+  for (const button of buttons) {
+    button.addEventListener("click", () => {
+      filter = button.dataset.filter;
+      history.replaceState(null, "", filter ? `?state=${filter}` : location.pathname);
+      load();
+    });
+  }
+  load();
+  connect(upsert);
+}
+
+// Detail: one job, its player, parameters and actions.
+
+function setField(name, text) {
+  for (const node of document.querySelectorAll(`[data-field="${name}"]`)) node.textContent = text ?? DASH;
+}
+
+function players(job) {
+  const media = job.assets.map((asset, index) => {
+    const url = assetUrl(job, index);
+    const name = asset.path.split("/").at(-1);
+    let player;
+    if (asset.size == null) {
+      player = element("p", { className: "hint", textContent: `${name} was missing when the job finished.` });
+    } else if (kind(asset) === "video") {
+      player = element("video", { src: url, controls: true, preload: "metadata", playsInline: true });
+    } else if (kind(asset) === "image") {
+      player = element("img", { src: url, alt: name });
+    } else if (kind(asset) === "audio") {
+      player = element("audio", { src: url, controls: true, preload: "metadata" });
+    } else {
+      player = element("p", { className: "hint", textContent: asset.media_type ?? "file" });
+    }
+    const size = asset.size == null ? DASH : `${(asset.size / 2 ** 20).toFixed(1)} MiB`;
+    const download = element("a", { className: "open", href: assetUrl(job, index, true), textContent: "Download" });
+    download.toggleAttribute("hidden", asset.size == null);
+    const caption = element("figcaption", {}, [
+      element("span", { textContent: `${asset.path} · ${size}` }),
+      element("code", { textContent: asset.sha256 ? `sha256 ${asset.sha256.slice(0, 16)}…` : "" }),
+      download,
+    ]);
+    return element("figure", { className: "player" }, [player, caption]);
+  });
+  return job.state === "succeeded" ? media : [];
+}
+
+function parameterRows(job) {
+  const rows = Object.entries(job.parameters).map(([key, value]) => {
+    const seed = job.seeds[key];
+    const shown = seed != null && seed !== value ? `${value} → ${seed}` : String(value);
+    const text = element("dd", { textContent: shown });
+    if (typeof value === "string" && value.length > 60) text.className = "long";
+    return element("div", {}, [element("dt", { textContent: key }), text]);
+  });
+  return rows.length ? rows : [element("p", { className: "hint", textContent: "No detected inputs." })];
+}
+
+function initDetail(root) {
+  const id = root.dataset.job;
+  const notice = root.querySelector("[data-notice]");
+  const buttons = Object.fromEntries([...root.querySelectorAll("[data-action]")].map((button) => [button.dataset.action, button]));
+  let job = null;
+  let mediaKey = "";
+
+  function say(text) {
+    notice.textContent = text;
+    notice.hidden = !text;
+  }
+
+  function render() {
+    setField("workflow", job.workflow ?? "API prompt");
+    const state = document.querySelector('[data-field="state"]');
+    state.textContent = STATE_LABEL[job.state] ?? job.state;
+    state.dataset.state = job.state;
+    setField("progress", progressText(job));
+    for (const name of ["id", "provider", "provider_job_id"]) setField(name, job[name]);
+    for (const name of ["created_at", "submitted_at", "started_at", "finished_at"]) setField(name, time(job[name]));
+    setField("runtime", runtime(job));
+    const error = document.querySelector('[data-field="error"]');
+    error.textContent = job.error ?? "";
+    error.hidden = !job.error;
+    root.querySelector("[data-parameters]").replaceChildren(...parameterRows(job));
+    buttons.cancel.disabled = FINAL.has(job.state);
+    buttons.open.disabled = !job.has_graph;
+    buttons.open.title = job.has_graph ? "Open this job's graph in ComfyUI" : "This job has no editor graph.";
+    const key = JSON.stringify([job.state, job.assets]);
+    if (key !== mediaKey) {
+      mediaKey = key;
+      const media = players(job);
+      root.querySelector("[data-media]").replaceChildren(...media);
+      const empty = root.querySelector("[data-media-empty]");
+      empty.hidden = media.length > 0;
+      empty.textContent = FINAL.has(job.state) && job.state !== "succeeded" ? "This job produced no result." : "The result appears here when the job succeeds.";
+    }
+  }
+
+  async function act(name, run) {
+    buttons[name].disabled = true;
+    say("");
+    try {
+      await run();
+    } catch (error) {
+      say(error.message);
+    } finally {
+      if (job) render();
+      buttons.rerun.disabled = false;
+    }
+  }
+
+  buttons.rerun.addEventListener("click", () =>
+    act("rerun", async () => {
+      const next = await api(`/api/jobs/${id}/rerun`, { method: "POST" });
+      location.assign(`/jobs/${next.id}`);
+    }),
+  );
+  buttons.cancel.addEventListener("click", () =>
+    act("cancel", async () => {
+      job = await api(`/api/jobs/${id}/cancel`, { method: "POST" });
+      say(FINAL.has(job.state) ? "" : "Interrupt sent to ComfyUI.");
+    }),
+  );
+  buttons.open.addEventListener("click", () =>
+    act("open", async () => {
+      const { url } = await api(`/api/jobs/${id}/open-in-comfy`, { method: "POST" });
+      if (!window.open(url, "_blank")) location.assign(url);
+    }),
+  );
+
+  api(`/api/jobs/${id}`).then((loaded) => {
+    job = loaded;
+    root.querySelector("[data-prompt]").textContent = JSON.stringify(job.prompt, null, 1);
+    render();
+  }, (error) => say(error.message));
+  connect((event) => {
+    if (event.id !== id || !job) return;
+    job = { ...job, ...event };
+    render();
+  });
+}
+
+for (const list of document.querySelectorAll("[data-jobs]")) initList(list);
+const detail = document.querySelector("[data-job]");
+if (detail) initDetail(detail);

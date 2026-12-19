@@ -1,26 +1,26 @@
-<!doctype html>
-<html lang="en">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#0b0d12">
-  <meta name="color-scheme" content="dark">
-  <link rel="stylesheet" href="{{ url_for('static', path='studio.css') }}?v={{ asset_version }}">
-  <link rel="manifest" href="{{ url_for('static', path='site.webmanifest') }}">
+{% extends "layout.html" %}
+{% block scripts %}
   <script type="module" src="{{ url_for('static', path='studio.js') }}?v={{ asset_version }}"></script>
-  <title>TheBundle Studio</title>
-</head>
-<body>
-  <header class="bar">
-    <div class="brand"><span class="mark" aria-hidden="true"></span>TheBundle <strong>Studio</strong></div>
+  <script type="module" src="{{ url_for('static', path='jobs.js') }}?v={{ asset_version }}"></script>
+{% endblock %}
+{% block bar %}
     <div class="node" data-bind="host.name">—</div>
     <div class="live" id="live" data-state="connecting" role="status" aria-live="polite">
       <span class="pulse" aria-hidden="true"></span><span data-live-label>Connecting</span>
       <time data-bind="observed_at"></time>
     </div>
-  </header>
-
+{% endblock %}
+{% block main %}
   <main class="grid">
+    <section class="card recent" aria-labelledby="recent-title">
+      <div class="card-head">
+        <div><p class="eyebrow">Generation</p><h2 id="recent-title">Recent jobs</h2></div>
+        <a class="open" href="/workflows">Run a workflow</a>
+      </div>
+      <ul class="job-list" data-jobs data-limit="6"></ul>
+      <p class="hint" data-jobs-empty hidden>No jobs yet. Pick a workflow to run one.</p>
+      <a class="more" href="/jobs">All jobs</a>
+    </section>
     <section class="card gpus" aria-labelledby="gpus-title">
       <div class="card-head">
         <div><p class="eyebrow">Compute</p><h2 id="gpus-title">GPU</h2></div>
@@ -101,5 +101,4 @@
       <ul class="containers"></ul>
     </li>
   </template>
-</body>
-</html>
+{% endblock %}

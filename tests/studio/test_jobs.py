@@ -1,0 +1,400 @@
+# Copyright 2026 HorusElohim
+#
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+
+"""Studio jobs through the shipped site: real store, real HTTP and WebSocket to a stand-in ComfyUI on loopback."""
+
+import asyncio
+import hashlib
+import json
+import socket
+import sys
+import time
+import uuid
+from contextlib import suppress
+from pathlib import Path
+from threading import Thread
+
+import pytest
+import uvicorn
+from fastapi.testclient import TestClient
+from starlette.applications import Starlette
+from starlette.requests import Request
+from starlette.responses import JSONResponse, Response
+from starlette.routing import Route, WebSocketRoute
+from starlette.websockets import WebSocket, WebSocketDisconnect
+
+from bundle.studio import StudioSettings
+from bundle.studio.hub import SEED_WORKFLOWS
+from bundle.website.core import create_app
+from bundle.website.sites.studio import site_manifest
+
+LTX = "video_ltx2_3_t2v"
+PROMPT_KEY, SEED_KEY = "267:266/value", "267:237/noise_seed"
+
+
+class FakeComfy:
+    """ComfyUI's job API on a loopback port: queue, history, interrupt, userdata and the WebSocket. Its state lives
+    in memory, as ComfyUI's does, so `restart()` forgets every prompt."""
+
+    def __init__(self) -> None:
+        listener = socket.socket()
+        listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        listener.bind(("127.0.0.1", 0))
+        self.port = listener.getsockname()[1]
+        listener.close()
+        self.reject: dict | None = None
+        self._serve()
+
+    def _reset(self) -> None:
+        self.submitted: dict[str, dict] = {}
+        self.pending: list[str] = []
+        self.running: list[str] = []
+        self.history: dict[str, dict] = {}
+        self.interrupted: list[str] = []
+        self.userdata: dict[str, bytes] = {}
+        self.sockets: dict[str, WebSocket] = {}
+
+    def _serve(self) -> None:
+        self._reset()
+        routes = [
+            Route("/prompt", self._prompt, methods=["POST"]),
+            Route("/queue", self._queue, methods=["GET", "POST"]),
+            Route("/interrupt", self._interrupt, methods=["POST"]),
+            Route("/history/{prompt_id}", self._history),
+            Route("/userdata", self._userdata_list),
+            Route("/userdata/{path:path}", self._userdata, methods=["POST", "DELETE"]),
+            WebSocketRoute("/ws", self._ws),
+        ]
+        config = uvicorn.Config(Starlette(routes=routes), log_level="warning", timeout_graceful_shutdown=1)
+        self.server = uvicorn.Server(config)
+        listener = socket.socket()
+        listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        listener.bind(("127.0.0.1", self.port))
+        self.thread = Thread(target=self.server.run, kwargs={"sockets": [listener]}, daemon=True)
+        self.thread.start()
+        while not self.server.started:
+            self.thread.join(0.01)
+
+    def stop(self) -> None:
+        self.server.should_exit = True
+        self.thread.join(10)
+
+    def restart(self) -> None:
+        self.stop()
+        self._serve()
+
+    async def _prompt(self, request: Request) -> Response:
+        body = await request.json()
+        if self.reject:
+            return JSONResponse(self.reject, status_code=400)
+        prompt_id = str(uuid.uuid4())
+        self.submitted[prompt_id] = body
+        self.pending.append(prompt_id)
+        return JSONResponse({"prompt_id": prompt_id, "number": len(self.submitted), "node_errors": {}})
+
+    async def _queue(self, request: Request) -> Response:
+        if request.method == "POST":
+            for prompt_id in (await request.json()).get("delete", []):
+                self.pending.remove(prompt_id)
+            return Response()
+        entry = lambda prompt_id: [0, prompt_id, {}, {}, []]  # noqa: E731
+        return JSONResponse(
+            {"queue_running": [entry(p) for p in self.running], "queue_pending": [entry(p) for p in self.pending]}
+        )
+
+    async def _interrupt(self, request: Request) -> Response:
+        self.interrupted.append((await request.json())["prompt_id"])
+        return Response()
+
+    async def _history(self, request: Request) -> Response:
+        prompt_id = request.path_params["prompt_id"]
+        return JSONResponse({prompt_id: self.history[prompt_id]} if prompt_id in self.history else {})
+
+    async def _userdata_list(self, request: Request) -> Response:
+        prefix = request.query_params["dir"] + "/"
+        names = [path[len(prefix) :] for path in self.userdata if path.startswith(prefix)]
+        return JSONResponse(names) if names else Response(status_code=404)
+
+    async def _userdata(self, request: Request) -> Response:
+        path = request.path_params["path"]
+        if request.method == "DELETE":
+            self.userdata.pop(path)
+        else:
+            self.userdata[path] = await request.body()
+        return Response()
+
+    async def _ws(self, websocket: WebSocket) -> None:
+        await websocket.accept()
+        client = websocket.query_params["clientId"]
+        self.sockets[client] = websocket
+        self.loop = asyncio.get_running_loop()
+        await websocket.send_json({"type": "status", "data": {"sid": client}})
+        try:
+            while True:
+                await websocket.receive_text()
+        except WebSocketDisconnect:
+            if self.sockets.get(client) is websocket:
+                del self.sockets[client]
+
+    def send(self, kind: str, **data) -> None:
+        """Send to the connected clients, as ComfyUI does: a client that is not connected misses the message."""
+        for websocket in list(self.sockets.values()):
+            sent = asyncio.run_coroutine_threadsafe(websocket.send_json({"type": kind, "data": data}), self.loop)
+            with suppress(WebSocketDisconnect):
+                sent.result(5)
+
+    def start(self, prompt_id: str) -> None:
+        self.pending.remove(prompt_id)
+        self.running.append(prompt_id)
+        self.send("execution_start", prompt_id=prompt_id, timestamp=1_797_700_000_000)
+        self.send("progress", prompt_id=prompt_id, node="267:219", value=3, max=8)
+
+    def finish(self, prompt_id: str, outputs: dict | None = None, error: dict | None = None) -> None:
+        """End the running prompt as ComfyUI does: history first, then the WebSocket message."""
+        self.running.remove(prompt_id)
+        start = ["execution_start", {"prompt_id": prompt_id, "timestamp": 1_797_700_000_000}]
+        end = ["execution_error", {"prompt_id": prompt_id, "timestamp": 1_797_700_052_000, **(error or {})}]
+        if error is None:
+            end = ["execution_success", {"prompt_id": prompt_id, "timestamp": 1_797_700_052_000}]
+        status = {"status_str": "error" if error else "success", "completed": error is None, "messages": [start, end]}
+        self.history[prompt_id] = {"prompt": [], "outputs": outputs or {}, "status": status}
+        self.send(end[0], **end[1])
+
+    def interrupt_running(self, prompt_id: str) -> None:
+        self.running.remove(prompt_id)
+        messages = [["execution_interrupted", {"prompt_id": prompt_id, "timestamp": 1_797_700_010_000}]]
+        self.history[prompt_id] = {"prompt": [], "outputs": {}, "status": {"status_str": "error", "messages": messages}}
+        self.send("execution_interrupted", prompt_id=prompt_id)
+
+
+@pytest.fixture
+def comfy():
+    fake = FakeComfy()
+    yield fake
+    fake.stop()
+
+
+@pytest.fixture
+def output(tmp_path) -> Path:
+    root = tmp_path / "output"
+    (root / "video").mkdir(parents=True)
+    return root
+
+
+def studio(tmp_path: Path, comfy: FakeComfy, output: Path) -> TestClient:
+    """The Studio site as the CLI serves it, with its data under `tmp_path`; enter it to start, leave it to stop."""
+    settings = StudioSettings(
+        gpu_command=(sys.executable, "-c", "pass"),
+        comfy_port=comfy.port,
+        data_dir=tmp_path / "studio",
+        comfy_output=output,
+        workflow_seeds=SEED_WORKFLOWS,
+    )
+    return TestClient(create_app(site_manifest(settings)))
+
+
+def wait_for(app: TestClient, job_id: str, state: str, timeout_s: float = 15) -> dict:
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        job = app.get(f"/api/jobs/{job_id}").json()
+        if job["state"] == state:
+            return job
+        time.sleep(0.05)
+    raise AssertionError(f"job {job_id} stayed {job['state']}, expected {state}")
+
+
+def run_ltx(app: TestClient, **values) -> dict:
+    answer = app.post("/api/jobs", json={"workflow": LTX, "values": {PROMPT_KEY: "a red fox at dawn", **values}})
+    assert answer.status_code == 201, answer.text
+    return answer.json()
+
+
+def video_output(output: Path, name: str = "LTX_00001_.mp4", content: bytes = b"\x00\x00\x00\x18ftypmp42") -> dict:
+    (output / "video" / name).write_bytes(content)
+    return {"75": {"images": [{"filename": name, "subfolder": "video", "type": "output"}], "animated": [True]}}
+
+
+def test_submitted_job_survives_a_studio_restart_and_takes_comfys_final_state(tmp_path, comfy, output):
+    with studio(tmp_path, comfy, output) as app:
+        job = run_ltx(app, **{SEED_KEY: -1})
+    assert job["state"] == "submitted" and job["provider"] == "comfyui"
+    [(prompt_id, sent)] = comfy.submitted.items()
+    assert job["provider_job_id"] == prompt_id
+    assert sent["prompt"]["267:266"]["inputs"]["value"] == "a red fox at dawn"
+    seed = sent["prompt"]["267:237"]["inputs"]["noise_seed"]
+    assert seed >= 0 and job["seeds"][SEED_KEY] == seed and job["parameters"][SEED_KEY] == -1
+    graph = json.dumps(sent["extra_data"]["extra_pnginfo"]["workflow"])
+    assert "a red fox at dawn" in graph and str(seed) in graph  # the editor graph shows what ran
+
+    comfy.start(prompt_id)  # Studio is down while ComfyUI runs and finishes the job
+    comfy.finish(prompt_id, video_output(output))
+
+    with studio(tmp_path, comfy, output) as app:
+        done = wait_for(app, job["id"], "succeeded")
+        video = app.get(f"/api/jobs/{job['id']}/assets/0")
+        part = app.get(f"/api/jobs/{job['id']}/assets/0", headers={"range": "bytes=4-7"})
+    content = (output / "video" / "LTX_00001_.mp4").read_bytes()
+    assert done["assets"] == [
+        {
+            "path": "video/LTX_00001_.mp4",
+            "media_type": "video/mp4",
+            "size": len(content),
+            "sha256": hashlib.sha256(content).hexdigest(),
+        }
+    ]
+    assert (done["started_at"], done["finished_at"]) == ("2026-12-19T17:06:40Z", "2026-12-19T17:07:32Z")
+    assert (video.status_code, video.content, video.headers["content-type"]) == (200, content, "video/mp4")
+    assert (part.status_code, part.content) == (206, b"ftyp")
+    assert len(comfy.submitted) == 1  # reconciling never resubmits
+
+
+def test_live_progress_and_success_arrive_over_comfys_websocket(tmp_path, comfy, output):
+    with studio(tmp_path, comfy, output) as app, app.websocket_connect("/ws/jobs") as events:
+        job = run_ltx(app)
+        prompt_id = job["provider_job_id"]
+        comfy.start(prompt_id)
+        states = []
+        while not (event := json.loads(events.receive_text()))["progress"]:
+            states.append(event["state"])
+        running = event
+        comfy.finish(prompt_id, video_output(output))
+        done = wait_for(app, job["id"], "succeeded")
+    assert list(dict.fromkeys(states)) == ["queued", "submitted", "running"]  # the queue may report running first
+    assert running["state"] == "running" and running["started_at"] == "2026-12-19T17:06:40Z"
+    assert running["progress"] == {"node": "267:219", "label": "SamplerCustomAdvanced", "value": 3, "max": 8}
+    assert done["progress"] is None and done["assets"][0]["path"] == "video/LTX_00001_.mp4"
+
+
+def test_comfy_restart_mid_job_ends_it_interrupted_without_resubmitting(tmp_path, comfy, output):
+    with studio(tmp_path, comfy, output) as app:
+        job = run_ltx(app)
+        comfy.start(job["provider_job_id"])
+        wait_for(app, job["id"], "running")
+        comfy.restart()
+        interrupted = wait_for(app, job["id"], "interrupted")
+    assert "restarted" in interrupted["error"]
+    assert comfy.submitted == {}
+
+
+def test_assets_answer_404_409_410_and_never_leave_the_output_root(tmp_path, comfy, output):
+    outside = tmp_path / "secret.mp4"
+    outside.write_bytes(b"secret")
+    (output / "video" / "link.mp4").symlink_to(outside)
+    with studio(tmp_path, comfy, output) as app:
+        assert app.get("/api/jobs/nope/assets/0").status_code == 404
+        job = run_ltx(app)
+        prompt_id = job["provider_job_id"]
+        assert app.get(f"/api/jobs/{job['id']}/assets/0").status_code == 409
+        comfy.start(prompt_id)
+        outputs = video_output(output)
+        outputs["76"] = {"images": [{"filename": "secret.mp4", "subfolder": "..", "type": "output"}]}
+        outputs["77"] = {"images": [{"filename": "link.mp4", "subfolder": "video", "type": "output"}]}
+        comfy.finish(prompt_id, outputs)
+        done = wait_for(app, job["id"], "succeeded")
+        assert [asset["path"] for asset in done["assets"]] == ["video/LTX_00001_.mp4"]  # both escapes refused
+        assert app.get(f"/api/jobs/{job['id']}/assets/0").status_code == 200
+        assert app.get(f"/api/jobs/{job['id']}/assets/1").status_code == 404
+        (output / "video" / "LTX_00001_.mp4").unlink()
+        assert app.get(f"/api/jobs/{job['id']}/assets/0").status_code == 410
+
+
+def test_cancel_drops_a_queued_job_and_interrupts_a_running_one(tmp_path, comfy, output):
+    with studio(tmp_path, comfy, output) as app:
+        queued, running = run_ltx(app), run_ltx(app)
+        comfy.pending.reverse()  # the second job runs first
+        comfy.start(running["provider_job_id"])
+        wait_for(app, running["id"], "running")
+        assert app.post(f"/api/jobs/{queued['id']}/cancel").json()["state"] == "cancelled"
+        assert app.post(f"/api/jobs/{running['id']}/cancel").json()["cancel_requested"] is True
+        comfy.interrupt_running(running["provider_job_id"])
+        cancelled = wait_for(app, running["id"], "cancelled")
+        assert app.post(f"/api/jobs/{queued['id']}/cancel").status_code == 409
+    assert comfy.pending == [] and comfy.interrupted == [running["provider_job_id"]]
+    assert cancelled["error"] is None and cancelled["finished_at"] == "2026-12-19T17:06:50Z"
+
+
+def test_failures_keep_comfys_own_explanation(tmp_path, comfy, output):
+    with studio(tmp_path, comfy, output) as app:
+        job = run_ltx(app)
+        comfy.start(job["provider_job_id"])
+        comfy.finish(
+            job["provider_job_id"],
+            error={"node_id": "267:215", "node_type": "SamplerCustomAdvanced", "exception_message": "CUDA out of memory"},
+        )
+        failed = wait_for(app, job["id"], "failed")
+        comfy.reject = {
+            "error": {"message": "Prompt outputs failed validation"},
+            "node_errors": {
+                "75": {"class_type": "SaveVideo", "errors": [{"message": "Required input is missing", "details": "video"}]}
+            },
+        }
+        rejected = run_ltx(app)
+    assert failed["error"] == "SamplerCustomAdvanced 267:215: CUDA out of memory"
+    assert rejected["state"] == "failed"
+    assert rejected["error"] == "Prompt outputs failed validation; SaveVideo 75: Required input is missing (video)"
+
+
+def test_rerun_submits_the_same_request_with_fresh_random_seeds(tmp_path, comfy, output):
+    with studio(tmp_path, comfy, output) as app:
+        first = run_ltx(app, **{SEED_KEY: -1})
+        again = app.post(f"/api/jobs/{first['id']}/rerun")
+    assert again.status_code == 201
+    second = again.json()
+    assert second["id"] != first["id"] and second["parameters"] == first["parameters"]
+    assert second["prompt"]["267:266"]["inputs"]["value"] == "a red fox at dawn"
+    assert second["seeds"][SEED_KEY] != first["seeds"][SEED_KEY]
+    assert second["seeds"]["267:216/noise_seed"] == first["seeds"]["267:216/noise_seed"] == 42
+    assert len(comfy.submitted) == 2
+
+
+def test_open_in_comfy_stores_the_jobs_graph_where_comfyui_opens_it(tmp_path, comfy, output):
+    with studio(tmp_path, comfy, output) as app:
+        job = run_ltx(app)
+        answer = app.post(f"/api/jobs/{job['id']}/open-in-comfy")
+        raw = app.post("/api/jobs", json={"prompt": {"1": {"class_type": "SaveImage", "inputs": {"filename_prefix": "x"}}}})
+        no_graph = app.post(f"/api/jobs/{raw.json()['id']}/open-in-comfy")
+    assert answer.json() == {"url": "/comfy/?workflows=studio-open"}
+    [(path, content)] = comfy.userdata.items()
+    assert path == f"workflows/studio-open/{LTX}-{job['id'][:8]}.json"
+    assert "a red fox at dawn" in content.decode()
+    assert raw.json()["workflow"] is None and no_graph.status_code == 409
+
+
+def test_workflow_library_lists_seeds_and_refuses_editor_only_uploads(tmp_path, comfy, output):
+    editor_only = json.loads((SEED_WORKFLOWS / f"{LTX}.json").read_text(encoding="utf-8"))
+    api = {"1": {"class_type": "SaveImage", "inputs": {"filename_prefix": "mine", "images": ["2", 0]}}}
+    with studio(tmp_path, comfy, output) as app:
+        names = [workflow["name"] for workflow in app.get("/api/workflows").json()]
+        refused = app.put("/api/workflows/mine", json={"api": editor_only})
+        saved = app.put("/api/workflows/mine", json={"api": api})
+        derived = app.put("/api/workflows/fox", json={"api": run_ltx(app)["prompt"], "based_on": LTX})
+        page = app.get(f"/workflows/{LTX}")
+    assert names == ["video_ltx2_3_t2v", "video_wan2_2_14B_t2v"]
+    assert refused.status_code == 422 and "Workflow → Export (API)" in refused.json()["detail"]
+    assert saved.status_code == 200 and saved.json()["controls"][0]["key"] == "1/filename_prefix"
+    assert derived.json()["has_graph"] is True  # a prompt edited from a library workflow keeps its graph
+    assert page.status_code == 200
+
+
+def test_job_api_refuses_other_sites(tmp_path, comfy, output):
+    with studio(tmp_path, comfy, output) as app:
+        answer = app.post("/api/jobs", json={"workflow": LTX}, headers={"origin": "https://attacker.example"})
+        listing = app.get("/api/jobs", headers={"sec-fetch-site": "cross-site"})
+    assert (answer.status_code, listing.status_code) == (403, 403)
+    assert comfy.submitted == {}
