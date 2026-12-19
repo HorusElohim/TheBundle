@@ -52,6 +52,7 @@
         <span class="chip" data-status="comfy.status">Connecting</span>
       </div>
       <p class="figure big"><strong data-bind="comfy.queue_remaining">—</strong><small>jobs running or queued</small></p>
+      <a class="open" href="/comfy/" target="_blank" data-open="comfy" hidden>Open ComfyUI</a>
       <p class="hint" data-empty="comfy">Not reachable on this host's loopback port.</p>
     </section>
 
@@ -74,7 +75,7 @@
     </section>
   </main>
 
-  <footer class="foot"><span>Read-only telemetry · live over WebSocket</span><a href="/api/status">Status API</a></footer>
+  <footer class="foot"><span>Live telemetry over WebSocket · ComfyUI under /comfy/</span><a href="/api/status">Status API</a></footer>
 
   <template id="gpu-template">
     <article class="gpu">

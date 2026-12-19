@@ -156,6 +156,8 @@ meter::-moz-meter-bar { background: linear-gradient(90deg, var(--cpu), var(--uti
 .model-list li { padding: .6rem .8rem; border: 1px solid var(--panel-edge); border-radius: 10px; font-size: .85rem; overflow-wrap: anywhere; }
 
 .empty, .hint { color: var(--muted); font-size: .88rem; margin: .8rem 0 0; }
+.open { display: inline-block; margin-top: .8rem; padding: .45rem .9rem; border-radius: 999px; border: 1px solid var(--util); color: var(--text); text-decoration: none; font-size: .88rem; }
+.open:hover, .open:focus-visible { background: var(--util); color: var(--bg); }
 [hidden] { display: none !important; }
 
 .foot { display: flex; justify-content: space-between; padding: 1rem clamp(1rem, 4vw, 2.5rem) 2rem; color: var(--muted); font-size: .8rem; max-width: 1400px; margin: 0 auto; }

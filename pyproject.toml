@@ -87,6 +87,8 @@ web = [
 ]
 # website-core: what a third-party site needs (bundle.website.core); website adds TheBundle's own pages.
 website-core = ["fastapi", "uvicorn[standard]", "jinja2"]
+# studio: the private GPU-host control plane, which also forwards ComfyUI under /comfy/.
+studio = ["thebundle[website-core]", "httpx", "websockets"]
 website = [
     "thebundle[website-core]",
     "websockets",

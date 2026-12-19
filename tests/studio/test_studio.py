@@ -22,15 +22,21 @@
 import asyncio
 import json
 import os
+import socket
 import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Thread
 
 import pytest
+import uvicorn
 from click.testing import CliRunner
 from fastapi.testclient import TestClient
-from starlette.websockets import WebSocketDisconnect
+from starlette.applications import Starlette
+from starlette.requests import Request
+from starlette.responses import JSONResponse, Response
+from starlette.routing import Route, WebSocketRoute
+from starlette.websockets import WebSocket, WebSocketDisconnect
 
 from bundle.studio import StudioSettings
 from bundle.studio.telemetry import GPU_FIELDS, parse_gpu_line
@@ -159,7 +165,7 @@ def test_dashboard_is_a_shell_fed_by_the_websocket():
     with client() as app:
         page = app.get("/")
     assert page.status_code == 200
-    assert "studio.js" in page.text and "gpu-template" in page.text
+    assert "studio.js" in page.text and "gpu-template" in page.text and 'href="/comfy/"' in page.text
     assert "'unsafe-inline'" not in page.headers["content-security-policy"]
 
 
@@ -205,3 +211,105 @@ def test_cli_rejects_public_studio_bind(host):
     result = CliRunner().invoke(website_cli.website, ["site", "start", "studio", "--host", host])
     assert result.exit_code != 0
     assert "Studio" in result.output
+
+
+async def echo_request(request: Request) -> JSONResponse:
+    """Stand-in ComfyUI route: report exactly what reached it."""
+    return JSONResponse(
+        {
+            "method": request.method,
+            "path": request.scope["raw_path"].decode(),
+            "query": request.scope["query_string"].decode(),
+            "body": (await request.body()).decode(),
+            "headers": dict(request.headers),
+        }
+    )
+
+
+async def redirect_home(request: Request) -> Response:
+    return Response(status_code=302, headers={"Location": "/?from=login"})
+
+
+async def echo_socket(websocket: WebSocket) -> None:
+    await websocket.accept()
+    await websocket.send_text(json.dumps({"type": "status", "sid": websocket.query_params["clientId"]}))
+    await websocket.send_bytes(await websocket.receive_bytes())
+    await websocket.close()
+
+
+@pytest.fixture
+def comfy_port():
+    """A real HTTP and WebSocket server on a loopback port, as the ComfyUI pod publishes it."""
+    routes = [
+        Route("/login", redirect_home),
+        WebSocketRoute("/ws", echo_socket),
+        Route("/{path:path}", echo_request, methods=["GET", "POST"]),
+    ]
+    server = uvicorn.Server(uvicorn.Config(Starlette(routes=routes), log_level="warning"))
+    listener = socket.socket()
+    listener.bind(("127.0.0.1", 0))
+    thread = Thread(target=server.run, kwargs={"sockets": [listener]}, daemon=True)
+    thread.start()
+    while not server.started:
+        thread.join(0.01)
+    yield listener.getsockname()[1]
+    server.should_exit = True
+    thread.join(5)
+
+
+def test_comfy_is_forwarded_under_studio_as_a_loopback_client(comfy_port):
+    with client(comfy_port=comfy_port) as app:
+        answer = app.post(
+            "/comfy/api/prompt?name=a%2Fb",
+            content=b'{"prompt": {}}',
+            headers={"origin": "http://testserver", "cookie": "session=secret", "content-type": "application/json"},
+        )
+    assert answer.status_code == 200
+    seen = answer.json()
+    assert (seen["method"], seen["path"], seen["query"], seen["body"]) == (
+        "POST",
+        "/api/prompt",
+        "name=a%2Fb",
+        '{"prompt": {}}',
+    )
+    assert seen["headers"]["host"] == f"127.0.0.1:{comfy_port}"
+    assert not {"origin", "cookie", "referer"} & seen["headers"].keys()
+    assert "'unsafe-eval'" in answer.headers["content-security-policy"]
+
+
+def test_comfy_redirects_stay_under_the_prefix(comfy_port):
+    with client(comfy_port=comfy_port) as app:
+        root = app.get("/comfy", follow_redirects=False)
+        login = app.get("/comfy/login", follow_redirects=False)
+    assert (root.status_code, root.headers["location"]) == (308, "/comfy/")
+    assert (login.status_code, login.headers["location"]) == (302, "/comfy/?from=login")
+
+
+@pytest.mark.parametrize("headers", [{"origin": "https://attacker.example"}, {"sec-fetch-site": "cross-site"}])
+def test_comfy_refuses_requests_from_other_sites(comfy_port, headers):
+    with client(comfy_port=comfy_port) as app:
+        assert app.post("/comfy/api/prompt", content=b"{}", headers=headers).status_code == 403
+
+
+def test_comfy_unreachable_is_a_bad_gateway():
+    with client() as app:
+        assert app.get("/comfy/").status_code == 502
+
+
+def test_comfy_websocket_relays_both_ways(comfy_port):
+    with client(comfy_port=comfy_port) as app, app.websocket_connect("/comfy/ws?clientId=studio-1") as socket:
+        status = json.loads(socket.receive_text())
+        socket.send_bytes(b"\x00preview")
+        echoed = socket.receive_bytes()
+    assert status == {"type": "status", "sid": "studio-1"}
+    assert echoed == b"\x00preview"
+
+
+def test_comfy_websocket_refuses_other_origins(comfy_port):
+    with (
+        client(comfy_port=comfy_port) as app,
+        pytest.raises(WebSocketDisconnect) as refused,
+        app.websocket_connect("/comfy/ws?clientId=x", headers={"origin": "https://attacker.example"}) as socket,
+    ):
+        socket.receive_text()
+    assert refused.value.code == 1008

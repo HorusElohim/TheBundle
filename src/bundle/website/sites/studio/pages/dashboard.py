@@ -20,7 +20,6 @@
 """Studio dashboard: a static shell fed by a live telemetry websocket, plus a one-shot status API."""
 
 import asyncio
-from urllib.parse import urlsplit
 
 from fastapi import Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import HTMLResponse
@@ -29,17 +28,13 @@ from starlette.requests import HTTPConnection
 from bundle.studio import StudioHub, StudioSnapshot
 from bundle.website.core.templating import PageModule, base_context
 
+from .origin import same_origin
+
 page = PageModule(__file__, "Studio", href="/")
 
 
 def hub(connection: HTTPConnection) -> StudioHub:
     return connection.app.state.studio_hub
-
-
-def same_origin(websocket: WebSocket) -> bool:
-    """Browsers always send Origin: refuse pages of other sites reading the stream (CSWSH)."""
-    origin = websocket.headers.get("origin")
-    return origin is None or urlsplit(origin).netloc == websocket.headers.get("host")
 
 
 @page.router.get("/", response_class=HTMLResponse)

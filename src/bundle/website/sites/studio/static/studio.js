@@ -149,6 +149,7 @@ function renderComfy(comfy) {
   setText('[data-bind="comfy.queue_remaining"]', dash(comfy.queue_remaining));
   setText('[data-bind="comfy.models_count"]', comfy.models == null ? "—" : String(comfy.models.length));
   document.querySelector('[data-empty="comfy"]').hidden = online || comfy.status === "connecting";
+  document.querySelector('[data-open="comfy"]').hidden = !online;
   if (!changed("models", comfy.models)) return;
   const list = document.getElementById("model-list");
   list.replaceChildren(...(comfy.models ?? []).map((name) => Object.assign(document.createElement("li"), { textContent: name })));

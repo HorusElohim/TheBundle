@@ -27,7 +27,7 @@ from bundle.studio import StudioHub, StudioSettings
 
 from ...core import SiteManifest, initialize_pages
 from ...core.security import DEFAULT_SECURITY_HEADERS
-from .pages import dashboard
+from .pages import comfy, dashboard
 
 
 def site_manifest(settings: StudioSettings | None = None) -> SiteManifest:
@@ -35,11 +35,12 @@ def site_manifest(settings: StudioSettings | None = None) -> SiteManifest:
 
     def initialize(app: FastAPI) -> None:
         app.state.studio_hub = StudioHub(settings or StudioSettings.from_env())
-        initialize_pages(app, [dashboard.page])
+        initialize_pages(app, [dashboard.page, comfy.page])
 
     return SiteManifest(
         title="TheBundle Studio",
         static_path=Path(__file__).parent / "static",
         initialize_pages=initialize,
+        route_content_security_policies={f"{comfy.PREFIX}/": comfy.CONTENT_SECURITY_POLICY},
         security_headers={**DEFAULT_SECURITY_HEADERS, "Cache-Control": "no-store"},
     )
