@@ -67,6 +67,12 @@ def _widget_index(node: dict, api_inputs: dict[str, Any], name: str) -> int | No
     return None
 
 
+def _named(node: dict, name: str) -> list[tuple[dict, str]]:
+    """The by-name copy of widget `name` that recent frontends save in `widgets_values_named` and prefer on load."""
+    named = node.get("widgets_values_named")
+    return [(named, name)] if isinstance(named, dict) and name in named else []
+
+
 def _subgraph_input_slot(subgraph: dict, node: dict, name: str) -> int | None:
     """The subgraph input feeding widget `name` of an inner node, if it is promoted to the subgraph's instance."""
     link_id = next((entry.get("link") for entry in node.get("inputs", []) if entry.get("name") == name), None)
@@ -79,10 +85,11 @@ def _subgraph_input_slot(subgraph: dict, node: dict, name: str) -> int | None:
     return link.get("origin_slot")
 
 
-def widget_slots(graph: dict, node_id: str, api_inputs: dict[str, Any], name: str) -> list[tuple[list, int]] | None:
-    """Every `widgets_values` entry holding API input `name` of node `node_id` (`outer:inner` inside subgraphs).
+def widget_slots(graph: dict, node_id: str, api_inputs: dict[str, Any], name: str) -> list[tuple[Any, Any]] | None:
+    """Every place holding API input `name` of node `node_id` (`outer:inner` inside subgraphs), as (container, key).
 
-    A widget promoted to a subgraph instance is held twice, on the instance and on the inner node; both are returned.
+    A widget is held in `widgets_values` and, in recent frontends, again by name in `widgets_values_named`; a widget
+    promoted to a subgraph instance is held on the instance and on the inner node. Every copy is returned.
     """
     subgraphs = {subgraph.get("id"): subgraph for subgraph in graph.get("definitions", {}).get("subgraphs", [])}
     path = node_id.split(":")
@@ -100,14 +107,15 @@ def widget_slots(graph: dict, node_id: str, api_inputs: dict[str, Any], name: st
     index = _widget_index(node, api_inputs, name)
     if index is None:
         return None
-    slots = [(node["widgets_values"], index)]
+    slots: list[tuple[Any, Any]] = [(node["widgets_values"], index), *_named(node, name)]
     if container is not None and outer is not None:
         slot = _subgraph_input_slot(container, node, name)
         promoted = outer.get("widgets_values")
         if slot is not None and isinstance(promoted, list) and promoted:
-            if len(promoted) != len(container.get("inputs", [])):
+            inputs = container.get("inputs", [])
+            if len(promoted) != len(inputs):
                 return None
-            slots.append((promoted, slot))
+            slots += [(promoted, slot), *_named(outer, inputs[slot].get("name"))]
     return slots
 
 

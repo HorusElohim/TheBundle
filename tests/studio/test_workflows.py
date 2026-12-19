@@ -87,6 +87,10 @@ def test_random_seed_and_values_reach_prompt_and_editor_graph(name):
     assert api[node]["inputs"][field] != -1  # the library prompt is untouched
     shown = graph_for(graph, api, prompt)
     assert shown is not None
+    # No copy of the library prompt survives, not even the by-name copy the frontend prefers on load.
+    library_prompt = json.dumps(api[prompt_key.rpartition("/")[0]]["inputs"][prompt_key.rpartition("/")[2]])
+    assert library_prompt in json.dumps(graph)
+    assert library_prompt not in json.dumps(shown)
     for key in (prompt_key, seed_key):
         node, _, field = key.rpartition("/")
         slots = widget_slots(shown, node, api[node]["inputs"], field)
