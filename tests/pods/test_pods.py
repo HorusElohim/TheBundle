@@ -111,7 +111,8 @@ def test_comfyui_defaults_are_private_pinned_and_opt_in():
     assert service["environment"]["INSTALL_CUSTOM_NODES"] == "0"
     assert service["environment"]["CORS_HEADER"] == ""
     [data] = service["volumes"]
-    assert data["target"] == "/opt/content" and data["bind"]["create_host_path"] is False
+    # Some Compose releases omit create_host_path when false, the long-syntax default.
+    assert data["target"] == "/opt/content" and data.get("bind", {}).get("create_host_path", False) is False
 
 
 def test_comfyui_image_pins_its_inputs_and_checks_health():
