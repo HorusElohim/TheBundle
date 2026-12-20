@@ -111,6 +111,7 @@ class Job(Data):
     provider: Provider = "comfyui"
     origin: Origin = "studio"
     model: str | None = None  # the paid provider's model endpoint, or the catalog entry a download installs
+    shot: str | None = None  # the storyboard shot this job is an attempt of
     provider_job_id: str | None = None
     state: JobState = "queued"
     prompt: dict[str, Any]  # exactly what is sent to the provider
@@ -155,6 +156,7 @@ class JobStore:
             " record TEXT NOT NULL)"
         )
         self._db.execute("CREATE INDEX IF NOT EXISTS jobs_created ON jobs (created_at)")
+        self._db.execute("CREATE INDEX IF NOT EXISTS jobs_shot ON jobs (json_extract(record, '$.shot'))")
         self._db.execute(
             "CREATE TABLE IF NOT EXISTS ledger (job_id TEXT PRIMARY KEY, model TEXT NOT NULL, usd TEXT NOT NULL,"
             " state TEXT NOT NULL, reserved_at TEXT NOT NULL, closed_at TEXT)"
@@ -220,6 +222,11 @@ class JobStore:
             parameters.extend(sorted(states))
         rows = self._db.execute(query + " ORDER BY created_at DESC LIMIT ?", (*parameters, limit)).fetchall()
         return [Job.model_validate_json(row[0]) for row in rows]
+
+    def attempts(self, shot_id: str) -> list[Job]:
+        """The jobs submitted for storyboard shot `shot_id`, oldest first."""
+        query = "SELECT record FROM jobs WHERE json_extract(record, '$.shot') = ? ORDER BY created_at"
+        return [Job.model_validate_json(row[0]) for row in self._db.execute(query, (shot_id,)).fetchall()]
 
     def unfinished(self) -> list[Job]:
         return self.recent(set(TRANSITIONS), limit=-1)

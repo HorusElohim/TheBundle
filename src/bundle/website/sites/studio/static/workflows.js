@@ -87,7 +87,7 @@ function initUpload(form) {
 
 // One workflow
 
-function field(control) {
+export function field(control) {
   const id = `control-${control.key}`;
   let input;
   if (control.kind === "text") {
@@ -111,7 +111,7 @@ function field(control) {
   ]);
 }
 
-function formValues(form) {
+export function formValues(form) {
   const values = {};
   for (const input of form.querySelectorAll("[data-kind]")) {
     const kind = input.dataset.kind;

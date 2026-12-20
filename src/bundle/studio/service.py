@@ -504,8 +504,11 @@ class JobService:
             raise JobNotFound(f"No job {job_id}")
         return job
 
-    async def submit(self, workflow: str | None, values: dict[str, Any] | None = None, prompt: Any = None) -> Job:
-        """Run a library workflow (its prompt, or `prompt` edited from it) with form `values`; seeds of -1 are drawn."""
+    async def submit(
+        self, workflow: str | None, values: dict[str, Any] | None = None, prompt: Any = None, shot: str | None = None
+    ) -> Job:
+        """Run a library workflow (its prompt, or `prompt` edited from it) with form `values`; seeds of -1 are drawn.
+        `shot` names the storyboard shot the job is an attempt of."""
         try:
             source = self.library.get(workflow) if workflow else None
         except KeyError:
@@ -514,11 +517,12 @@ class JobService:
             raise WorkflowError("Give a workflow, an API prompt, or both.")
         requested = apply_values(parse_api(prompt) if prompt is not None else source.api, values or {})
         graph_source = (source.graph, source.api) if source else (None, requested)
-        return await self._submit(workflow, requested, *graph_source)
+        return await self._submit(workflow, requested, *graph_source, shot)
 
     async def rerun(self, job_id: str) -> Job:
-        """The same request again: the submitted prompt, with every seed asked as random drawn anew. A paid job comes
-        back as a new job awaiting approval, at a fresh estimate; a download installs its catalog entry again."""
+        """The same request again: the submitted prompt, with every seed asked as random drawn anew, as another attempt
+        of the same storyboard shot. A paid job comes back as a new job awaiting approval, at a fresh estimate; a
+        download installs its catalog entry again."""
         job = self.get(job_id)
         if job.provider == "higgsfield":
             return await self.quote(job.model, job.parameters)
@@ -529,9 +533,11 @@ class JobService:
             node, _, name = key.rpartition("/")
             if value == RANDOM_SEED and key in job.seeds and node in requested:
                 requested[node]["inputs"][name] = RANDOM_SEED
-        return await self._submit(job.workflow, requested, job.graph, job.prompt)
+        return await self._submit(job.workflow, requested, job.graph, job.prompt, job.shot)
 
-    async def _submit(self, workflow: str | None, requested: dict, graph: dict | None, graph_base: dict) -> Job:
+    async def _submit(
+        self, workflow: str | None, requested: dict, graph: dict | None, graph_base: dict, shot: str | None
+    ) -> Job:
         if (requirements := self.requirements(requested, graph)) and (refused := missing_text(requirements)):
             raise ModelsMissing(refused)
         prompt, seeds = resolve_seeds(requested)
@@ -541,6 +547,7 @@ class JobService:
             graph=graph_for(graph, graph_base, prompt),
             parameters=_parameters(requested),
             seeds=seeds,
+            shot=shot,
         )
         self._publish(self.store.put(job))
         try:

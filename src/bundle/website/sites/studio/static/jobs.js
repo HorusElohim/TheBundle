@@ -1,4 +1,5 @@
-// TheBundle Studio jobs: the live job lists (dashboard and Jobs page) and the job detail page.
+// TheBundle Studio jobs: the live job lists (dashboard and Jobs page), the job detail page, and the job rows and
+// stream a storyboard shows its attempts with.
 // Every value comes from the server; what it does not know renders as "—".
 
 import { usd } from "./budget.js";
@@ -64,10 +65,10 @@ function progressBar(job) {
   return bar;
 }
 
-const assetUrl = (job, index, download = false) => `/api/jobs/${job.id}/assets/${index}${download ? "?download=1" : ""}`;
+export const assetUrl = (job, index, download = false) => `/api/jobs/${job.id}/assets/${index}${download ? "?download=1" : ""}`;
 const kind = (asset) => (asset.media_type ?? "").split("/")[0];
 
-function element(tag, properties = {}, children = []) {
+export function element(tag, properties = {}, children = []) {
   const node = Object.assign(document.createElement(tag), properties);
   node.append(...children);
   return node;
@@ -87,7 +88,7 @@ function thumbnail(job) {
   return element("span", { className: "thumb empty", textContent: STATE_LABEL[job.state] ?? DASH });
 }
 
-function jobRow(job) {
+export function jobRow(job) {
   const state = chip(job.state);
   state.dataset.state = job.state;
   const link = element("a", { className: "job-row", href: `/jobs/${job.id}` }, [
@@ -106,14 +107,14 @@ function jobRow(job) {
   return item;
 }
 
-function connect(onJob, delay = 1000) {
+export function connect(onJob, delay = 1000) {
   const socket = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws/jobs`);
   socket.onopen = () => (delay = 1000);
   socket.onmessage = (event) => onJob(JSON.parse(event.data));
   socket.onclose = () => setTimeout(() => connect(onJob, Math.min(delay * 2, 15_000)), delay);
 }
 
-async function api(path, options = {}) {
+export async function api(path, options = {}) {
   const response = await fetch(path, { headers: { "Content-Type": "application/json" }, ...options });
   const body = await response.json().catch(() => ({}));
   if (!response.ok) throw new Error(body.detail ?? `${response.status} ${response.statusText}`);
