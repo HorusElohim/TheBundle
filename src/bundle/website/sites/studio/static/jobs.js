@@ -18,7 +18,10 @@ const STATE_LABEL = {
 const FINAL = new Set(["succeeded", "failed", "interrupted", "cancelled"]);
 
 const time = (iso) => (iso ? new Date(iso).toLocaleString() : DASH);
-const title = (job) => (job.provider === "download" ? `Install ${job.model}` : job.workflow ?? job.model ?? "API prompt");
+const title = (job) => {
+  if (job.provider === "download") return `Install ${job.model}`;
+  return job.workflow ?? job.model ?? (job.origin === "comfyui" ? "Queued in ComfyUI" : "API prompt");
+};
 const PROVIDER = {
   comfyui: { request: "ComfyUI prompt", prompt: "Show the JSON sent to ComfyUI" },
   higgsfield: { request: "Higgsfield request", prompt: "Show the JSON sent to Higgsfield" },
@@ -34,12 +37,27 @@ function runtime(job) {
 function progressText(job) {
   const progress = job.progress;
   if (!progress) return job.state === "running" && job.started_at ? `since ${new Date(job.started_at).toLocaleTimeString()}` : "";
+  const percent = progress.fraction != null ? `${Math.floor(progress.fraction * 100)}% · ` : "";
   if (job.provider === "download") {
     const rate = progress.rate != null ? ` · ${bytes(progress.rate)}/s` : "";
-    return `${progress.label ?? DASH} · ${bytes(progress.value)} of ${bytes(progress.max)}${rate}`;
+    return `${percent}${progress.label ?? DASH} · ${bytes(progress.value)} of ${bytes(progress.max)}${rate}`;
   }
   const step = progress.value != null && progress.max != null ? ` · ${progress.value}/${progress.max}` : "";
-  return `${progress.label ?? progress.node ?? DASH}${step}`;
+  const nodes = progress.total ? ` · node ${Math.min(progress.done + 1, progress.total)} of ${progress.total}` : "";
+  return `${percent}${progress.label ?? progress.node ?? DASH}${step}${nodes}`;
+}
+
+// The bar shows while a job runs: filled to the fraction the server reports, moving without one (nothing countable).
+function updateBar(bar, job) {
+  bar.hidden = job.state !== "running";
+  if (job.progress?.fraction != null) bar.value = job.progress.fraction;
+  else bar.removeAttribute("value");
+}
+
+function progressBar(job) {
+  const bar = element("progress", { className: "bar", max: 1 });
+  updateBar(bar, job);
+  return bar;
 }
 
 const assetUrl = (job, index, download = false) => `/api/jobs/${job.id}/assets/${index}${download ? "?download=1" : ""}`;
@@ -74,7 +92,7 @@ function jobRow(job) {
       element("strong", { textContent: title(job) }),
       element("small", { textContent: `${time(job.created_at)} · ${job.id.slice(0, 8)}` }),
     ]),
-    element("span", { className: "job-progress", textContent: progressText(job) || runtime(job) }),
+    element("span", { className: "job-progress" }, [progressText(job) || runtime(job), progressBar(job)]),
     state,
   ]);
   const item = element("li", {}, [link]);
@@ -236,6 +254,7 @@ function initDetail(root) {
     state.textContent = STATE_LABEL[job.state] ?? job.state;
     state.dataset.state = job.state;
     setField("progress", progressText(job));
+    updateBar(root.querySelector("[data-progress-bar]"), job);
     for (const name of ["id", "provider", "provider_job_id", "model"]) setField(name, job[name]);
     setField("provider_job_label", PROVIDER[job.provider]?.request);
     root.querySelector('[data-field="provider_job_id"]').parentElement.hidden = job.provider === "download";  // Studio is the provider

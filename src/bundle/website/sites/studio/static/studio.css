@@ -205,10 +205,18 @@ button.link { border: 0; padding: 0; color: var(--util); font-size: .78rem; bord
 .thumb { width: 96px; aspect-ratio: 16 / 9; object-fit: cover; border-radius: 8px; background: var(--faint); display: grid; place-items: center; color: var(--muted); font-size: .7rem; }
 .job-row .thumb { grid-area: thumb; }
 .job-row .chip { grid-area: state; justify-self: end; }
-.job-progress { grid-area: progress; }
+.job-progress { grid-area: progress; display: grid; gap: .3rem; justify-items: end; }
 .job-main { grid-area: main; display: grid; gap: .15rem; min-width: 0; }
 .job-main strong { overflow-wrap: anywhere; font-weight: 600; }
 .job-main small, .job-progress { color: var(--muted); font-size: .8rem; font-variant-numeric: tabular-nums; }
+
+/* Progress of a running job: the server's fraction, or an indeterminate bar when nothing is countable */
+progress.bar { appearance: none; width: 100%; min-width: 9rem; height: 6px; border: 0; border-radius: 4px; background: var(--faint); color: var(--util); }
+progress.bar[hidden] { display: none; }
+progress.bar::-webkit-progress-bar { background: var(--faint); border-radius: 4px; }
+progress.bar::-webkit-progress-value { background: linear-gradient(90deg, var(--cpu), var(--util)); border-radius: 4px; transition: width .4s ease; }
+progress.bar::-moz-progress-bar { background: linear-gradient(90deg, var(--cpu), var(--util)); border-radius: 4px; }
+.page-head progress.bar { margin-top: .6rem; max-width: 32rem; }
 
 /* Workflow library */
 .workflow-list { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: .8rem; }
@@ -302,6 +310,7 @@ input[type="checkbox"] { width: auto; accent-color: var(--util); }
   .nav { gap: 0; }
   .nav a { padding: .35rem .5rem; font-size: .85rem; }
   .job-row { grid-template-columns: 72px minmax(0, 1fr) auto; grid-template-areas: "thumb main state" "thumb progress progress"; }
+  .job-progress { justify-items: start; }
   .thumb { width: 72px; }
   .facts div { grid-template-columns: minmax(0, 1fr); gap: .1rem; }
   .ledger-row { grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "main state" "progress progress"; }
@@ -309,5 +318,6 @@ input[type="checkbox"] { width: auto; accent-color: var(--util); }
 
 @media (prefers-reduced-motion: reduce) {
   .gauge .value { transition: none; }
+  progress.bar::-webkit-progress-value { transition: none; }
   .live[data-state="live"] .pulse { animation: none; }
 }
