@@ -45,9 +45,42 @@ class ComfyRejected(Exception):
     """ComfyUI answered and refused the prompt; the message is its own explanation."""
 
 
+class QueuedPrompt(NamedTuple):
+    """A prompt another client queued (ComfyUI's own page, a script), as the queue lists it."""
+
+    prompt_id: str
+    prompt: dict[str, Any]
+    graph: dict[str, Any] | None
+    created_ms: int | None
+
+
 class ComfyQueue(NamedTuple):
     running: frozenset[str]
     pending: frozenset[str]
+    foreign: tuple[QueuedPrompt, ...] = ()  # the queued prompts of clients other than Studio, running first
+
+
+def _foreign(items: Any, client_id: str) -> list[QueuedPrompt]:
+    """The queue items `[number, prompt_id, prompt, extra_data, outputs]` another client than `client_id` queued."""
+    found = []
+    for item in items or ():
+        if not (isinstance(item, list) and len(item) > 3 and isinstance(item[2], dict) and isinstance(item[3], dict)):
+            continue
+        extra = item[3]
+        if extra.get("client_id") == client_id:
+            continue
+        info = extra.get("extra_pnginfo")
+        graph = info.get("workflow") if isinstance(info, dict) else None
+        created = extra.get("create_time")
+        found.append(
+            QueuedPrompt(
+                prompt_id=item[1],
+                prompt=item[2],
+                graph=graph if isinstance(graph, dict) else None,
+                created_ms=created if isinstance(created, int) and not isinstance(created, bool) else None,
+            )
+        )
+    return found
 
 
 def _rejection(body: Any) -> str:
@@ -129,7 +162,12 @@ class ComfyProvider:
         def ids(items: Any) -> frozenset[str]:
             return frozenset(item[1] for item in items or () if isinstance(item, list) and len(item) > 1)
 
-        return ComfyQueue(running=ids(queue.get("queue_running")), pending=ids(queue.get("queue_pending")))
+        running, pending = queue.get("queue_running"), queue.get("queue_pending")
+        return ComfyQueue(
+            running=ids(running),
+            pending=ids(pending),
+            foreign=(*_foreign(running, self.client_id), *_foreign(pending, self.client_id)),
+        )
 
     async def delete_queued(self, prompt_id: str) -> None:
         await self._request("POST", "/queue", json={"delete": [prompt_id]})

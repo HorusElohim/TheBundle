@@ -21,9 +21,10 @@
 
 Every state change is decided here, written to the store, then published. The provider is the authority on what
 happened: ComfyUI's WebSocket says when and its history how it ended; Higgsfield's request status says both; a model
-download is Studio's own work, so it is resumed where it stopped. Nothing is resubmitted on Studio's own initiative,
-no paid request leaves the host before the owner approved it and its estimate was reserved inside the budget, and no
-workflow is sent to ComfyUI while a model it loads is missing.
+download is Studio's own work, so it is resumed where it stopped. A prompt queued in ComfyUI by another client (its
+own page, a script) is taken in as a Studio job too, so every run on the host shows in Studio. Nothing is resubmitted
+on Studio's own initiative, no paid request leaves the host before the owner approved it and its estimate was reserved
+inside the budget, and no workflow is sent to ComfyUI while a model it loads is missing.
 """
 
 from __future__ import annotations
@@ -33,7 +34,7 @@ import copy
 import random
 import shutil
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
@@ -83,6 +84,8 @@ DISK_RESERVE_BYTES = 1024**3  # an install leaves at least this much free on the
 DOWNLOAD_ATTEMPTS = 5  # consecutive failures without a new byte before an install gives up
 PROGRESS_PERIOD_S = 0.5
 STOP_REPEAT_S = 0.1
+# What the ComfyUI page's own WebSocket tells Studio, through its relay, about a job that page queued.
+RELAYED_EVENTS = frozenset({"execution_start", "executing", "progress", "execution_cached"})
 NO_MODELS_ROOT = "Studio has no models folder configured: set BUNDLE_STUDIO_MODELS to ComfyUI's models folder."
 
 
@@ -166,6 +169,11 @@ def _error_text(error: dict[str, Any]) -> str:
     return f"{node}: {message}".strip(": ") if node else str(message).strip()
 
 
+def _parameters(prompt: dict[str, Any]) -> dict[str, Any]:
+    """The values of the run inputs Studio detects in an API prompt, keyed `<node>/<input>`."""
+    return {control.key: prompt[control.node]["inputs"][control.input] for control in detect_controls(prompt)}
+
+
 class JobService:
     def __init__(
         self,
@@ -188,6 +196,7 @@ class JobService:
         self._download_turn = asyncio.Lock()  # one download at a time; the others wait queued
         self._verification: asyncio.Task[int] | None = None
         self._progress: dict[str, Progress] = {}
+        self._ran: dict[str, set[str]] = {}  # job id -> the prompt nodes ComfyUI finished or took from its cache
         self._watchers: set[asyncio.Queue[dict[str, Any]]] = set()
         self._monitor: asyncio.Task[None] | None = None
         self._lock = asyncio.Lock()
@@ -214,7 +223,8 @@ class JobService:
 
     @asynccontextmanager
     async def running(self) -> AsyncIterator[JobService]:
-        """Settle what Studio itself left unfinished, then follow each provider while it holds an unfinished job.
+        """Settle what Studio itself left unfinished, then follow each provider while it holds an unfinished job, and
+        ComfyUI for as long as Studio runs, so a prompt queued from ComfyUI's own page shows up as it is queued.
 
         A paid job still awaiting approval keeps waiting for the owner; an approved one is followed by its request id,
         or, if Studio stopped before Higgsfield answered the submit, by asking again under the same idempotency key,
@@ -244,26 +254,30 @@ class JobService:
             self.store.close()
 
     def _ensure_monitor(self) -> None:
-        if self._active and (self._monitor is None or self._monitor.done()):
+        if self._monitor is None or self._monitor.done():
             self._monitor = asyncio.create_task(self._watch_comfy())
 
     async def _watch_comfy(self) -> None:
-        """Follow ComfyUI's WebSocket; on every (re)connect and after each quiet spell, reconcile with its history."""
+        """Follow ComfyUI's WebSocket. On every (re)connect and each time ComfyUI announces a queue change, reconcile
+        with its queue; while Studio holds unfinished jobs, also after each quiet spell."""
         retry, reported = RETRY_MIN_S, False
         while True:
-            if not self._active:  # checked and cleared without an await in between, so a new job restarts the monitor
-                self._monitor = None
-                return
             try:
                 async with self.comfy.events() as events:
                     retry, reported = RETRY_MIN_S, False
                     await self.reconcile()
-                    while self._active:
+                    while True:
                         message = await events.receive(IDLE_RECONCILE_S)
-                        await (self.reconcile() if message is None else self._on_message(message))
+                        if message is None:
+                            if self._active:
+                                await self.reconcile()
+                        elif message.get("type") == "status":  # sent to every client whenever the queue changes
+                            await self.reconcile()
+                        else:
+                            await self._on_message(message)
             except ComfyUnavailable as error:
                 if not reported:
-                    log.warning("ComfyUI unavailable (%s); unfinished jobs wait for it", error)
+                    log.warning("ComfyUI unavailable (%s); retrying", error)
                 reported = True
             except Exception:  # an answer Studio cannot read must not end the monitor for good
                 log.exception("ComfyUI job monitor failed; retrying in %ss", retry)
@@ -275,12 +289,33 @@ class JobService:
     # Reconciliation
 
     async def reconcile(self) -> None:
-        """Bring every unfinished job in line with ComfyUI: its queue first, then its history."""
-        if not self._active:
-            return
+        """Take in the prompts other clients queued, then bring every unfinished job in line with ComfyUI: its queue
+        first, then its history."""
         queue = await self.comfy.queue()
+        await self._adopt(queue)
         for prompt_id in list(self._active):
             await self._reconcile_one(prompt_id, queue)
+
+    async def _adopt(self, queue: ComfyQueue) -> None:
+        """Make each prompt another client queued a Studio job from ComfyUI, with the prompt and editor graph it was
+        queued with, so its run, progress and outputs show in Studio like any other job's. Only the monitor calls
+        this, one reconcile at a time, so a prompt is never taken in twice."""
+        for queued in queue.foreign:
+            if queued.prompt_id in self._active:
+                continue
+            queued_at = _from_ms(queued.created_ms) or now()
+            job = Job(
+                origin="comfyui",
+                provider_job_id=queued.prompt_id,
+                state="submitted",
+                prompt=queued.prompt,
+                graph=queued.graph,
+                parameters=_parameters(queued.prompt),
+                created_at=queued_at,
+                submitted_at=queued_at,
+            )
+            log.info("job %s: prompt %s queued in ComfyUI by another client", job.id, queued.prompt_id)
+            await self._move(job, "running" if queued.prompt_id in queue.running else "submitted")
 
     async def _reconcile_one(self, prompt_id: str, queue: ComfyQueue) -> None:
         job = self._job(self._active.get(prompt_id))
@@ -339,14 +374,35 @@ class JobService:
             self._set_progress(job, data["node"], None, None)
         elif kind == "progress" and isinstance(data.get("node"), str):
             self._set_progress(job, data["node"], data.get("value"), data.get("max"))
+        elif kind == "execution_cached" and isinstance(data.get("nodes"), list):
+            self._set_progress(job, None, None, None, cached=data["nodes"])
         elif kind in {"execution_success", "execution_error", "execution_interrupted"}:
             await self._settle(prompt_id)
 
-    def _set_progress(self, job: Job, node: str, value: Any, maximum: Any) -> None:
-        meta = job.prompt.get(node, {})
+    async def observe(self, message: dict[str, Any]) -> None:
+        """A message ComfyUI sent to its own page, seen as Studio relays it under `/comfy/`. ComfyUI tells only the
+        client that queued a prompt how it progresses, so this is how Studio follows a job queued from that page; how
+        such a job ends still comes from ComfyUI's queue and history."""
+        if message.get("type") in RELAYED_EVENTS:
+            await self._on_message(message)
+
+    def _set_progress(self, job: Job, node: str | None, value: Any, maximum: Any, cached: Iterable[Any] = ()) -> None:
+        """Note where the job is: ComfyUI runs one node at a time, so the node it starts ends the one before it, and
+        it reports the nodes it takes from its cache. `node` None keeps the current node, for a cache report."""
+        ran = self._ran.setdefault(job.id, set())
+        ran.update(item for item in cached if isinstance(item, str))
+        current = self._progress.get(job.id)
+        if node is None:
+            node, value, maximum = (current.node, current.value, current.max) if current else (None, None, None)
+        elif current and current.node not in (None, node):
+            ran.add(current.node)
+        meta = job.prompt.get(node, {}) if node else {}
         label = meta.get("_meta", {}).get("title") or meta.get("class_type")
         numbers = [number if isinstance(number, int) and not isinstance(number, bool) else None for number in (value, maximum)]
-        self._progress[job.id] = Progress(node=node, label=label, value=numbers[0], max=numbers[1])
+        done = len(ran & job.prompt.keys())
+        self._progress[job.id] = Progress(
+            node=node, label=label, value=numbers[0], max=numbers[1], done=done, total=len(job.prompt)
+        )
         self._publish(job)
 
     # Store and watchers
@@ -363,6 +419,7 @@ class JobService:
         if moved.finished:
             self._active = {prompt: job_id for prompt, job_id in self._active.items() if job_id != moved.id}
             self._progress.pop(moved.id, None)
+            self._ran.pop(moved.id, None)
         elif moved.provider == "comfyui" and moved.provider_job_id:
             self._active[moved.provider_job_id] = moved.id
         self._publish(moved)
@@ -443,12 +500,11 @@ class JobService:
         if (requirements := self.requirements(requested, graph)) and (refused := missing_text(requirements)):
             raise ModelsMissing(refused)
         prompt, seeds = resolve_seeds(requested)
-        parameters = {control.key: requested[control.node]["inputs"][control.input] for control in detect_controls(requested)}
         job = Job(
             workflow=workflow,
             prompt=prompt,
             graph=graph_for(graph, graph_base, prompt),
-            parameters=parameters,
+            parameters=_parameters(requested),
             seeds=seeds,
         )
         self._publish(self.store.put(job))

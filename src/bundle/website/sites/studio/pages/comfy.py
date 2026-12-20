@@ -24,6 +24,7 @@ ComfyUI's own cross-site guard covers loopback hosts only and a forwarded reques
 """
 
 import asyncio
+import json
 
 import httpx
 from fastapi import Request, Response, WebSocket, WebSocketDisconnect
@@ -33,9 +34,11 @@ from starlette.requests import HTTPConnection
 from websockets import ConnectionClosed, InvalidHandshake
 from websockets.asyncio.client import ClientConnection, connect
 
+from bundle.studio.service import JobService
 from bundle.website.core.templating import PageModule
 
 from .dashboard import hub
+from .jobs import jobs
 from .origin import same_origin
 
 PREFIX = "/comfy"
@@ -127,8 +130,23 @@ async def _browser_to_comfy(websocket: WebSocket, upstream: ClientConnection) ->
 
 
 async def _comfy_to_browser(websocket: WebSocket, upstream: ClientConnection) -> None:
+    service = jobs(websocket)
     async for message in upstream:
-        await (websocket.send_text(message) if isinstance(message, str) else websocket.send_bytes(message))
+        if isinstance(message, str):
+            await websocket.send_text(message)
+            await _observe(service, message)
+        else:
+            await websocket.send_bytes(message)
+
+
+async def _observe(service: JobService, text: str) -> None:
+    """Show Studio what ComfyUI tells its page; a message Studio cannot read is the page's business, not Studio's."""
+    try:
+        message = json.loads(text)
+    except ValueError:
+        return
+    if isinstance(message, dict):
+        await service.observe(message)
 
 
 @page.router.websocket(PREFIX + "/ws")

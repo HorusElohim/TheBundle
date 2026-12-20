@@ -108,6 +108,9 @@ class FakeComfy:
         prompt_id = str(uuid.uuid4())
         self.submitted[prompt_id] = body
         self.pending.append(prompt_id)
+        for websocket in list(self.sockets.values()):  # ComfyUI tells every client its queue changed
+            with suppress(WebSocketDisconnect, RuntimeError):
+                await websocket.send_json({"type": "status", "data": {"status": {}}})
         return JSONResponse({"prompt_id": prompt_id, "number": len(self.submitted), "node_errors": {}})
 
     async def _queue(self, request: Request) -> Response:
@@ -115,7 +118,13 @@ class FakeComfy:
             for prompt_id in (await request.json()).get("delete", []):
                 self.pending.remove(prompt_id)
             return Response()
-        entry = lambda prompt_id: [0, prompt_id, {}, {}, []]  # noqa: E731
+
+        def entry(prompt_id: str) -> list:
+            """As ComfyUI lists it: [number, prompt_id, prompt, extra_data, outputs to execute]."""
+            body = self.submitted.get(prompt_id, {})
+            extra = {**body.get("extra_data", {}), "client_id": body.get("client_id")}
+            return [0, prompt_id, body.get("prompt", {}), extra, []]
+
         return JSONResponse(
             {"queue_running": [entry(p) for p in self.running], "queue_pending": [entry(p) for p in self.pending]}
         )
@@ -161,21 +170,34 @@ class FakeComfy:
                 raise AssertionError(f"{client} never connected to the ComfyUI WebSocket")
             time.sleep(0.01)
 
-    def send(self, kind: str, **data) -> None:
-        """Send to the connected clients, as ComfyUI does: a client that is not connected misses the message."""
-        for websocket in list(self.sockets.values()):
+    def send(self, kind: str, to: str | None = None, **data) -> None:
+        """Send to the connected clients, as ComfyUI does: to every client, or only to client `to` (the one that
+        queued the prompt, for its progress); a client that is not connected misses the message."""
+        for client, websocket in list(self.sockets.items()):
+            if to is not None and client != to:
+                continue
             sent = asyncio.run_coroutine_threadsafe(websocket.send_json({"type": kind, "data": data}), self.loop)
             with suppress(WebSocketDisconnect):
                 sent.result(5)
 
-    def start(self, prompt_id: str) -> None:
+    def queue_from(self, client: str, prompt: dict, graph: dict) -> str:
+        """Queue a prompt as another client does (ComfyUI's own page): with its client id and editor graph."""
+        prompt_id = str(uuid.uuid4())
+        extra_data = {"extra_pnginfo": {"workflow": graph}, "create_time": 1_797_699_990_000}
+        self.submitted[prompt_id] = {"prompt": prompt, "client_id": client, "extra_data": extra_data}
+        self.pending.append(prompt_id)
+        self.send("status", status={})
+        return prompt_id
+
+    def start(self, prompt_id: str, to: str | None = None) -> None:
         self.pending.remove(prompt_id)
         self.running.append(prompt_id)
-        self.send("execution_start", prompt_id=prompt_id, timestamp=1_797_700_000_000)
-        self.send("progress", prompt_id=prompt_id, node="267:219", value=3, max=8)
+        self.send("status", status={})
+        self.send("execution_start", to, prompt_id=prompt_id, timestamp=1_797_700_000_000)
+        self.send("progress", to, prompt_id=prompt_id, node="267:219", value=3, max=8)
 
-    def finish(self, prompt_id: str, outputs: dict | None = None, error: dict | None = None) -> None:
-        """End the running prompt as ComfyUI does: history first, then the WebSocket message."""
+    def finish(self, prompt_id: str, outputs: dict | None = None, error: dict | None = None, to: str | None = None) -> None:
+        """End the running prompt as ComfyUI does: history first, then the WebSocket messages."""
         self.running.remove(prompt_id)
         start = ["execution_start", {"prompt_id": prompt_id, "timestamp": 1_797_700_000_000}]
         end = ["execution_error", {"prompt_id": prompt_id, "timestamp": 1_797_700_052_000, **(error or {})}]
@@ -183,7 +205,8 @@ class FakeComfy:
             end = ["execution_success", {"prompt_id": prompt_id, "timestamp": 1_797_700_052_000}]
         status = {"status_str": "error" if error else "success", "completed": error is None, "messages": [start, end]}
         self.history[prompt_id] = {"prompt": [], "outputs": outputs or {}, "status": status}
-        self.send(end[0], **end[1])
+        self.send(end[0], to, **end[1])
+        self.send("status", status={})
 
     def interrupt_running(self, prompt_id: str) -> None:
         self.running.remove(prompt_id)
@@ -287,8 +310,58 @@ def test_live_progress_and_success_arrive_over_comfys_websocket(tmp_path, comfy,
         done = wait_for(app, job["id"], "succeeded")
     assert list(dict.fromkeys(states)) == ["queued", "submitted", "running"]  # the queue may report running first
     assert running["state"] == "running" and running["started_at"] == "2026-12-19T17:06:40Z"
-    assert running["progress"] == {"node": "267:219", "label": "SamplerCustomAdvanced", "value": 3, "max": 8, "rate": None}
+    total = len(comfy.submitted[prompt_id]["prompt"])
+    assert running["progress"] == {
+        "node": "267:219",
+        "label": "SamplerCustomAdvanced",
+        "value": 3,
+        "max": 8,
+        "rate": None,
+        "done": 0,
+        "total": total,
+        "fraction": 3 / 8 / total,
+    }
     assert done["progress"] is None and done["assets"][0]["path"] == "video/LTX_00001_.mp4"
+
+
+def test_a_prompt_queued_from_comfyuis_own_page_runs_as_a_studio_job_with_its_progress(tmp_path, comfy, output):
+    """ComfyUI tells only the page that queued a prompt how it progresses; that page talks to ComfyUI through
+    Studio's `/comfy/` relay, which is where Studio reads the progress, while the queue says the job exists."""
+    page = "comfyui-page"
+    with studio(tmp_path, comfy, output) as app, app.websocket_connect(f"/comfy/ws?clientId={page}") as relay:
+        api = app.get(f"/api/workflows/{LTX}").json()["api"]
+        comfy.wait_for_client(CLIENT_ID)
+        comfy.wait_for_client(page)
+        prompt_id = comfy.queue_from(page, api, graph={"id": "page-graph", "nodes": []})
+        deadline = time.monotonic() + 10
+        while not (adopted := app.get("/api/jobs").json()):
+            assert time.monotonic() < deadline, "the prompt from ComfyUI's page never became a Studio job"
+            time.sleep(0.05)
+        [job] = adopted
+        comfy.start(prompt_id, to=page)  # its sampler 267:219 reports steps first
+        first, second = [node for node in api if node != "267:219"][:2]
+        comfy.send("execution_cached", page, prompt_id=prompt_id, nodes=[first])
+        comfy.send("executing", page, prompt_id=prompt_id, node=second)
+        comfy.send("progress", page, prompt_id=prompt_id, node=second, value=2, max=4)
+        deadline = time.monotonic() + 10
+        while (progress := app.get(f"/api/jobs/{job['id']}").json()["progress"]) is None or progress["value"] != 2:
+            assert time.monotonic() < deadline, f"Studio never saw the page's progress: {progress}"
+            time.sleep(0.05)
+        while json.loads(relay.receive_text())["type"] != "progress":
+            pass  # the page still gets every message it would get from ComfyUI directly
+        running = app.get(f"/api/jobs/{job['id']}").json()
+        comfy.finish(prompt_id, video_output(output), to=page)
+        done = wait_for(app, job["id"], "succeeded")
+    total = len(api)
+    assert (job["origin"], job["provider_job_id"], job["workflow"]) == ("comfyui", prompt_id, None)
+    assert job["submitted_at"] == "2026-12-19T17:06:30Z"
+    assert running["state"] == "running" and running["started_at"] == "2026-12-19T17:06:40Z"
+    assert running["has_graph"] is True and running["prompt"] == api
+    # The cached node and the sampler that ran before this node are done; this node is halfway through its steps.
+    assert (running["progress"]["node"], running["progress"]["done"], running["progress"]["total"]) == (second, 2, total)
+    assert running["progress"]["fraction"] == (2 + 2 / 4) / total
+    assert done["assets"][0]["path"] == "video/LTX_00001_.mp4"
+    assert list(comfy.submitted) == [prompt_id]  # Studio took the job in; it never queued it again
 
 
 def test_comfy_restart_mid_job_ends_it_interrupted_without_resubmitting(tmp_path, comfy, output):

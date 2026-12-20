@@ -115,9 +115,17 @@ provider (`comfyui`) and its `prompt_id`, the API prompt submitted, the editor g
 `extra_data.extra_pnginfo.workflow`, the requested parameters and the seeds used, ComfyUI's own start and end
 times, ComfyUI's error text, and its outputs.
 
-- **Progress** comes from ComfyUI's WebSocket (Studio's own client id) and is never estimated; the end state comes
-  from ComfyUI's history.
-- **Reconciliation**: when Studio starts, and each time it reconnects to ComfyUI, every unfinished job is checked
+- **Progress** is never estimated. For a job Studio queued, it comes from ComfyUI's WebSocket under Studio's own
+  client id. ComfyUI sends a prompt's progress only to the client that queued it, so for a job queued from ComfyUI's
+  page Studio reads the messages it relays to that page under `/comfy/ws`. A running job shows its current node and
+  steps, the nodes done (or taken from ComfyUI's cache) out of the prompt's total, and a bar filled to that fraction;
+  a download shows its bytes. The end state comes from ComfyUI's history.
+- **Jobs queued in ComfyUI itself**: Studio follows ComfyUI's queue for as long as it runs. Each prompt another client
+  queued (ComfyUI's own page, a script) becomes a Studio job from `comfyui`, with the prompt and the editor graph it
+  was queued with, so its run, progress and outputs show on the Dashboard and the Jobs pages like any other job's. It
+  is never queued again: Studio only reads ComfyUI's queue and history.
+- **Reconciliation**: when Studio starts, each time it reconnects to ComfyUI, and each time ComfyUI announces a queue
+  change, every unfinished job is checked
   against ComfyUI's queue and `/history/{prompt_id}`. A job ComfyUI finished takes ComfyUI's state; a job ComfyUI no
   longer knows (it restarted) becomes `interrupted`; a job Studio never handed over becomes `interrupted` too.
   Nothing is resubmitted: **Re-run** is an explicit action, and draws new seeds only where `-1` was asked.

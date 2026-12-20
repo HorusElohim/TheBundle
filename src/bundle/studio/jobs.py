@@ -35,12 +35,15 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any, Literal
 
+from pydantic import computed_field
+
 from bundle.core.data import Data, Field
 
 from .budget import Budget, LedgerEntry
 
 JobState = Literal["awaiting_approval", "queued", "submitted", "running", "succeeded", "failed", "interrupted", "cancelled"]
 Provider = Literal["comfyui", "higgsfield", "download"]
+Origin = Literal["studio", "comfyui"]  # who queued the job: Studio, or ComfyUI's own page (or a script) on its own
 
 FINAL_STATES: frozenset[str] = frozenset({"succeeded", "failed", "interrupted", "cancelled"})
 TRANSITIONS: dict[str, frozenset[str]] = {
@@ -73,14 +76,26 @@ class Asset(Data):
 
 
 class Progress(Data):
-    """Live progress as the provider reports it (ComfyUI's steps, or a model download's bytes); held in memory, never
-    persisted or estimated."""
+    """Live progress as the provider reports it (ComfyUI's nodes and steps, or a model download's bytes); held in
+    memory, never persisted or estimated."""
 
     node: str | None = None
     label: str | None = None
     value: int | None = None
     max: int | None = None
     rate: float | None = None  # a download's bytes per second over the last measured interval
+    done: int | None = None  # a ComfyUI job's prompt nodes finished (or cached) of its `total`
+    total: int | None = None
+
+    @computed_field
+    @property
+    def fraction(self) -> float | None:
+        """How far along, 0 to 1: the finished nodes plus the current node's steps over all nodes, or a download's
+        bytes over its size; None when the provider reports nothing countable."""
+        step = self.value / self.max if self.value is not None and self.max else None
+        if self.total:
+            return min(1.0, ((self.done or 0) + (step or 0)) / self.total)
+        return None if step is None else min(1.0, step)
 
 
 class Quote(Data):
@@ -94,6 +109,7 @@ class Job(Data):
     id: str = Field(default_factory=lambda: uuid.uuid4().hex)
     workflow: str | None = None
     provider: Provider = "comfyui"
+    origin: Origin = "studio"
     model: str | None = None  # the paid provider's model endpoint, or the catalog entry a download installs
     provider_job_id: str | None = None
     state: JobState = "queued"
