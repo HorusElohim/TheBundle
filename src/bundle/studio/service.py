@@ -34,6 +34,7 @@ import copy
 import random
 import shutil
 import time
+from collections import OrderedDict
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
@@ -86,6 +87,7 @@ PROGRESS_PERIOD_S = 0.5
 STOP_REPEAT_S = 0.1
 # What the ComfyUI page's own WebSocket tells Studio, through its relay, about a job that page queued.
 RELAYED_EVENTS = frozenset({"execution_start", "executing", "progress", "execution_cached"})
+EARLY_PROMPTS, EARLY_MESSAGES = 8, 512  # relayed messages kept for prompts not taken in yet
 NO_MODELS_ROOT = "Studio has no models folder configured: set BUNDLE_STUDIO_MODELS to ComfyUI's models folder."
 
 
@@ -197,6 +199,7 @@ class JobService:
         self._verification: asyncio.Task[int] | None = None
         self._progress: dict[str, Progress] = {}
         self._ran: dict[str, set[str]] = {}  # job id -> the prompt nodes ComfyUI finished or took from its cache
+        self._early: OrderedDict[str, list[dict[str, Any]]] = OrderedDict()  # relayed before the prompt was taken in
         self._watchers: set[asyncio.Queue[dict[str, Any]]] = set()
         self._monitor: asyncio.Task[None] | None = None
         self._lock = asyncio.Lock()
@@ -316,6 +319,8 @@ class JobService:
             )
             log.info("job %s: prompt %s queued in ComfyUI by another client", job.id, queued.prompt_id)
             await self._move(job, "running" if queued.prompt_id in queue.running else "submitted")
+            for message in self._early.pop(queued.prompt_id, ()):
+                await self._on_message(message)
 
     async def _reconcile_one(self, prompt_id: str, queue: ComfyQueue) -> None:
         job = self._job(self._active.get(prompt_id))
@@ -382,9 +387,22 @@ class JobService:
     async def observe(self, message: dict[str, Any]) -> None:
         """A message ComfyUI sent to its own page, seen as Studio relays it under `/comfy/`. ComfyUI tells only the
         client that queued a prompt how it progresses, so this is how Studio follows a job queued from that page; how
-        such a job ends still comes from ComfyUI's queue and history."""
-        if message.get("type") in RELAYED_EVENTS:
+        such a job ends still comes from ComfyUI's queue and history. The page can hear of its prompt before Studio's
+        next look at the queue takes it in, so the first messages of a prompt Studio does not hold yet are kept, a few
+        prompts' worth, for when it does."""
+        data = message.get("data")
+        prompt_id = data.get("prompt_id") if isinstance(data, dict) else None
+        if message.get("type") not in RELAYED_EVENTS or not isinstance(prompt_id, str):
+            return
+        if prompt_id in self._active:
             await self._on_message(message)
+            return
+        early = self._early.setdefault(prompt_id, [])
+        self._early.move_to_end(prompt_id)
+        if len(early) < EARLY_MESSAGES:
+            early.append(message)
+        while len(self._early) > EARLY_PROMPTS:
+            self._early.popitem(last=False)
 
     def _set_progress(self, job: Job, node: str | None, value: Any, maximum: Any, cached: Iterable[Any] = ()) -> None:
         """Note where the job is: ComfyUI runs one node at a time, so the node it starts ends the one before it, and
