@@ -214,6 +214,7 @@ def test_install_is_a_job_that_streams_bytes_and_places_the_verified_file(tmp_pa
     assert list(dict.fromkeys(event["state"] for event in events)) == ["queued", "submitted", "running"]
     last = [event["progress"] for event in events if event["progress"]][-1]
     assert (last["label"], last["value"], last["max"]) == ("tiny.safetensors", len(TINY), len(TINY))
+    assert last["rate"] > 0  # bytes per second, measured even when the file arrives within one interval
     assert event["progress"] is None and event["error"] is None
     assert target.read_bytes() == TINY and not (models / "vae_approx" / "tiny.safetensors.part").exists()
     assert listed["state"] == "verified" and listed["install_job"] is None

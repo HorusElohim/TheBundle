@@ -812,7 +812,7 @@ class JobService:
             done += file.size
 
     def _download_progress(self, job: Job, file: ModelFile, value: int, total: int, meter: _Meter) -> None:
-        if meter.due(value) or value == total:
+        if meter.due(value, final=value == total):
             self._progress[job.id] = Progress(node=file.path, label=file.name, value=value, max=total, rate=meter.rate)
             self._publish(job)
 
@@ -860,14 +860,17 @@ class _Meter:
         self._at: float | None = None
         self._value = 0
 
-    def due(self, value: int) -> bool:
-        """Note `value`; True when a new rate was measured (or on the first value), so progress is worth publishing."""
+    def due(self, value: int, final: bool = False) -> bool:
+        """Note `value`; True when a new rate was measured (or on the first value), so progress is worth publishing.
+        The `final` value is always measured, over however short an interval it closes."""
         self.latest, moment = value, time.monotonic()
         if self._at is None:
             self._at, self._value = moment, value
             return True
-        if moment - self._at < PROGRESS_PERIOD_S:
+        elapsed = moment - self._at
+        if elapsed < PROGRESS_PERIOD_S and not final:
             return False
-        self.rate = max(value - self._value, 0) / (moment - self._at)
+        if elapsed > 0:
+            self.rate = max(value - self._value, 0) / elapsed
         self._at, self._value = moment, value
         return True
