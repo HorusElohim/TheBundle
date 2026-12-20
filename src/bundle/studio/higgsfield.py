@@ -123,22 +123,45 @@ CURATED: tuple[HiggsfieldModel, ...] = (
         ),
     ),
     HiggsfieldModel(
-        slug="bytedance/seedance-2.5/text-to-video",
-        label="Seedance 2.5",
-        output="video",
+        slug="kling-image/v4.0/text-to-image",
+        label="Kling Image 4.0",
+        output="image",
         inputs=(
             PROMPT,
-            ModelInput(name="duration", label="Duration (s)", kind="integer", default=5, minimum=4, maximum=30),
-            ModelInput(name="resolution", label="Resolution", kind="choice", default="720p", choices=("480p", "720p", "1080p")),
             ModelInput(
                 name="aspect_ratio",
                 label="Aspect ratio",
                 kind="choice",
-                default="16:9",
-                choices=("16:9", "9:16", "1:1", "4:3", "3:4", "21:9"),
+                default="auto",
+                choices=("auto", "16:9", "9:16", "1:1", "4:3", "3:4", "3:2", "2:3", "21:9"),
             ),
-            ModelInput(name="generate_audio", label="Audio", kind="boolean", default=True),
+            ModelInput(name="resolution", label="Resolution", kind="choice", default="2k", choices=("2k", "4k", "8k")),
         ),
+    ),
+    *(
+        HiggsfieldModel(
+            slug=f"alibaba/{family}/text-to-video",
+            label=label,
+            output="video",
+            inputs=(
+                PROMPT,
+                ModelInput(name="duration", label="Duration (s)", kind="integer", default=5, minimum=2, maximum=30),
+                ModelInput(
+                    name="resolution", label="Resolution", kind="choice", default="720p", choices=("480p", "720p", "1080p")
+                ),
+                ModelInput(
+                    name="aspect_ratio",
+                    label="Aspect ratio",
+                    kind="choice",
+                    default="adaptive",
+                    choices=("adaptive", "16:9", "9:16", "1:1", "4:3", "3:4"),
+                ),
+                ModelInput(name="generate_audio", label="Sound", kind="boolean", default=True),
+                ModelInput(name="enable_thinking", label="Deep thinking", kind="boolean", default=False),
+                ModelInput(name="seed", label="Seed (empty: random)", kind="integer", minimum=0, maximum=2_147_483_647),
+            ),
+        )
+        for family, label in (("wan-3.0", "Wan 3.0"), ("wan-3.0-prime", "Wan 3.0 Prime"))
     ),
 )
 
