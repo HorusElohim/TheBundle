@@ -43,6 +43,7 @@ from bundle.website.core import create_app
 from bundle.website.sites.studio import site_manifest
 
 SOUL = "higgsfield-ai/soul/v2/standard"
+WAN = "alibaba/wan-3.0/text-to-video"
 KEY_ID, KEY_SECRET = "hf-key-id-7c1e", "hf-secret-93a0b6d2"
 PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 24
 
@@ -53,6 +54,7 @@ class FakeHiggsfield:
 
     def __init__(self) -> None:
         self.price = "0.01"
+        self.estimate_answer: dict | None = None  # answer this instead of a price
         self.estimates: list[tuple[str, dict]] = []
         self.submits: list[dict] = []  # every POST to a model endpoint
         self.requests: dict[str, dict] = {}
@@ -89,7 +91,7 @@ class FakeHiggsfield:
         if not self._authorized(request):
             return JSONResponse({"detail": "Invalid credentials"}, status_code=401)
         self.estimates.append((request.path_params["model"], await request.json()))
-        return JSONResponse({"usd": self.price})
+        return JSONResponse(self.estimate_answer or {"type": "estimate", "usd": self.price})
 
     async def _submit(self, request: Request) -> Response:
         if not self._authorized(request):
@@ -217,6 +219,49 @@ def test_a_paid_job_waits_for_the_owners_approval_and_the_job_api_cannot_give_it
     assert self_approved.status_code == 422
     assert higgsfield.estimates == [(SOUL, {"prompt": "a red fox at dawn"})]  # estimating is free
     assert higgsfield.submits == []
+
+
+WAN_RATES = (
+    "Standard self-serve rates in USD per video second: 480p: $0.0375; 720p: $0.0750; 1080p: $0.1500. "
+    "Total price = selected rate \u00d7 output duration in seconds."
+)
+
+
+def wan_job(app: TestClient, **values):
+    values = {"prompt": "a lighthouse at dawn", "duration": 6, "resolution": "720p", **values}
+    return app.post("/api/jobs", json={"provider": "higgsfield", "model": WAN, "values": values})
+
+
+def test_a_wan_job_is_priced_at_its_resolutions_rate_per_second_and_approved_at_that_price(tmp_path, higgsfield, output):
+    higgsfield.estimate_answer = {"type": "description", "pricing_description": WAN_RATES}
+    with studio(tmp_path, higgsfield, output) as app:
+        switch_on(app)
+        job = wan_job(app)
+        assert job.status_code == 201, job.text
+        assert job.json()["approval"]["usd"] == "0.4500"  # $0.0750 x 6 s
+        assert approve(app, job.json()).status_code == 200
+        submitted = wait_for(app, job.json()["id"], "submitted")
+    assert submitted["charge"]["usd"] == "0.4500"
+    assert higgsfield.submits[0]["body"] == {"prompt": "a lighthouse at dawn", "duration": 6, "resolution": "720p"}
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        {"type": "description", "pricing_description": "Priced per token; see the model page."},
+        {"type": "description", "pricing_description": WAN_RATES.replace("720p: $0.0750; ", "")},
+        {"type": "estimate", "credits": "1.0"},
+    ],
+    ids=["unknown-form", "resolution-not-listed", "no-usd"],
+)
+def test_an_estimate_without_a_readable_price_creates_no_job(tmp_path, higgsfield, output, answer):
+    higgsfield.estimate_answer = answer
+    with studio(tmp_path, higgsfield, output) as app:
+        switch_on(app)
+        refused = wan_job(app)
+        listed = app.get("/api/jobs").json()
+    assert refused.status_code == 502 and "no readable price" in refused.json()["detail"]
+    assert listed == [] and higgsfield.submits == []
 
 
 def test_the_switch_off_refuses_every_paid_submit(tmp_path, higgsfield, output):

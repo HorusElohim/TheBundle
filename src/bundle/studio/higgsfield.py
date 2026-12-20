@@ -47,6 +47,7 @@ MAX_OUTPUT_BYTES = 4 * 1024**3
 MAX_DETAIL_CHARS = 500
 NOT_CONFIGURED = "Higgsfield not configured: install HF_API_KEY_ID and HF_API_KEY_SECRET in Studio's environment."
 SUFFIX = re.compile(r"\.[a-z0-9]{1,5}")
+RATE = re.compile(r"(\d+p): \$(\d+(?:\.\d+)?)")  # "720p: $0.0750" in a per-second pricing description
 
 RequestStatus = Literal["queued", "in_progress", "completed", "failed", "nsfw", "canceled"]
 
@@ -145,9 +146,17 @@ CURATED: tuple[HiggsfieldModel, ...] = (
             output="video",
             inputs=(
                 PROMPT,
-                ModelInput(name="duration", label="Duration (s)", kind="integer", default=5, minimum=2, maximum=30),
+                # Required: Higgsfield prices Wan per second at a resolution, so both must be in the request.
                 ModelInput(
-                    name="resolution", label="Resolution", kind="choice", default="720p", choices=("480p", "720p", "1080p")
+                    name="duration", label="Duration (s)", kind="integer", default=5, minimum=2, maximum=30, required=True
+                ),
+                ModelInput(
+                    name="resolution",
+                    label="Resolution",
+                    kind="choice",
+                    default="720p",
+                    choices=("480p", "720p", "1080p"),
+                    required=True,
                 ),
                 ModelInput(
                     name="aspect_ratio",
@@ -174,6 +183,19 @@ def _detail(response: httpx.Response) -> str:
         detail = None
     text = detail if isinstance(detail, str) else json.dumps(detail) if detail else response.reason_phrase
     return f"Higgsfield answered {response.status_code}: {text}"[:MAX_DETAIL_CHARS]
+
+
+def _price(body: dict[str, Any], arguments: dict[str, Any]) -> Decimal:
+    """The USD price in an estimate answer. Most models get a number; per-second-billed ones (Wan) get only their
+    published rates, so the price is the rate at the request's resolution times its duration. That is the list price,
+    before any account discount, so the budget never holds less than Higgsfield charges. Only those two forms are
+    read: anything else raises, and a job without a price is never approved."""
+    if body.get("type") != "description":
+        return Decimal(str(body["usd"]))
+    description = body["pricing_description"]
+    if "USD per video second" not in description or "output duration in seconds" not in description:
+        raise ValueError(description)
+    return Decimal(dict(RATE.findall(description))[arguments["resolution"]]) * int(arguments["duration"])
 
 
 def _request_path(request_id: str, action: str) -> str:
@@ -220,8 +242,8 @@ class HiggsfieldProvider:
         if response.status_code != 200:
             raise HiggsfieldRejected(_detail(response))
         try:
-            return Decimal(str(response.json()["usd"]))
-        except (ValueError, KeyError, TypeError, InvalidOperation):
+            return _price(response.json(), arguments)
+        except (ValueError, KeyError, TypeError, AttributeError, InvalidOperation):
             raise HiggsfieldUnavailable("Higgsfield's estimate has no readable price") from None
 
     async def submit(self, model: str, arguments: dict[str, Any], key: str) -> str:

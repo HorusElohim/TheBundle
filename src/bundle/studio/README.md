@@ -106,7 +106,10 @@ only: it is never logged, never rendered, never in an API answer, and never sent
 taken from its API reference, with slugs from `GET /models`. Images: Soul 2 (`higgsfield-ai/soul/v2/standard`) and
 Kling Image 4.0 (`kling-image/v4.0/text-to-image`). Video, Wan only: Wan 3.0 (`alibaba/wan-3.0/text-to-video`) and
 Wan 3.0 Prime (`alibaba/wan-3.0-prime/text-to-video`), defaulting to 720p. Changing it is a code change the owner
-reviews.
+reviews. Higgsfield's `/estimate` gives Wan no number, only its published rates per video second; Studio prices a
+Wan job as the rate at its resolution times its duration. That is the list price before any account discount, so
+the ledger may hold slightly more than Higgsfield charges, never less. An answer in any other form has no price,
+and the job is refused.
 
 **Budget.** Persisted in the job store: a switch for paid generation, **off** until the owner turns it on, and caps
 in USD per job, per day and per month (defaults $2, $10, $50), all set on the Budget page. Higgsfield has no balance
