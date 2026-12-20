@@ -105,18 +105,18 @@ def widget_slots(graph: dict, node_id: str, api_inputs: dict[str, Any], name: st
             return None
         nodes = _by_id(container.get("nodes", []))
     index = _widget_index(node, api_inputs, name)
-    if index is None:
+    inner: list[tuple[Any, Any]] = [] if index is None else [(node["widgets_values"], index), *_named(node, name)]
+    slot = None if container is None else _subgraph_input_slot(container, node, name)
+    promoted = outer.get("widgets_values") if outer is not None else None
+    if container is None or outer is None or slot is None or not (isinstance(promoted, list) and promoted):
+        return inner or None
+    inputs = container.get("inputs", [])
+    if len(promoted) != len(inputs):
         return None
-    slots: list[tuple[Any, Any]] = [(node["widgets_values"], index), *_named(node, name)]
-    if container is not None and outer is not None:
-        slot = _subgraph_input_slot(container, node, name)
-        promoted = outer.get("widgets_values")
-        if slot is not None and isinstance(promoted, list) and promoted:
-            inputs = container.get("inputs", [])
-            if len(promoted) != len(inputs):
-                return None
-            slots += [(promoted, slot), *_named(outer, inputs[slot].get("name"))]
-    return slots
+    # ComfyUI shows the instance's value; an inner copy is kept in step only while it holds that value, not a stale one.
+    return [(promoted, slot), *_named(outer, inputs[slot].get("name"))] + [
+        (values, key) for values, key in inner if values[key] == promoted[slot]
+    ]
 
 
 def _same_structure(base: dict, prompt: dict) -> bool:
@@ -138,6 +138,7 @@ def graph_for(graph: dict | None, base: dict, prompt: dict) -> dict | None:
     if graph is None or not _same_structure(base, prompt):
         return None
     updated = copy.deepcopy(graph)
+    writes: dict[tuple[int, Any], tuple[Any, Any]] = {}  # one widget may hold several API inputs (a promoted input)
     for node_id, node in base.items():
         for name, value in node["inputs"].items():
             new = prompt[node_id]["inputs"][name]
@@ -148,5 +149,8 @@ def graph_for(graph: dict | None, base: dict, prompt: dict) -> dict | None:
             if not slots or any(values[index] != value for values, index in slots):
                 return None
             for values, index in slots:
-                values[index] = new
+                if writes.setdefault((id(values), index), (values, new))[1] != new:
+                    return None
+    for (_, index), (values, new) in writes.items():
+        values[index] = new
     return updated

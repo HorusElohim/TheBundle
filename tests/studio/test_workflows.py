@@ -97,7 +97,7 @@ def test_random_seed_and_values_reach_prompt_and_editor_graph(name):
         assert slots and all(values[index] == prompt[node]["inputs"][field] for values, index in slots)
 
 
-@pytest.mark.parametrize("name", TEMPLATES)
+@pytest.mark.parametrize("name", sorted(path.name.removesuffix(".api.json") for path in SEED_WORKFLOWS.glob("*.api.json")))
 def test_every_literal_of_a_template_is_found_where_its_editor_graph_holds_it(name):
     """The widget mapping never lands on a wrong value: each located widget holds the API export's value."""
     api, graph = template(name)
@@ -111,6 +111,26 @@ def test_every_literal_of_a_template_is_found_where_its_editor_graph_holds_it(na
                 located += 1
                 assert all(values[index] == value for values, index in slots), (node_id, field)
     assert located >= 40
+
+
+def test_a_promoted_widget_shows_the_one_value_of_every_input_it_feeds():
+    """Qwen's subgraph instance holds the prompt and seed; its inner nodes keep stale copies, and its one prompt widget
+    feeds both arms of the enhancer switch. Different values for one widget cannot be shown, so the graph is dropped."""
+    api, graph = template("image_qwen_image_2_1_seedvr2_2x")
+    prompt = json.loads(json.dumps(api))
+    for node, field, value in (
+        ("459:474", "on_false", "a lighthouse"),
+        ("459:471", "prompt", "a lighthouse"),
+        ("459:458", "seed", 7),
+    ):
+        prompt[node]["inputs"][field] = value
+    shown = graph_for(graph, api, prompt)
+    assert shown is not None
+    instance = next(node for node in shown["nodes"] if node["id"] == 459)
+    assert instance["widgets_values"][0] == instance["widgets_values_named"]["prompt"] == "a lighthouse"
+    assert instance["widgets_values"][11] == instance["widgets_values_named"]["seed"] == 7
+    prompt["459:471"]["inputs"]["prompt"] = "a storm"
+    assert graph_for(graph, api, prompt) is None
 
 
 def test_a_structural_change_drops_the_editor_graph():
