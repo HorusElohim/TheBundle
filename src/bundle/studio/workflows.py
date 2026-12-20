@@ -54,6 +54,13 @@ RANDOM_SEED_BOUND = 2**53  # exact in JSON numbers and in the ComfyUI frontend
 
 ControlKind = Literal["text", "string", "int", "float", "seed"]
 KIND_ORDER: dict[str, int] = {"text": 0, "seed": 1, "int": 2, "float": 2, "string": 3}
+# Inputs whose meaning comes from their node's class: offered with this kind, or never offered (None).
+CLASS_INPUTS: dict[tuple[str, str], ControlKind | None] = {
+    ("ResolutionSelector", "aspect_ratio"): "string",
+    ("ResolutionSelector", "megapixels"): "float",
+    ("SolidMask", "width"): None,  # a mask's size, not the output's
+    ("SolidMask", "height"): None,
+}
 
 
 class WorkflowError(ValueError):
@@ -69,6 +76,7 @@ class Control(Data):
     label: str
     kind: ControlKind
     default: Any
+    mirrors: list[str] = Field(default_factory=list)  # more "<node id>/<input name>" keys that take the same value
 
 
 class Workflow(Data):
@@ -110,7 +118,9 @@ def _control(node_id: str, node: dict, name: str, value: Any, negative: bool) ->
     kind: ControlKind | None = None
     class_type, title = node["class_type"], node.get("_meta", {}).get("title") or node["class_type"]
     is_int = isinstance(value, int) and not isinstance(value, bool)
-    if name in SEED_INPUTS and is_int and node["inputs"].get("add_noise") != "disable":
+    if (class_type, name) in CLASS_INPUTS:
+        kind = CLASS_INPUTS[class_type, name]
+    elif name in SEED_INPUTS and is_int and node["inputs"].get("add_noise") != "disable":
         kind = "seed"
     elif isinstance(value, str) and name in {"text", "value"} and ("TextEncode" in class_type or "String" in class_type):
         kind = "text"
@@ -128,23 +138,64 @@ def _control(node_id: str, node: dict, name: str, value: Any, negative: bool) ->
     return Control(key=f"{node_id}/{name}", node=node_id, input=name, label=label, kind=kind, default=value)
 
 
+Consumers = dict[str, list[tuple[str, str]]]  # node id → the (node id, input name) pairs its outputs feed
+
+
+def _consumers(api: dict[str, Any]) -> Consumers:
+    """For each node, the (node id, input name) pairs its outputs are linked to."""
+    consumers: Consumers = {}
+    for node_id, node in api.items():
+        for name, value in node["inputs"].items():
+            if isinstance(value, list) and value and isinstance(value[0], str):
+                consumers.setdefault(value[0], []).append((node_id, name))
+    return consumers
+
+
+def _prompt_switch(api: dict[str, Any], consumers: Consumers, node_id: str, node: dict) -> Control | None:
+    """The user prompt of an enhancer switch: the prompt as typed, or a text generator's rewrite of it.
+
+    ComfyUI's prompt-enhancer subgraphs feed one prompt to both arms; the API export holds it twice, so Studio offers it
+    once and writes both. A generator that feeds anything but its switch is not taken over.
+    """
+    literal, arm = node["inputs"].get("on_false"), node["inputs"].get("on_true")
+    if node["class_type"] != "ComfySwitchNode" or not isinstance(literal, str) or not isinstance(arm, list) or not arm:
+        return None
+    generator = api.get(arm[0])
+    if (
+        generator is None
+        or not generator["class_type"].startswith("TextGenerate")
+        or not isinstance(generator["inputs"].get("prompt"), str)
+        or consumers.get(arm[0]) != [(node_id, "on_true")]
+    ):
+        return None
+    return Control(
+        key=f"{node_id}/on_false",
+        node=node_id,
+        input="on_false",
+        label="Prompt",
+        kind="text",
+        default=literal,
+        mirrors=[f"{arm[0]}/prompt"],
+    )
+
+
 def detect_controls(api: dict[str, Any]) -> list[Control]:
     """The controllable inputs of an API prompt: prompts (negative last), seeds, sizes and frames, the output prefix.
 
-    A prompt is negative when its node feeds a `negative` input, whatever its title says.
+    A prompt is negative when its node feeds a `negative` input, whatever its title says; a text that only ever feeds
+    `system_prompt` inputs is the workflow's own instruction, not a prompt.
     """
-    negatives = {
-        value[0]
-        for node in api.values()
-        for name, value in node["inputs"].items()
-        if name == "negative" and isinstance(value, list)
-    }
+    consumers = _consumers(api)
+    negatives = {node_id for node_id, uses in consumers.items() if any(name == "negative" for _, name in uses)}
+    internal = {node_id for node_id, uses in consumers.items() if all(name == "system_prompt" for _, name in uses)}
     controls = [
         control
         for node_id, node in api.items()
+        if node_id not in internal
         for name, value in node["inputs"].items()
         if not isinstance(value, list) and (control := _control(node_id, node, name, value, node_id in negatives))
     ]
+    controls += [control for node_id, node in api.items() if (control := _prompt_switch(api, consumers, node_id, node))]
     return sorted(controls, key=lambda control: (KIND_ORDER[control.kind], "negative" in control.label.lower()))
 
 
@@ -171,8 +222,10 @@ def apply_values(api: dict[str, Any], values: dict[str, Any]) -> dict[str, Any]:
         raise WorkflowError(f"Unknown inputs for this workflow: {', '.join(unknown)}")
     prompt = copy.deepcopy(api)
     for key, value in values.items():
-        control = controls[key]
-        prompt[control.node]["inputs"][control.input] = _coerce(control, value)
+        control, value = controls[key], _coerce(controls[key], value)
+        for target in (key, *control.mirrors):
+            node, _, name = target.rpartition("/")
+            prompt[node]["inputs"][name] = value
     return prompt
 
 

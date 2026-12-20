@@ -46,8 +46,10 @@ benchmark templates, and the owner's Qwen-Image-2.1 + SeedVR2 2x upscale); later
 
 For each workflow Studio detects the inputs worth a form field: prompt texts, seeds, widths, heights, frame counts
 and lengths, and the output filename prefix, with the workflow's values as defaults. A seed of `-1` draws a random
-seed; the seed actually submitted is recorded with the job. The run page also shows the API JSON to edit, run
-as written, or save under a new name.
+seed; the seed actually submitted is recorded with the job. A prompt-enhancer switch (Qwen-Image's) is one prompt
+field written to both its arms, and a `ResolutionSelector` offers its aspect ratio and megapixels; a text that only
+feeds `system_prompt` inputs and a mask's size are internal, not fields. The run page also shows the API JSON to
+edit, run as written, or save under a new name.
 
 ## Models
 

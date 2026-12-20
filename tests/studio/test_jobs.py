@@ -258,6 +258,42 @@ def studio(tmp_path: Path, comfy: FakeComfy, output: Path) -> TestClient:
     return TestClient(create_app(site_manifest(settings)))
 
 
+def test_the_qwen_form_reaches_comfy_through_the_workflow_routes(tmp_path, comfy, output):
+    """The seeded Qwen workflow, saved back through the API, runs its form: one prompt for both arms of the
+    enhancer switch, the output resolution; seeds and prefixes sent unchanged, internal literals untouched."""
+    qwen = "image_qwen_image_2_1_seedvr2_2x"
+    with studio(tmp_path, comfy, output) as app:
+        seed = app.get(f"/api/workflows/{qwen}").json()
+        assert app.put("/api/workflows/qwen-copy", json={"api": seed["api"], "based_on": qwen}).status_code == 200
+        controls = {control["key"]: control for control in app.get("/api/workflows/qwen-copy").json()["controls"]}
+        assert {key: control["kind"] for key, control in controls.items()} == {
+            "459:474/on_false": "text",
+            "459:458/seed": "seed",
+            "66:54/seed": "seed",
+            "13/aspect_ratio": "string",
+            "13/megapixels": "float",
+            "9/filename_prefix": "string",
+            "461/filename_prefix": "string",
+        }
+        changed = {"459:474/on_false": "a lighthouse in a storm", "13/aspect_ratio": "3:2 (Landscape)", "13/megapixels": 0.5}
+        values = {key: control["default"] for key, control in controls.items()} | changed  # what the form sends
+        answer = app.post("/api/jobs", json={"workflow": "qwen-copy", "values": values})
+        assert answer.status_code == 201, answer.text
+        job = wait_for(app, answer.json()["id"], "submitted")
+    sent = comfy.submitted[job["provider_job_id"]]
+    prompt, api = sent["prompt"], seed["api"]
+    for key, value in values.items():
+        node, _, field = key.rpartition("/")
+        assert prompt[node]["inputs"][field] == value
+    assert prompt["459:471"]["inputs"]["prompt"] == "a lighthouse in a storm"
+    assert prompt["459:458"]["inputs"]["seed"] == api["459:458"]["inputs"]["seed"]
+    assert prompt["461"]["inputs"]["filename_prefix"] == "studio/qwen21/base"
+    assert {node: prompt[node] for node in ("459:475", "500")} == {node: api[node] for node in ("459:475", "500")}
+    assert job["parameters"] == values
+    graph = json.dumps(sent["extra_data"]["extra_pnginfo"]["workflow"])
+    assert "a lighthouse in a storm" in graph and json.dumps(api["459:471"]["inputs"]["prompt"]) not in graph
+
+
 def wait_for(app: TestClient, job_id: str, state: str, timeout_s: float = 15) -> dict:
     deadline = time.monotonic() + timeout_s
     while time.monotonic() < deadline:

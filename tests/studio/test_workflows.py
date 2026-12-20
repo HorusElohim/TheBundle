@@ -54,6 +54,15 @@ TEMPLATES = {
         "80/filename_prefix": ("string", "Save Video · filename_prefix"),
         "128:72/text": ("text", "CLIP Text Encode (Negative Prompt)"),
     },
+    "image_qwen_image_2_1_seedvr2_2x": {
+        "459:474/on_false": ("text", "Prompt"),  # also written to the enhancer 459:471, the switch's other arm
+        "459:458/seed": ("seed", "KSampler · seed"),
+        "66:54/seed": ("seed", "KSampler · seed"),
+        "13/aspect_ratio": ("string", "Resolution Selector · aspect_ratio"),
+        "13/megapixels": ("float", "Resolution Selector · megapixels"),
+        "9/filename_prefix": ("string", "Save Image · filename_prefix"),
+        "461/filename_prefix": ("string", "Save Image (Advanced) · filename_prefix"),
+    },
 }
 
 
@@ -111,6 +120,27 @@ def test_every_literal_of_a_template_is_found_where_its_editor_graph_holds_it(na
                 located += 1
                 assert all(values[index] == value for values, index in slots), (node_id, field)
     assert located >= 40
+
+
+def test_qwen_offers_one_prompt_for_both_switch_arms_and_hides_its_internal_literals():
+    api, _ = template("image_qwen_image_2_1_seedvr2_2x")
+    controls = {control.key: control for control in detect_controls(api)}
+    assert controls.keys() == TEMPLATES["image_qwen_image_2_1_seedvr2_2x"].keys()  # no system prompt, no mask size
+    assert controls["459:474/on_false"].mirrors == ["459:471/prompt"]
+    prompt = apply_values(api, {"459:474/on_false": "a lighthouse in a storm", "13/megapixels": 2})
+    assert prompt["459:474"]["inputs"]["on_false"] == prompt["459:471"]["inputs"]["prompt"] == "a lighthouse in a storm"
+    assert prompt["13"]["inputs"]["megapixels"] == 2.0
+    assert {node: prompt[node] for node in ("459:475", "500")} == {node: api[node] for node in ("459:475", "500")}
+
+
+def test_shared_nodes_keep_their_controls():
+    """A system prompt or text generator that also feeds an ordinary input stays an ordinary control."""
+    api, _ = template("image_qwen_image_2_1_seedvr2_2x")
+    shared = json.loads(json.dumps(api))
+    shared["1"] = {"class_type": "CLIPTextEncode", "inputs": {"text": ["459:475", 0], "clip": ["459:453", 0]}}
+    shared["2"] = {"class_type": "PreviewAny", "inputs": {"source": ["459:471", 0]}}
+    controls = {control.key: control for control in detect_controls(shared)}
+    assert "459:475/value" in controls and "459:474/on_false" not in controls
 
 
 def test_a_promoted_widget_shows_the_one_value_of_every_input_it_feeds():
