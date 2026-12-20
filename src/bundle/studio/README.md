@@ -1,9 +1,10 @@
 # TheBundle Studio
 
 A private control plane for the GPU host it runs on: live GPU, host and ComfyUI telemetry over a WebSocket, a
-library of ComfyUI workflows to run, paid Higgsfield generations inside an owner-set budget, durable generation jobs
-with their results, and the host's ComfyUI under `/comfy/`. Studio never resubmits a job on its own, never downloads
-models, and never spends money without the owner's approval of that one job.
+library of ComfyUI workflows to run, a reviewed catalog of the models they load with verified installs, paid
+Higgsfield generations inside an owner-set budget, durable generation jobs with their results, and the host's ComfyUI
+under `/comfy/`. Studio never resubmits a job on its own, installs only catalogued `.safetensors` files whose SHA-256
+matches, never deletes a model, and never spends money without the owner's approval of that one job.
 
 ## Run
 
@@ -15,7 +16,8 @@ bundle website site start studio --host 127.0.0.1 --port 8100
 
 Every page is reached from Studio's navigation bar: **Dashboard** (`/`: telemetry and the recent jobs),
 **Workflows** (`/workflows`: choose the provider, ComfyUI's library with upload and a run page per workflow, or the
-curated Higgsfield models with a run page each), **Jobs** (`/jobs`: every job, live, filterable by state; each opens its
+curated Higgsfield models with a run page each), **Models** (`/models`: the catalog with each model's state, license
+and workflows, **Install**, and the model files on disk the catalog does not know), **Jobs** (`/jobs`: every job, live, filterable by state; each opens its
 detail page with the result player, and the approval of a paid job), **Budget** (`/budget`: the paid-generation switch,
 the caps, spend and the ledger) and **ComfyUI** (`/comfy/`).
 `/ws/telemetry` streams a `StudioSnapshot` JSON each time a source changes; `/api/status` returns one snapshot in
@@ -30,6 +32,8 @@ which every source has answered, for scripts.
 | `BUNDLE_STUDIO_DATA` | `~/.local/share/thebundle-studio` | Job store (`jobs.sqlite3`) and workflow library (`workflows/`) |
 | `BUNDLE_STUDIO_COMFY_OUTPUT` | none | ComfyUI's output folder on this host (the pod's `data/output`); job results are served from it, and Higgsfield outputs are downloaded into its `higgsfield/` folder |
 | `HF_API_KEY_ID`, `HF_API_KEY_SECRET` | none | The Higgsfield API key; without both, Higgsfield is "not configured" and its models are disabled |
+| `BUNDLE_STUDIO_MODELS` | none | ComfyUI's models folder on this host (the pod's `data/models`); without it Studio shows the catalog but cannot check or install models, and runs workflows unchecked |
+| `HF_TOKEN`, `CIVITAI_TOKEN` | none | Optional download tokens for gated or rate-limited files; each is sent only to its own host (`huggingface.co`, `civitai.com`) |
 
 ## Workflow library
 
@@ -37,12 +41,70 @@ which every source has answered, for scripts.
 is the ComfyUI editor graph it was exported from. ComfyUI's server executes only the API format, so an upload of an
 editor-only file is refused with the way out: in ComfyUI, *Workflow → Export (API)*. The editor graph is optional;
 with it, a job keeps a graph that shows the values it ran with, and **Open in ComfyUI** loads it. The library is
-seeded once with the ComfyUI pod's benchmark templates (`bench/workflows/*.api.json`); later changes are the owner's.
+seeded once with the ComfyUI pod's workflow templates (`bench/workflows/*.api.json`: the LTX-2.3 and Wan 2.2
+benchmark templates, and the owner's Qwen-Image-2.1 + SeedVR2 2x upscale); later changes are the owner's.
 
 For each workflow Studio detects the inputs worth a form field: prompt texts, seeds, widths, heights, frame counts
 and lengths, and the output filename prefix, with the workflow's values as defaults. A seed of `-1` draws a random
 seed; the seed actually submitted is recorded with the job. The run page also shows the API JSON to edit, run
 as written, or save under a new name.
+
+## Models
+
+**The catalog** (`catalog.json` beside `catalog.py`) is the one declaration of what Studio may install. It is reviewed
+like code and versioned (`"version": 1`). Each entry:
+
+```json
+{
+  "id": "seedvr2-7b-int8",
+  "name": "SeedVR2 7B int8",
+  "purpose": "One-step image and video upscaling and restoration, with its VAE.",
+  "files": [
+    {"folder": "diffusion_models", "name": "seedvr2_7b_int8_convrot.safetensors",
+     "url": "https://huggingface.co/Comfy-Org/SeedVR2/resolve/main/diffusion_models/seedvr2_7b_int8_convrot.safetensors",
+     "sha256": "5aa0d25f…", "size": 8334897976}
+  ],
+  "license": {"name": "Apache License 2.0", "url": "https://www.apache.org/licenses/LICENSE-2.0", "commercial": true,
+              "excluded_regions": [], "notes": null},
+  "source": {"kind": "huggingface", "page": "https://huggingface.co/Comfy-Org/SeedVR2"}
+}
+```
+
+`folder` is the ComfyUI models folder the file is loaded from, `name` its file name there. Only `.safetensors` is
+installable: a pickle checkpoint (`.ckpt`, `.pt`, `.bin`) can run code when it loads, so a catalog naming one is
+refused at load and Studio does not start. Ids and `folder/name` paths are unique; hashes are lowercase hex.
+
+**Adding a model.** Take the hash and size from the source, never from a download you have not checked: on Hugging Face,
+`GET https://huggingface.co/api/models/<repo>/tree/main/<dir>` lists each file's `lfs.oid` (its SHA-256) and
+`lfs.size`; on Civitai, `GET https://civitai.com/api/v1/model-versions/<id>` lists `files[].hashes.SHA256` (uppercase:
+lowercase it) and the download URL. Record the license from the model card: its name and URL, whether it allows commercial use, any excluded
+regions, and conditions in `notes`. Add the entry, run the Studio tests (they load the shipped catalog), and review it
+like any other change.
+
+**Licenses** are recorded and flagged, not enforced: a non-commercial license (for example the Qwen Research License of
+Qwen-Image-2.1, research and evaluation only) shows a **Non-commercial** flag on the model and on every workflow that
+loads it, with the license's notes and excluded regions. What a license allows the owner is the owner's decision.
+
+**Inventory** (`inventory.py`) is the one reader of the models folder. A scan only stats files: a catalogued file is
+`verified` once its SHA-256 matched, `unverified` while its size matches but it was not hashed yet, `mismatch` when
+its size or hash differ, `missing` when absent; any other model file (by ComfyUI's model extensions) is `unknown` and
+listed under *Not in the catalog*. Hashes are kept in `<data>/model-hashes.json` by path, size and mtime, so a file
+is hashed once: when Studio starts it verifies the unverified files in the background, and **Verify unverified files**
+on the Models page does it again after the owner copies files in. A page load never hashes.
+
+**Installs are jobs** with provider `download`, on the same lifecycle and store as every other job, one download at a
+time (the others wait `queued`). An install first refuses an entry whose file name is already held by a different
+file (Studio never replaces or deletes a model) or that the disk cannot take with 1 GiB to spare; then it fetches each
+missing file into `<file>.part`, resuming with an HTTP `Range` request after a dropped connection (it gives up after
+five failures in a row without a new byte), checks the SHA-256 and only then renames the file into place. A mismatch
+fails the job and deletes the `.part`. Progress (bytes and rate) streams on the job's page. **Cancel** stops the
+download and keeps the `.part`, so installing again resumes it; a Studio restart resumes an unfinished install where
+it stopped.
+
+**Workflow requirements.** The model files a workflow loads are the model-file inputs of its API prompt, with the
+folder its editor graph declares in `properties.models` when it does. The workflow page lists each one as installed,
+missing (with **Install missing** for catalogued ones) or not in the catalog, and **Run** is refused (`409`, naming
+each missing file) until every one is on disk.
 
 ## Jobs
 
@@ -67,7 +129,7 @@ times, ComfyUI's error text, and its outputs.
 |---|---|
 | `GET /api/workflows`, `GET /api/workflows/{name}` | The library; one workflow with its API prompt and detected inputs |
 | `PUT /api/workflows/{name}` | Store `{"api": ..., "graph": ...}`; `422` with the export hint for an editor-only file |
-| `POST /api/jobs` | Run `{"workflow": name, "values": {"<node>/<input>": value}}`, or an edited `"prompt"`; `201` with the job. `{"provider": "higgsfield", "model": slug, "values": {...}}` creates a paid job awaiting approval at Higgsfield's estimate (`503` not configured, `422` refused inputs) |
+| `POST /api/jobs` | Run `{"workflow": name, "values": {"<node>/<input>": value}}`, or an edited `"prompt"`; `201` with the job. `{"provider": "higgsfield", "model": slug, "values": {...}}` creates a paid job awaiting approval at Higgsfield's estimate (`503` not configured, `422` refused inputs). `{"provider": "download", "model": "<catalog id>"}` installs a catalog entry (`409` already installed or installing). A workflow that loads a missing model is refused with `409` |
 | `GET /api/jobs?state=...` | Newest first, optionally by state |
 | `GET /api/jobs/{id}` | The job, with the submitted prompt |
 | `POST /api/jobs/{id}/cancel` | Drops a queued job from ComfyUI's queue; interrupts a running one, which ends `cancelled`. A paid job is cancelled before approval or while Higgsfield has it queued; once Higgsfield started it, `409` |
@@ -78,6 +140,8 @@ times, ComfyUI's error text, and its outputs.
 | `GET /api/jobs/{id}/assets/{n}` | Output `n` (range requests for seeking; `?download=1` to save): `404` unknown job or output, `409` job not succeeded, `410` file gone |
 | `WS /ws/jobs` | Every job change, as the job view above |
 | `GET /api/models` | The curated Higgsfield models with their inputs, and whether Higgsfield is configured |
+| `GET /api/catalog` | Every catalog entry with its license, files, state on this host, the workflows that load it and its running install; then the unknown model files on disk |
+| `POST /api/catalog/verify` | Hash the catalogued files not verified yet, in the background |
 | `GET /api/budget`, `PUT /api/budget` | The switch and caps (`PUT` sets them), committed spend today and this month, what is left, and the ledger |
 
 ```sh
@@ -169,7 +233,8 @@ polls instead and keeps every connection outbound.
 There is no application login: the network is the boundary. The CLI refuses wildcard and public bind addresses.
 Bind to loopback, or to a private address that only trusted peers reach (for example through WireGuard, with a
 host firewall that admits only them). Every peer that reaches Studio, on the LAN or through WireGuard, can submit
-and cancel jobs, add workflows to the library, read every job and its outputs, and use ComfyUI through `/comfy/`;
+and cancel jobs, add workflows to the library, install catalogued models (only those, and never over an existing file), read
+every job and its outputs, and use ComfyUI through `/comfy/`;
 scripts use the same job API without a login. The same peers can change the budget and approve paid jobs: anyone who reaches Studio can spend up to the caps.
 Telemetry, the workflow and job APIs, ComfyUI requests and every
 WebSocket refuse other origins (`Origin` or `Sec-Fetch-Site: cross-site`), so a page on another site cannot read
