@@ -267,7 +267,7 @@ input[type="checkbox"] { width: auto; accent-color: var(--util); }
 .catalog-entry .card-head { margin-bottom: 0; }
 .catalog-entry .actions .open { margin-top: 0; }
 .purpose { margin: 0; color: var(--text); font-size: .9rem; }
-.license { display: grid; gap: .35rem; justify-items: start; }
+.facts .license { display: grid; grid-template-columns: minmax(0, 1fr); gap: .35rem; justify-items: start; }
 .license a, .links a { color: var(--text); }
 .license .chip { white-space: normal; }
 .license small { color: var(--muted); font-size: .78rem; }
