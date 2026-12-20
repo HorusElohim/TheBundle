@@ -22,7 +22,7 @@ const title = (job) => (job.provider === "download" ? `Install ${job.model}` : j
 const PROVIDER = {
   comfyui: { request: "ComfyUI prompt", prompt: "Show the JSON sent to ComfyUI" },
   higgsfield: { request: "Higgsfield request", prompt: "Show the JSON sent to Higgsfield" },
-  download: { request: "Download", prompt: "Show the files requested from the catalog" },
+  download: { request: "Download", prompt: "Show the catalog files requested" },
 };
 
 function runtime(job) {
@@ -178,7 +178,17 @@ function players(job) {
   return job.state === "succeeded" ? media : [];
 }
 
+function fileRows(job) {
+  return (job.prompt?.files ?? []).map((file) =>
+    element("div", {}, [
+      element("dt", { textContent: `${file.folder}/${file.name}` }),
+      element("dd", { textContent: `${bytes(file.size)} · sha256 ${file.sha256.slice(0, 16)}…` }),
+    ]),
+  );
+}
+
 function parameterRows(job) {
+  if (job.provider === "download") return fileRows(job);
   const rows = Object.entries(job.parameters).map(([key, value]) => {
     const seed = job.seeds[key];
     const shown = seed != null && seed !== value ? `${value} → ${seed}` : String(value);
@@ -228,6 +238,7 @@ function initDetail(root) {
     setField("progress", progressText(job));
     for (const name of ["id", "provider", "provider_job_id", "model"]) setField(name, job[name]);
     setField("provider_job_label", PROVIDER[job.provider]?.request);
+    root.querySelector('[data-field="provider_job_id"]').parentElement.hidden = job.provider === "download";  // Studio is the provider
     setField("prompt_label", PROVIDER[job.provider]?.prompt);
     for (const row of root.querySelectorAll("[data-paid]")) row.hidden = !paid;
     setField("charge", job.charge ? `${usd(job.charge.usd)} · ${job.charge.state}` : "nothing reserved");

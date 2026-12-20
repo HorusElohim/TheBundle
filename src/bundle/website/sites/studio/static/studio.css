@@ -267,9 +267,10 @@ input[type="checkbox"] { width: auto; accent-color: var(--util); }
 .catalog-entry .card-head { margin-bottom: 0; }
 .catalog-entry .actions .open { margin-top: 0; }
 .purpose { margin: 0; color: var(--text); font-size: .9rem; }
-.license { display: flex; flex-wrap: wrap; gap: .3rem .5rem; align-items: center; }
+.license { display: grid; gap: .35rem; justify-items: start; }
 .license a, .links a { color: var(--text); }
-.license small { flex-basis: 100%; color: var(--muted); font-size: .78rem; }
+.license .chip { white-space: normal; }
+.license small { color: var(--muted); font-size: .78rem; }
 .links { display: flex; flex-wrap: wrap; gap: .3rem .8rem; }
 .file-list, .unknown-list, .requirement-list { list-style: none; margin: 0; padding: 0; display: grid; gap: .4rem; }
 .file-list code, .unknown-list code, .requirement-list code { font-size: .78rem; overflow-wrap: anywhere; }

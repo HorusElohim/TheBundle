@@ -46,7 +46,7 @@ export async function install(entryId) {
 }
 
 function licenseBlock(license) {
-  const lines = [element("a", { href: license.url, textContent: license.name, target: "_blank", rel: "noopener" }), " ", licenseFlag(license)];
+  const lines = [element("a", { href: license.url, textContent: license.name, target: "_blank", rel: "noopener" }), licenseFlag(license)];
   if (license.notes) lines.push(element("small", { textContent: license.notes }));
   if (license.excluded_regions.length) lines.push(element("small", { textContent: `Not licensed in: ${license.excluded_regions.join(", ")}` }));
   return element("div", { className: "license" }, lines);
