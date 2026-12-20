@@ -220,8 +220,18 @@ async function initBoard(root) {
       }
     });
 
+    // Newest first. A row whose job did not change is kept, so a running attempt's progress does not reload the
+    // thumbnails of the others.
     function showAttempts(list) {
-      attempts.replaceChildren(...list.map((job, index) => attemptItem(job, index + 1)).reverse()); // newest first
+      const rows = list.map((job, index) => {
+        const key = JSON.stringify([index, job]);
+        const old = [...attempts.children].find((row) => row.dataset.id === job.id);
+        if (old?.dataset.key === key) return old;
+        const row = attemptItem(job, index + 1);
+        row.dataset.key = key;
+        return row;
+      });
+      attempts.replaceChildren(...rows.reverse());
       none.hidden = list.length > 0;
       submit.textContent = list.length ? "Retry" : "Submit";
     }
