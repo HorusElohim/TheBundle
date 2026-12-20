@@ -42,6 +42,7 @@ from starlette.websockets import WebSocket, WebSocketDisconnect
 from bundle.studio import StudioSettings
 from bundle.studio.comfy import CLIENT_ID
 from bundle.studio.hub import SEED_WORKFLOWS
+from bundle.studio.service import stop_tasks
 from bundle.website.core import create_app
 from bundle.website.sites.studio import site_manifest
 
@@ -407,3 +408,23 @@ def test_job_api_refuses_other_sites(tmp_path, comfy, output):
         listing = app.get("/api/jobs", headers={"sec-fetch-site": "cross-site"})
     assert (answer.status_code, listing.status_code) == (403, 403)
     assert comfy.submitted == {}
+
+
+def test_stopping_outlasts_a_task_that_absorbs_one_cancel():
+    """Before Python 3.11, httpx (through anyio) can absorb a cancel; Studio's shutdown then waited forever on a job
+    monitor that carried on, which hung the suite on Python 3.10."""
+
+    async def absorbs_the_first_cancel() -> None:
+        try:
+            await asyncio.sleep(3600)
+        except asyncio.CancelledError:
+            pass  # what such a library does to the caller's cancel
+        await asyncio.sleep(3600)
+
+    async def scenario() -> asyncio.Task:
+        task = asyncio.create_task(absorbs_the_first_cancel())
+        await asyncio.sleep(0)
+        await stop_tasks(task, None)
+        return task
+
+    assert asyncio.run(asyncio.wait_for(scenario(), 5)).cancelled()

@@ -34,7 +34,7 @@ import random
 import shutil
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable
-from contextlib import asynccontextmanager, suppress
+from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
@@ -82,6 +82,7 @@ HIGGSFIELD_OUTPUTS = "higgsfield"  # outputs land in <output root>/higgsfield/<j
 DISK_RESERVE_BYTES = 1024**3  # an install leaves at least this much free on the models disk
 DOWNLOAD_ATTEMPTS = 5  # consecutive failures without a new byte before an install gives up
 PROGRESS_PERIOD_S = 0.5
+STOP_REPEAT_S = 0.1
 NO_MODELS_ROOT = "Studio has no models folder configured: set BUNDLE_STUDIO_MODELS to ComfyUI's models folder."
 
 
@@ -142,6 +143,17 @@ def missing_text(requirements: list[Requirement]) -> str | None:
     }
     blocked = [f"{item.name} ({reasons[item.state]})" for item in requirements if item.state != "installed"]
     return f"Missing models: {'; '.join(blocked)}." if blocked else None
+
+
+async def stop_tasks(*tasks: asyncio.Task[Any] | None) -> None:
+    """Cancel the tasks and wait until each has ended. The cancel is repeated while a task runs on: before Python
+    3.11, a library that runs its own cancel scopes (httpx through anyio) can absorb a single cancel, and the task
+    then carries on as if it had never been asked to stop."""
+    pending = {task for task in tasks if task is not None}
+    while pending:
+        for task in pending:
+            task.cancel()
+        _, pending = await asyncio.wait(pending, timeout=STOP_REPEAT_S)
 
 
 def _from_ms(value: Any) -> datetime | None:
@@ -225,12 +237,7 @@ class JobService:
         finally:
             if self.inventory is not None:
                 self.inventory.close()  # a verification stops at its next chunk
-            tasks = [task for task in (self._monitor, self._verification, *self._followers.values()) if task is not None]
-            for task in tasks:
-                task.cancel()
-            for task in tasks:
-                with suppress(asyncio.CancelledError):
-                    await task
+            await stop_tasks(self._monitor, self._verification, *self._followers.values())
             await self.comfy.aclose()
             await self.higgsfield.aclose()
             await self._downloads.aclose()
@@ -818,10 +825,7 @@ class JobService:
 
     async def _cancel_install(self, job: Job) -> Job:
         """Stop the download at once. Its `.part` file stays, so installing the entry again resumes it."""
-        if task := self._followers.get(job.id):
-            task.cancel()
-            with suppress(asyncio.CancelledError):
-                await task
+        await stop_tasks(self._followers.get(job.id))
         return await self._move(job, "cancelled")
 
     # Budget
