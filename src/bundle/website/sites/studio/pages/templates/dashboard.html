@@ -2,6 +2,7 @@
 {% block scripts %}
   <script type="module" src="{{ url_for('static', path='studio.js') }}?v={{ asset_version }}"></script>
   <script type="module" src="{{ url_for('static', path='jobs.js') }}?v={{ asset_version }}"></script>
+  <script type="module" src="{{ url_for('static', path='budget.js') }}?v={{ asset_version }}"></script>
 {% endblock %}
 {% block bar %}
     <div class="node" data-bind="host.name">—</div>
@@ -20,6 +21,17 @@
       <ul class="job-list" data-jobs data-limit="6"></ul>
       <p class="hint" data-jobs-empty hidden>No jobs yet. Pick a workflow to run one.</p>
       <a class="more" href="/jobs">All jobs</a>
+    </section>
+    <section class="card spend" aria-labelledby="spend-title" data-spend>
+      <div class="card-head">
+        <div><p class="eyebrow">Paid generation</p><h2 id="spend-title">Spend</h2></div>
+        <span class="chip" data-field="paid">—</span>
+      </div>
+      <dl class="meters">
+        <div><dt>Today</dt><dd data-field="today">—</dd><meter data-meter="today" min="0" max="1" value="0"></meter></div>
+        <div><dt>This month</dt><dd data-field="month">—</dd><meter data-meter="month" min="0" max="1" value="0"></meter></div>
+      </dl>
+      <a class="more" href="/budget">Budget</a>
     </section>
     <section class="card gpus" aria-labelledby="gpus-title">
       <div class="card-head">

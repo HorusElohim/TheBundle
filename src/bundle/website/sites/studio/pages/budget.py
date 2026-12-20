@@ -20,15 +20,21 @@
 """Budget: the owner's switch and caps for paid generation, the spend they admit, and the ledger."""
 
 from fastapi import Depends, Request
+from fastapi.responses import HTMLResponse
 
 from bundle.studio.budget import Budget
-from bundle.website.core.templating import PageModule
+from bundle.website.core.templating import PageModule, base_context
 
 from .jobs import jobs
 from .origin import refuse_cross_site
 
 page = PageModule(__file__, "Budget", slug="budget")
 guarded = [Depends(refuse_cross_site)]
+
+
+@page.router.get("/budget", response_class=HTMLResponse)
+async def budget_page(request: Request) -> HTMLResponse:
+    return page.templates.TemplateResponse(request, "budget.html", base_context(request, {"active": "budget"}))
 
 
 @page.router.get("/api/budget", dependencies=guarded)

@@ -20,6 +20,26 @@
     <p class="error" data-field="error" hidden></p>
     <p class="notice" data-notice role="status" hidden></p>
 
+    <section class="card approval" data-approval aria-labelledby="approval-title" hidden>
+      <div class="card-head">
+        <div><p class="eyebrow">Paid · Higgsfield</p><h2 id="approval-title">Approve this job</h2></div>
+        <span class="figure"><strong data-field="estimate">—</strong><small>estimate</small></span>
+      </div>
+      <dl class="facts">
+        <div><dt>Estimated</dt><dd data-field="estimated_at">—</dd></div>
+        <div><dt>Left for one job</dt><dd data-field="left_per_job">—</dd></div>
+        <div><dt>Left today</dt><dd data-field="left_today">—</dd></div>
+        <div><dt>Left this month</dt><dd data-field="left_month">—</dd></div>
+      </dl>
+      <p class="error" data-field="refusal" hidden></p>
+      <p class="hint" data-field="freshness"></p>
+      <div class="actions">
+        <button type="button" class="primary" data-action="approve" disabled>Approve and spend —</button>
+        <button type="button" data-action="estimate">Estimate again</button>
+        <a class="more" href="/budget">Budget</a>
+      </div>
+    </section>
+
     <div class="detail-grid">
       <section class="card media" aria-labelledby="result-title">
         <div class="card-head"><div><p class="eyebrow">Output</p><h2 id="result-title">Result</h2></div></div>
@@ -32,7 +52,9 @@
         <dl class="facts">
           <div><dt>Job</dt><dd data-field="id">—</dd></div>
           <div><dt>Provider</dt><dd data-field="provider">—</dd></div>
-          <div><dt>ComfyUI prompt</dt><dd data-field="provider_job_id">—</dd></div>
+          <div><dt data-field="provider_job_label">Provider request</dt><dd data-field="provider_job_id">—</dd></div>
+          <div data-paid hidden><dt>Model</dt><dd data-field="model">—</dd></div>
+          <div data-paid hidden><dt>Charge</dt><dd data-field="charge">—</dd></div>
           <div><dt>Created</dt><dd data-field="created_at">—</dd></div>
           <div><dt>Submitted</dt><dd data-field="submitted_at">—</dd></div>
           <div><dt>Started</dt><dd data-field="started_at">—</dd></div>
@@ -48,7 +70,7 @@
 
       <section class="card prompt" aria-labelledby="prompt-title">
         <div class="card-head"><div><p class="eyebrow">Submitted</p><h2 id="prompt-title">API prompt</h2></div></div>
-        <details><summary>Show the JSON sent to ComfyUI</summary><pre data-prompt></pre></details>
+        <details><summary data-field="prompt_label">Show the JSON sent to the provider</summary><pre data-prompt></pre></details>
       </section>
     </div>
   </main>

@@ -74,6 +74,16 @@ async def workflow_page(request: Request, name: str) -> HTMLResponse:
     return page.templates.TemplateResponse(request, "workflow.html", context)
 
 
+@page.router.get("/models/{slug:path}", response_class=HTMLResponse)
+async def model_page(request: Request, slug: str) -> HTMLResponse:
+    """The run page of one curated paid model."""
+    model = next((model for model in jobs(request).models() if model.slug == slug), None)
+    if model is None:
+        raise JobNotFound(f"No curated Higgsfield model {slug}")
+    context = base_context(request, {"active": "workflows", "model": model})
+    return page.templates.TemplateResponse(request, "model.html", context)
+
+
 @page.router.get("/api/models", dependencies=guarded)
 async def list_models(request: Request):
     """The curated Higgsfield models with their inputs, and whether Higgsfield is configured on this host."""

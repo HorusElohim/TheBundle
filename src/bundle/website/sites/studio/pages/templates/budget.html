@@ -1,0 +1,41 @@
+{% extends "layout.html" %}
+{% block scripts %}
+  <script type="module" src="{{ url_for('static', path='budget.js') }}?v={{ asset_version }}"></script>
+{% endblock %}
+{% block title %}Budget · TheBundle Studio{% endblock %}
+{% block main %}
+  <main class="page" data-budget-page>
+    <div class="page-head">
+      <div><p class="eyebrow">Paid generation</p><h1>Budget</h1>
+        <p class="sub"><span class="chip" data-field="paid">—</span><span data-field="configured">—</span></p></div>
+    </div>
+
+    <div class="detail-grid">
+      <section class="card" aria-labelledby="spend-title">
+        <div class="card-head"><div><p class="eyebrow">Committed: reserved + settled</p><h2 id="spend-title">Spend</h2></div></div>
+        <dl class="meters">
+          <div><dt>Today</dt><dd data-field="today">—</dd><meter data-meter="today" min="0" max="1" value="0"></meter></div>
+          <div><dt>This month</dt><dd data-field="month">—</dd><meter data-meter="month" min="0" max="1" value="0"></meter></div>
+        </dl>
+        <p class="hint">Higgsfield reports no balance and no cost per request: these figures are Studio's own ledger of
+          the estimates it approved.</p>
+      </section>
+
+      <form class="card form" data-budget-form aria-labelledby="limits-title">
+        <div class="card-head"><div><p class="eyebrow">Owner limits</p><h2 id="limits-title">Switch and caps</h2></div></div>
+        <label class="switch"><input type="checkbox" name="paid_enabled"> Paid generation on</label>
+        <label>Per job (USD)<input name="per_job_usd" type="number" min="0" step="0.01" required></label>
+        <label>Per day (USD)<input name="daily_usd" type="number" min="0" step="0.01" required></label>
+        <label>Per month (USD)<input name="monthly_usd" type="number" min="0" step="0.01" required></label>
+        <div class="actions"><button type="submit" class="primary">Save</button></div>
+        <p class="status" data-status role="status"></p>
+      </form>
+
+      <section class="card ledger" aria-labelledby="ledger-title">
+        <div class="card-head"><div><p class="eyebrow">Every approved paid job</p><h2 id="ledger-title">Ledger</h2></div></div>
+        <ul class="job-list" data-ledger></ul>
+        <p class="hint" data-ledger-empty hidden>Nothing approved yet.</p>
+      </section>
+    </div>
+  </main>
+{% endblock %}

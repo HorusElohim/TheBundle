@@ -414,7 +414,7 @@ def test_credentials_never_appear_in_logs_pages_or_api_answers(tmp_path, higgsfi
             higgsfield.no_credits = True
             approve(app, failing)
             wait_for(app, failing["id"], "failed")
-            for path in ["/", "/jobs", "/workflows", f"/jobs/{job['id']}"]:
+            for path in ["/", "/jobs", "/budget", "/workflows", f"/models/{SOUL}", f"/jobs/{job['id']}"]:
                 answers.append(app.get(path))
             for path in ["/api/jobs", f"/api/jobs/{job['id']}", f"/api/jobs/{failing['id']}", "/api/budget"]:
                 answers.append(app.get(path))
@@ -424,5 +424,5 @@ def test_credentials_never_appear_in_logs_pages_or_api_answers(tmp_path, higgsfi
             logger.removeHandler(collect)
             logger.setLevel(level)
     seen = "\n".join([answer.text for answer in answers] + collect.lines)
-    assert collect.lines and [answer.status_code for answer in answers] == [200] * 9
+    assert collect.lines and [answer.status_code for answer in answers] == [200] * 11
     assert KEY_ID not in seen and KEY_SECRET not in seen

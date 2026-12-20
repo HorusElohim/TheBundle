@@ -1,8 +1,11 @@
 // TheBundle Studio jobs: the live job lists (dashboard and Jobs page) and the job detail page.
 // Every value comes from the server; what it does not know renders as "—".
 
+import { usd } from "./budget.js";
+
 const DASH = "—";
 const STATE_LABEL = {
+  awaiting_approval: "Awaiting approval",
   queued: "Queued",
   submitted: "Submitted",
   running: "Running",
@@ -14,6 +17,11 @@ const STATE_LABEL = {
 const FINAL = new Set(["succeeded", "failed", "interrupted", "cancelled"]);
 
 const time = (iso) => (iso ? new Date(iso).toLocaleString() : DASH);
+const title = (job) => job.workflow ?? job.model ?? "API prompt";
+const PROVIDER = {
+  comfyui: { request: "ComfyUI prompt", prompt: "Show the JSON sent to ComfyUI" },
+  higgsfield: { request: "Higgsfield request", prompt: "Show the JSON sent to Higgsfield" },
+};
 
 function runtime(job) {
   if (!job.started_at || !job.finished_at) return DASH;
@@ -57,7 +65,7 @@ function jobRow(job) {
   const link = element("a", { className: "job-row", href: `/jobs/${job.id}` }, [
     thumbnail(job),
     element("span", { className: "job-main" }, [
-      element("strong", { textContent: job.workflow ?? "API prompt" }),
+      element("strong", { textContent: title(job) }),
       element("small", { textContent: `${time(job.created_at)} · ${job.id.slice(0, 8)}` }),
     ]),
     element("span", { className: "job-progress", textContent: progressText(job) || runtime(job) }),
@@ -187,20 +195,46 @@ function initDetail(root) {
     notice.hidden = !text;
   }
 
+  function renderApproval() {
+    const card = root.querySelector("[data-approval]");
+    const approval = job.approval;
+    card.hidden = !approval;
+    if (!approval) return;
+    setField("estimate", usd(approval.usd));
+    setField("estimated_at", time(approval.estimated_at));
+    setField("left_per_job", usd(approval.remaining.per_job));
+    setField("left_today", usd(approval.remaining.today));
+    setField("left_month", usd(approval.remaining.month));
+    const refusal = root.querySelector('[data-field="refusal"]');
+    refusal.textContent = approval.refusal ?? "";
+    refusal.hidden = !approval.refusal;
+    setField("freshness", approval.fresh ? "Estimates are asked again when they are older than 5 minutes." : "This estimate is old: approving asks Higgsfield again first.");
+    buttons.approve.textContent = approval.usd == null ? "Approve" : `Approve and spend $${approval.usd}`;
+    buttons.approve.disabled = Boolean(approval.refusal) || approval.usd == null;
+  }
+
   function render() {
-    setField("workflow", job.workflow ?? "API prompt");
+    const paid = job.provider === "higgsfield";
+    setField("workflow", title(job));
     const state = document.querySelector('[data-field="state"]');
     state.textContent = STATE_LABEL[job.state] ?? job.state;
     state.dataset.state = job.state;
     setField("progress", progressText(job));
-    for (const name of ["id", "provider", "provider_job_id"]) setField(name, job[name]);
+    for (const name of ["id", "provider", "provider_job_id", "model"]) setField(name, job[name]);
+    setField("provider_job_label", PROVIDER[job.provider]?.request);
+    setField("prompt_label", PROVIDER[job.provider]?.prompt);
+    for (const row of root.querySelectorAll("[data-paid]")) row.hidden = !paid;
+    setField("charge", job.charge ? `${usd(job.charge.usd)} · ${job.charge.state}` : "nothing reserved");
+    renderApproval();
     for (const name of ["created_at", "submitted_at", "started_at", "finished_at"]) setField(name, time(job[name]));
     setField("runtime", runtime(job));
     const error = document.querySelector('[data-field="error"]');
     error.textContent = job.error ?? "";
     error.hidden = !job.error;
     root.querySelector("[data-parameters]").replaceChildren(...parameterRows(job));
-    buttons.cancel.disabled = FINAL.has(job.state);
+    buttons.cancel.disabled = FINAL.has(job.state) || (paid && job.state === "running");
+    buttons.cancel.title = paid && job.state === "running" ? "Higgsfield has started it; it runs to its end." : "";
+    buttons.open.hidden = paid;
     buttons.open.disabled = !job.has_graph;
     buttons.open.title = job.has_graph ? "Open this job's graph in ComfyUI" : "This job has no editor graph.";
     const key = JSON.stringify([job.state, job.assets]);
@@ -239,6 +273,20 @@ function initDetail(root) {
       say(FINAL.has(job.state) ? "" : "Interrupt sent to ComfyUI.");
     }),
   );
+  buttons.approve.addEventListener("click", () =>
+    act("approve", async () => {
+      try {
+        job = await api(`/api/jobs/${id}/approve`, { method: "POST", body: JSON.stringify({ usd: job.approval.usd }) });
+      } finally {
+        job = await api(`/api/jobs/${id}`);  // a changed estimate or a refusal shows at once
+      }
+    }),
+  );
+  buttons.estimate.addEventListener("click", () =>
+    act("estimate", async () => {
+      job = await api(`/api/jobs/${id}/estimate`, { method: "POST" });
+    }),
+  );
   buttons.open.addEventListener("click", () =>
     act("open", async () => {
       const { url } = await api(`/api/jobs/${id}/open-in-comfy`, { method: "POST" });
@@ -255,6 +303,7 @@ function initDetail(root) {
     if (event.id !== id || !job) return;
     job = { ...job, ...event };
     render();
+    if (job.provider === "higgsfield") api(`/api/jobs/${id}`).then((loaded) => ((job = loaded), render()));  // approval and charge
   });
 }
 

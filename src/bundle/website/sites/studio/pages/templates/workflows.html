@@ -6,6 +6,17 @@
 {% block main %}
   <main class="page">
     <div class="page-head"><div><p class="eyebrow">Library</p><h1>Workflows</h1></div></div>
+    <div class="filters" role="group" aria-label="Provider">
+      <button type="button" data-provider="comfyui" aria-pressed="true">ComfyUI · this host</button>
+      <button type="button" data-provider="higgsfield" aria-pressed="false">Higgsfield · paid</button>
+    </div>
+
+    <div data-provider-panel="higgsfield" hidden>
+      <p class="hint" data-higgsfield-state>—</p>
+      <ul class="workflow-list" data-models></ul>
+    </div>
+
+    <div data-provider-panel="comfyui">
     <ul class="workflow-list" data-workflows></ul>
     <p class="hint" data-workflows-empty hidden>The library is empty. Upload a workflow below.</p>
 
@@ -21,5 +32,6 @@
         <p class="status" data-status role="status"></p>
       </form>
     </section>
+    </div>
   </main>
 {% endblock %}

@@ -1,4 +1,5 @@
-// TheBundle Studio workflows: the library with upload, and the run page of one workflow (form and raw JSON).
+// TheBundle Studio workflows: the provider choice, the ComfyUI library with upload and its run pages (form and raw
+// JSON), and the curated Higgsfield models with their run pages, which estimate a job for the owner to approve.
 
 const DASH = "—";
 
@@ -171,6 +172,104 @@ async function initWorkflow(root) {
     }
   });
 }
+
+// Provider choice and the curated Higgsfield models
+
+function initProviders(buttons) {
+  const show = (provider) => {
+    for (const button of buttons) button.setAttribute("aria-pressed", String(button.dataset.provider === provider));
+    for (const panel of document.querySelectorAll("[data-provider-panel]")) panel.hidden = panel.dataset.providerPanel !== provider;
+  };
+  for (const button of buttons) {
+    button.addEventListener("click", () => {
+      show(button.dataset.provider);
+      history.replaceState(null, "", button.dataset.provider === "comfyui" ? location.pathname : `?provider=${button.dataset.provider}`);
+    });
+  }
+  show(new URLSearchParams(location.search).get("provider") ?? "comfyui");
+}
+
+async function initModels(list) {
+  const { higgsfield } = await api("/api/models");
+  document.querySelector("[data-higgsfield-state]").textContent = higgsfield.configured
+    ? "Paid models. A job is estimated first (free) and runs only after you approve it, inside the budget."
+    : "Higgsfield not configured: its key is not installed on this host, so paid models are disabled.";
+  list.replaceChildren(
+    ...higgsfield.models.map((model) =>
+      element("li", {}, [
+        element("a", { className: "workflow-card", href: `/models/${model.slug}` }, [
+          element("strong", { textContent: model.label }),
+          element("small", { textContent: `${model.output} · ${model.slug}` }),
+          element("span", { className: "open", textContent: higgsfield.configured ? "Open" : "Not configured" }),
+        ]),
+      ]),
+    ),
+  );
+}
+
+function modelField(input) {
+  const id = `input-${input.name}`;
+  let control;
+  if (input.kind === "text") {
+    control = element("textarea", { rows: 5, required: input.required });
+  } else if (input.kind === "choice") {
+    control = element("select", {}, input.choices.map((choice) => element("option", { value: JSON.stringify(choice), textContent: String(choice) })));
+  } else if (input.kind === "boolean") {
+    control = element("input", { type: "checkbox" });
+  } else {
+    control = element("input", { type: "number", step: input.kind === "number" ? "any" : "1" });
+    if (input.minimum != null) control.min = input.minimum;
+    if (input.maximum != null) control.max = input.maximum;
+  }
+  Object.assign(control, { id, name: input.name });
+  control.dataset.kind = input.kind;
+  if (input.kind === "boolean") control.checked = Boolean(input.default);
+  else if (input.kind === "choice") control.value = JSON.stringify(input.default ?? input.choices[0]);
+  else if (input.default != null) control.value = input.default;
+  return element("div", { className: `field ${input.kind}` }, [element("label", { htmlFor: id, textContent: input.label }), control]);
+}
+
+function modelValues(form) {
+  const values = {};
+  for (const control of form.querySelectorAll("[data-kind]")) {
+    const kind = control.dataset.kind;
+    if (kind === "boolean") values[control.name] = control.checked;
+    else if (kind === "choice") values[control.name] = JSON.parse(control.value);
+    else if (kind === "text") values[control.name] = control.value;
+    else if (control.value !== "") values[control.name] = Number(control.value);
+  }
+  return values;
+}
+
+async function initModel(root) {
+  const slug = root.dataset.model;
+  const form = root.querySelector("[data-run-model]");
+  const out = form.querySelector("[data-status]");
+  const { higgsfield } = await api("/api/models");
+  const model = higgsfield.models.find((candidate) => candidate.slug === slug);
+  form.querySelector("[data-controls]").replaceChildren(...model.inputs.map(modelField));
+  const estimate = form.querySelector("[data-estimate]");
+  estimate.disabled = !higgsfield.configured;
+  if (!higgsfield.configured) status(out, "Higgsfield not configured: its key is not installed on this host.", true);
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    status(out, "Asking Higgsfield for the price…");
+    try {
+      const body = { provider: "higgsfield", model: slug, values: modelValues(form) };
+      const job = await api("/api/jobs", { method: "POST", body: JSON.stringify(body) });
+      location.assign(`/jobs/${job.id}`);
+    } catch (error) {
+      status(out, error.message, true);
+    }
+  });
+}
+
+const providers = [...document.querySelectorAll("[data-provider]")];
+if (providers.length) initProviders(providers);
+const models = document.querySelector("[data-models]");
+if (models) initModels(models).catch((error) => (document.querySelector("[data-higgsfield-state]").textContent = error.message));
+const modelPage = document.querySelector("[data-model]");
+if (modelPage) initModel(modelPage).catch((error) => status(modelPage.querySelector("[data-status]"), error.message, true));
 
 const library = document.querySelector("[data-workflows]");
 if (library) initLibrary(library).catch((error) => (document.querySelector("[data-workflows-empty]").textContent = error.message));
