@@ -46,7 +46,7 @@ class ComfyRejected(Exception):
 
 
 class QueuedPrompt(NamedTuple):
-    """A prompt another client queued (ComfyUI's own page, a script), as the queue lists it."""
+    """A prompt another client queued (ComfyUI's own page, a script), as the queue and the history list it."""
 
     prompt_id: str
     prompt: dict[str, Any]
@@ -60,27 +60,27 @@ class ComfyQueue(NamedTuple):
     foreign: tuple[QueuedPrompt, ...] = ()  # the queued prompts of clients other than Studio, running first
 
 
+def queued_by_another(item: Any, client_id: str) -> QueuedPrompt | None:
+    """The prompt of a queue or history item `[number, prompt_id, prompt, extra_data, outputs]`, if a client other
+    than `client_id` queued it."""
+    if not (isinstance(item, list) and len(item) > 3 and isinstance(item[2], dict) and isinstance(item[3], dict)):
+        return None
+    extra = item[3]
+    if extra.get("client_id") == client_id:
+        return None
+    info = extra.get("extra_pnginfo")
+    graph = info.get("workflow") if isinstance(info, dict) else None
+    created = extra.get("create_time")
+    return QueuedPrompt(
+        prompt_id=item[1],
+        prompt=item[2],
+        graph=graph if isinstance(graph, dict) else None,
+        created_ms=created if isinstance(created, int) and not isinstance(created, bool) else None,
+    )
+
+
 def _foreign(items: Any, client_id: str) -> list[QueuedPrompt]:
-    """The queue items `[number, prompt_id, prompt, extra_data, outputs]` another client than `client_id` queued."""
-    found = []
-    for item in items or ():
-        if not (isinstance(item, list) and len(item) > 3 and isinstance(item[2], dict) and isinstance(item[3], dict)):
-            continue
-        extra = item[3]
-        if extra.get("client_id") == client_id:
-            continue
-        info = extra.get("extra_pnginfo")
-        graph = info.get("workflow") if isinstance(info, dict) else None
-        created = extra.get("create_time")
-        found.append(
-            QueuedPrompt(
-                prompt_id=item[1],
-                prompt=item[2],
-                graph=graph if isinstance(graph, dict) else None,
-                created_ms=created if isinstance(created, int) and not isinstance(created, bool) else None,
-            )
-        )
-    return found
+    return [queued for item in items or () if (queued := queued_by_another(item, client_id))]
 
 
 def _rejection(body: Any) -> str:
@@ -155,6 +155,21 @@ class ComfyProvider:
         """The prompt's history entry, or None: ComfyUI writes one when a prompt ends and forgets all on restart."""
         entry = (await self._json("GET", f"/history/{quote(prompt_id, safe='')}")).get(prompt_id)
         return entry if isinstance(entry, dict) else None
+
+    async def finished(self, limit: int) -> list[tuple[str, int | None]]:
+        """The `limit` most recently created prompts ComfyUI has finished, as (prompt_id, create time in ms), newest
+        first; none from a ComfyUI without its jobs API."""
+        response = await self._request("GET", "/api/jobs", params={"status": "completed,failed,cancelled", "limit": str(limit)})
+        try:
+            body = response.json() if response.status_code == 200 else {}
+        except ValueError:
+            body = {}
+        jobs = body.get("jobs") if isinstance(body, dict) else None
+        return [
+            (job["id"], job.get("create_time") if isinstance(job.get("create_time"), int) else None)
+            for job in jobs or ()
+            if isinstance(job, dict) and isinstance(job.get("id"), str)
+        ]
 
     async def queue(self) -> ComfyQueue:
         queue = await self._json("GET", "/queue")

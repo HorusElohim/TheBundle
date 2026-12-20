@@ -80,6 +80,7 @@ class FakeComfy:
             Route("/queue", self._queue, methods=["GET", "POST"]),
             Route("/interrupt", self._interrupt, methods=["POST"]),
             Route("/history/{prompt_id}", self._history),
+            Route("/api/jobs", self._jobs),
             Route("/userdata", self._userdata_list),
             Route("/userdata/{path:path}", self._userdata, methods=["POST", "DELETE"]),
             WebSocketRoute("/ws", self._ws),
@@ -139,6 +140,15 @@ class FakeComfy:
         prompt_id = request.path_params["prompt_id"]
         return JSONResponse({prompt_id: self.history[prompt_id]} if prompt_id in self.history else {})
 
+    async def _jobs(self, request: Request) -> Response:
+        """ComfyUI's jobs API, finished prompts only, as Studio asks for them: newest first, with their create time."""
+        finished = [
+            {"id": prompt_id, "status": "completed", "create_time": entry["prompt"][3].get("create_time")}
+            for prompt_id, entry in reversed(self.history.items())
+            if entry["prompt"]
+        ]
+        return JSONResponse({"jobs": finished[: int(request.query_params["limit"])]})
+
     async def _userdata_list(self, request: Request) -> Response:
         prefix = request.query_params["dir"] + "/"
         names = [path[len(prefix) :] for path in self.userdata if path.startswith(prefix)]
@@ -182,10 +192,11 @@ class FakeComfy:
             with suppress(WebSocketDisconnect):
                 sent.result(5)
 
-    def queue_from(self, client: str, prompt: dict, graph: dict, announce: bool = True) -> str:
+    def queue_from(self, client: str, prompt: dict, graph: dict, announce: bool = True, created_ms: int | None = None) -> str:
         """Queue a prompt as another client does (ComfyUI's own page): with its client id and editor graph."""
         prompt_id = str(uuid.uuid4())
-        extra_data = {"extra_pnginfo": {"workflow": graph}, "create_time": 1_797_699_990_000}
+        created = created_ms if created_ms is not None else int(time.time() * 1000)
+        extra_data = {"extra_pnginfo": {"workflow": graph}, "create_time": created}
         self.submitted[prompt_id] = {"prompt": prompt, "client_id": client, "extra_data": extra_data}
         self.pending.append(prompt_id)
         if announce:
@@ -208,7 +219,9 @@ class FakeComfy:
         if error is None:
             end = ["execution_success", {"prompt_id": prompt_id, "timestamp": 1_797_700_052_000}]
         status = {"status_str": "error" if error else "success", "completed": error is None, "messages": [start, end]}
-        self.history[prompt_id] = {"prompt": [], "outputs": outputs or {}, "status": status}
+        body = self.submitted.get(prompt_id, {})
+        queued = [0, prompt_id, body.get("prompt", {}), {**body.get("extra_data", {}), "client_id": body.get("client_id")}, []]
+        self.history[prompt_id] = {"prompt": queued, "outputs": outputs or {}, "status": status}
         self.send(end[0], to, **end[1])
         self.send("status", status={})
 
@@ -339,7 +352,7 @@ def test_a_prompt_queued_from_comfyuis_own_page_runs_as_a_studio_job_with_its_pr
         comfy.wait_for_client(page)
         while comfy.queue_reads < 2:  # Studio looks at the queue once connected, and again on ComfyUI's hello status
             time.sleep(0.01)
-        prompt_id = comfy.queue_from(page, api, graph={"id": "page-graph", "nodes": []}, announce=False)
+        prompt_id = comfy.queue_from(page, api, {"id": "page-graph", "nodes": []}, False, created_ms=1_797_699_990_000)
         comfy.start(prompt_id, to=page, announce=False)  # its sampler 267:219 reports steps first
         first, second = [node for node in api if node != "267:219"][:2]
         comfy.send("execution_cached", page, prompt_id=prompt_id, nodes=[first])
@@ -367,6 +380,34 @@ def test_a_prompt_queued_from_comfyuis_own_page_runs_as_a_studio_job_with_its_pr
     assert running["progress"]["fraction"] == (2 + 2 / 4) / total
     assert done["assets"][0]["path"] == "video/LTX_00001_.mp4"
     assert list(comfy.submitted) == [prompt_id]  # Studio took the job in; it never queued it again
+
+
+def test_a_run_comfyui_answers_from_its_cache_shows_in_studio_though_it_never_showed_queued(tmp_path, comfy, output):
+    """With every node cached, ComfyUI finishes a prompt within milliseconds, before Studio looks at its queue. A
+    prompt that ended before Studio started is ComfyUI's past, not taken in."""
+    page = "comfyui-page"
+    graph = {"id": "page-graph", "nodes": []}
+    api = json.loads((SEED_WORKFLOWS / f"{LTX}.api.json").read_text(encoding="utf-8"))
+    earlier = comfy.queue_from(page, api, graph, announce=False, created_ms=int(time.time() * 1000) - 60_000)
+    comfy.start(earlier, announce=False)
+    comfy.finish(earlier, video_output(output, "LTX_00001_.mp4"))
+    with studio(tmp_path, comfy, output) as app:
+        comfy.wait_for_client(CLIENT_ID)
+        while comfy.queue_reads < 2:  # Studio looks at the queue once connected, and again on ComfyUI's hello status
+            time.sleep(0.01)
+        cached = comfy.queue_from(page, api, graph, announce=False)
+        comfy.start(cached, to=page, announce=False)
+        comfy.finish(cached, video_output(output, "LTX_00001_.mp4"), to=page)  # tells every client the queue changed
+        deadline = time.monotonic() + 10
+        while not (jobs := app.get("/api/jobs").json()) or jobs[0]["state"] != "succeeded":
+            assert time.monotonic() < deadline, f"the cached run never showed in Studio: {jobs}"
+            time.sleep(0.05)
+        comfy.send("status", status={})  # a later queue change takes nothing in twice
+        time.sleep(0.3)
+        jobs = app.get("/api/jobs").json()
+    assert [(job["provider_job_id"], job["origin"], job["state"]) for job in jobs] == [(cached, "comfyui", "succeeded")]
+    assert jobs[0]["assets"][0]["path"] == "video/LTX_00001_.mp4"
+    assert jobs[0]["started_at"] == "2026-12-19T17:06:40Z" and jobs[0]["finished_at"] == "2026-12-19T17:07:32Z"
 
 
 def test_comfy_restart_mid_job_ends_it_interrupted_without_resubmitting(tmp_path, comfy, output):

@@ -49,7 +49,7 @@ from bundle.core import logger
 from . import budget
 from .assets import inside, reference, reference_outputs
 from .catalog import Catalog, CatalogEntry, ModelFile, load_catalog
-from .comfy import ComfyProvider, ComfyQueue, ComfyRejected, ComfyUnavailable
+from .comfy import ComfyProvider, ComfyQueue, ComfyRejected, ComfyUnavailable, QueuedPrompt, queued_by_another
 from .downloads import TIMEOUT as DOWNLOAD_TIMEOUT
 from .downloads import DownloadRejected, DownloadUnavailable, credentials, fetch, partial_path
 from .graph import graph_for
@@ -88,6 +88,7 @@ STOP_REPEAT_S = 0.1
 # What the ComfyUI page's own WebSocket tells Studio, through its relay, about a job that page queued.
 RELAYED_EVENTS = frozenset({"execution_start", "executing", "progress", "execution_cached"})
 EARLY_PROMPTS, EARLY_MESSAGES = 8, 512  # relayed messages kept for prompts not taken in yet
+RECENT_FINISHED = 8  # finished prompts looked at on each queue change, for those that never showed queued
 NO_MODELS_ROOT = "Studio has no models folder configured: set BUNDLE_STUDIO_MODELS to ComfyUI's models folder."
 
 
@@ -200,6 +201,7 @@ class JobService:
         self._progress: dict[str, Progress] = {}
         self._ran: dict[str, set[str]] = {}  # job id -> the prompt nodes ComfyUI finished or took from its cache
         self._early: OrderedDict[str, list[dict[str, Any]]] = OrderedDict()  # relayed before the prompt was taken in
+        self._since = now()  # prompts other clients queued before this are not taken in once finished
         self._watchers: set[asyncio.Queue[dict[str, Any]]] = set()
         self._monitor: asyncio.Task[None] | None = None
         self._lock = asyncio.Lock()
@@ -292,35 +294,50 @@ class JobService:
     # Reconciliation
 
     async def reconcile(self) -> None:
-        """Take in the prompts other clients queued, then bring every unfinished job in line with ComfyUI: its queue
-        first, then its history."""
+        """Refresh unfinished Studio jobs and bring in jobs queued by other ComfyUI clients."""
+        active = tuple(self._active)  # a submission during this request is not covered by the queue snapshot
         queue = await self.comfy.queue()
-        await self._adopt(queue)
-        for prompt_id in list(self._active):
+        for prompt_id in active:
             await self._reconcile_one(prompt_id, queue)
+        await self._adopt(queue)
+        await self._adopt_finished()
 
     async def _adopt(self, queue: ComfyQueue) -> None:
         """Make each prompt another client queued a Studio job from ComfyUI, with the prompt and editor graph it was
         queued with, so its run, progress and outputs show in Studio like any other job's. Only the monitor calls
         this, one reconcile at a time, so a prompt is never taken in twice."""
         for queued in queue.foreign:
-            if queued.prompt_id in self._active:
+            if queued.prompt_id not in self._active:
+                await self._take_in(queued, "running" if queued.prompt_id in queue.running else "submitted")
+
+    async def _adopt_finished(self) -> None:
+        """Take in, with how they ended, the prompts other clients queued since Studio started that ComfyUI finished
+        before Studio saw them queued: a run ComfyUI answers from its cache leaves the queue within milliseconds."""
+        since_ms = self._since.timestamp() * 1000
+        for prompt_id, created_ms in await self.comfy.finished(RECENT_FINISHED):
+            if created_ms is None or created_ms < since_ms or prompt_id in self._active or self.store.holds(prompt_id):
                 continue
-            queued_at = _from_ms(queued.created_ms) or now()
-            job = Job(
-                origin="comfyui",
-                provider_job_id=queued.prompt_id,
-                state="submitted",
-                prompt=queued.prompt,
-                graph=queued.graph,
-                parameters=_parameters(queued.prompt),
-                created_at=queued_at,
-                submitted_at=queued_at,
-            )
-            log.info("job %s: prompt %s queued in ComfyUI by another client", job.id, queued.prompt_id)
-            await self._move(job, "running" if queued.prompt_id in queue.running else "submitted")
-            for message in self._early.pop(queued.prompt_id, ()):
-                await self._on_message(message)
+            entry = await self.comfy.history(prompt_id)
+            if entry and (queued := queued_by_another(entry.get("prompt"), self.comfy.client_id)):
+                await self._apply_history(await self._take_in(queued, "submitted"), entry)
+
+    async def _take_in(self, queued: QueuedPrompt, state: JobState) -> Job:
+        queued_at = _from_ms(queued.created_ms) or now()
+        job = Job(
+            origin="comfyui",
+            provider_job_id=queued.prompt_id,
+            state="submitted",
+            prompt=queued.prompt,
+            graph=queued.graph,
+            parameters=_parameters(queued.prompt),
+            created_at=queued_at,
+            submitted_at=queued_at,
+        )
+        log.info("job %s: prompt %s queued in ComfyUI by another client", job.id, queued.prompt_id)
+        job = await self._move(job, state)
+        for message in self._early.pop(queued.prompt_id, ()):
+            await self._on_message(message)
+        return self.get(job.id)
 
     async def _reconcile_one(self, prompt_id: str, queue: ComfyQueue) -> None:
         job = self._job(self._active.get(prompt_id))

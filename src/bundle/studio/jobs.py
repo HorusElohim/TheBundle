@@ -207,6 +207,11 @@ class JobStore:
         row = self._db.execute("SELECT record FROM jobs WHERE id = ?", (job_id,)).fetchone()
         return Job.model_validate_json(row[0]) if row else None
 
+    def holds(self, provider_job_id: str) -> bool:
+        """Whether a job already stands for this provider request (a ComfyUI prompt_id, a Higgsfield request id)."""
+        query = "SELECT 1 FROM jobs WHERE json_extract(record, '$.provider_job_id') = ? LIMIT 1"
+        return self._db.execute(query, (provider_job_id,)).fetchone() is not None
+
     def recent(self, states: set[str] | None = None, limit: int = 100) -> list[Job]:
         """Newest first, optionally only in the given states."""
         query, parameters = "SELECT record FROM jobs", []
