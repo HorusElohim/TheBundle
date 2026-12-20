@@ -275,7 +275,7 @@ def test_the_qwen_form_reaches_comfy_through_the_workflow_routes(tmp_path, comfy
             "9/filename_prefix": "string",
             "461/filename_prefix": "string",
         }
-        changed = {"459:474/on_false": "a lighthouse in a storm", "13/aspect_ratio": "3:2 (Landscape)", "13/megapixels": 0.5}
+        changed = {"459:474/on_false": "a lighthouse in a storm", "13/aspect_ratio": "3:2 (Photo)", "13/megapixels": 0.5}
         values = {key: control["default"] for key, control in controls.items()} | changed  # what the form sends
         answer = app.post("/api/jobs", json={"workflow": "qwen-copy", "values": values})
         assert answer.status_code == 201, answer.text
