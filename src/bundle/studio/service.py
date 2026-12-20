@@ -17,29 +17,44 @@
 # specific language governing permissions and limitations
 # under the License.
 
-"""Studio's generation jobs: submission, the ComfyUI monitor, reconciliation and asset lookup, in one owner.
+"""Studio's generation jobs: submission, approval, the provider monitors, reconciliation and assets, in one owner.
 
-Every state change is decided here, written to the store, then published. ComfyUI is the authority on what happened:
-its WebSocket says when, its history says how it ended. Nothing is resubmitted on Studio's own initiative.
+Every state change is decided here, written to the store, then published. The provider is the authority on what
+happened: ComfyUI's WebSocket says when and its history how it ended; Higgsfield's request status says both. Nothing
+is resubmitted on Studio's own initiative, and no paid request leaves the host before the owner approved it and its
+estimate was reserved inside the budget.
 """
 
 from __future__ import annotations
 
 import asyncio
 import copy
+import random
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, suppress
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
 from bundle.core import logger
 
-from .assets import inside, reference_outputs
+from . import budget
+from .assets import inside, reference, reference_outputs
 from .comfy import ComfyProvider, ComfyQueue, ComfyRejected, ComfyUnavailable
 from .graph import graph_for
+from .higgsfield import (
+    CURATED,
+    NOT_CONFIGURED,
+    HiggsfieldGone,
+    HiggsfieldModel,
+    HiggsfieldProvider,
+    HiggsfieldRejected,
+    HiggsfieldUnavailable,
+    Status,
+)
 from .hub import StudioSettings
-from .jobs import Asset, Job, JobState, JobStore, Progress, now
+from .jobs import Asset, Job, JobState, JobStore, Progress, Quote, now
 from .workflows import RANDOM_SEED, WorkflowError, WorkflowLibrary, apply_values, detect_controls, parse_api, resolve_seeds
 
 log = logger.get_logger(__name__)
@@ -51,6 +66,10 @@ OPEN_FOLDER = "studio-open"
 WATCHER_BACKLOG = 512
 LOST_BY_COMFY = "ComfyUI has no record of this job: it restarted before the job finished."
 LOST_BY_STUDIO = "Studio stopped before the job reached ComfyUI."
+LOST_BY_HIGGSFIELD = "Higgsfield has no record of this request: it was deleted or has expired."
+MODERATED = "Moderated: Higgsfield's content moderation rejected the input or the output."
+QUOTE_TTL = timedelta(minutes=5)  # an older estimate is asked again before the owner can approve it
+HIGGSFIELD_OUTPUTS = "higgsfield"  # outputs land in <output root>/higgsfield/<job id>/
 
 
 class JobError(Exception):
@@ -79,6 +98,18 @@ class ProviderUnavailable(JobError):
     status = 502
 
 
+class ProviderDisabled(JobError):
+    status = 503
+
+
+class BudgetRefused(JobError):
+    status = 403
+
+
+class InvalidRequest(JobError):
+    status = 422
+
+
 def _from_ms(value: Any) -> datetime | None:
     return datetime.fromtimestamp(value / 1000, timezone.utc) if isinstance(value, (int, float)) else None
 
@@ -90,9 +121,19 @@ def _error_text(error: dict[str, Any]) -> str:
 
 
 class JobService:
-    def __init__(self, store: JobStore, library: WorkflowLibrary, comfy: ComfyProvider, output_root: Path | None) -> None:
-        self.store, self.library, self.comfy, self.output_root = store, library, comfy, output_root
+    def __init__(
+        self,
+        store: JobStore,
+        library: WorkflowLibrary,
+        comfy: ComfyProvider,
+        higgsfield: HiggsfieldProvider,
+        output_root: Path | None,
+        poll_s: tuple[float, float],
+    ) -> None:
+        self.store, self.library, self.comfy, self.higgsfield = store, library, comfy, higgsfield
+        self.output_root, self.poll_s = output_root, poll_s
         self._active: dict[str, str] = {}  # ComfyUI prompt_id -> job id, for the unfinished jobs it holds
+        self._followers: dict[str, asyncio.Task[None]] = {}  # job id -> its Higgsfield follower
         self._progress: dict[str, Progress] = {}
         self._watchers: set[asyncio.Queue[dict[str, Any]]] = set()
         self._monitor: asyncio.Task[None] | None = None
@@ -104,16 +145,25 @@ class JobService:
             JobStore(settings.data_dir / "jobs.sqlite3"),
             WorkflowLibrary(settings.data_dir / "workflows", settings.workflow_seeds),
             ComfyProvider(settings.comfy_port),
+            HiggsfieldProvider(settings.higgsfield_key_id, settings.higgsfield_key_secret, settings.higgsfield_url),
             settings.comfy_output,
+            settings.higgsfield_poll_s,
         )
 
     # Lifecycle
 
     @asynccontextmanager
     async def running(self) -> AsyncIterator[JobService]:
-        """Settle what Studio itself left unfinished, then watch ComfyUI while any job is unfinished."""
+        """Settle what Studio itself left unfinished, then follow each provider while it holds an unfinished job.
+
+        A paid job still awaiting approval keeps waiting for the owner; an approved one is followed by its request id,
+        or, if Studio stopped before Higgsfield answered the submit, by asking again under the same idempotency key,
+        which returns the original request instead of starting another."""
         for job in self.store.unfinished():
-            if job.provider_job_id is None:
+            if job.provider == "higgsfield":
+                if job.state != "awaiting_approval":
+                    self._follow(job.id)
+            elif job.provider_job_id is None:
                 await self._move(job, "interrupted", error=LOST_BY_STUDIO)
             else:
                 self._active[job.provider_job_id] = job.id
@@ -121,11 +171,14 @@ class JobService:
         try:
             yield self
         finally:
-            if self._monitor is not None:
-                self._monitor.cancel()
+            tasks = [task for task in (self._monitor, *self._followers.values()) if task is not None]
+            for task in tasks:
+                task.cancel()
+            for task in tasks:
                 with suppress(asyncio.CancelledError):
-                    await self._monitor
+                    await task
             await self.comfy.aclose()
+            await self.higgsfield.aclose()
             self.store.close()
 
     def _ensure_monitor(self) -> None:
@@ -248,7 +301,7 @@ class JobService:
         if moved.finished:
             self._active = {prompt: job_id for prompt, job_id in self._active.items() if job_id != moved.id}
             self._progress.pop(moved.id, None)
-        elif moved.provider_job_id:
+        elif moved.provider == "comfyui" and moved.provider_job_id:
             self._active[moved.provider_job_id] = moved.id
         self._publish(moved)
         return moved
@@ -256,6 +309,22 @@ class JobService:
     def view(self, job: Job) -> dict[str, Any]:
         progress = self._progress.get(job.id)
         return {**job.summary(), "progress": progress.model_dump(mode="json") if progress else None}
+
+    def approval(self, job: Job) -> dict[str, Any] | None:
+        """For a job awaiting approval: its estimate, whether it is fresh, the budget left, and why approving it
+        would be refused right now (None: it would be admitted)."""
+        if job.state != "awaiting_approval":
+            return None
+        rules, spend = self.store.budget(), self.spend()
+        usd = job.quote.usd if job.quote else None
+        refused = budget.refusal(rules, spend, usd) if self.higgsfield.configured else NOT_CONFIGURED
+        return {
+            "usd": str(usd) if usd is not None else None,
+            "estimated_at": job.quote.at.isoformat() if job.quote else None,
+            "fresh": bool(job.quote and now() - job.quote.at < QUOTE_TTL),
+            "refusal": refused,
+            "remaining": {name: str(value) for name, value in budget.remaining(rules, spend).items()},
+        }
 
     def _publish(self, job: Job) -> None:
         event = self.view(job)
@@ -294,8 +363,11 @@ class JobService:
         return await self._submit(workflow, requested, *graph_source)
 
     async def rerun(self, job_id: str) -> Job:
-        """The same request again: the submitted prompt, with every seed asked as random drawn anew."""
+        """The same request again: the submitted prompt, with every seed asked as random drawn anew. A paid job comes
+        back as a new job awaiting approval, at a fresh estimate."""
         job = self.get(job_id)
+        if job.provider == "higgsfield":
+            return await self.quote(job.model, job.parameters)
         requested = copy.deepcopy(job.prompt)
         for key, value in job.parameters.items():
             node, _, name = key.rpartition("/")
@@ -327,6 +399,8 @@ class JobService:
         job = self.get(job_id)
         if job.finished:
             raise JobConflict(f"Job {job_id} already ended: {job.state}")
+        if job.provider == "higgsfield":
+            return await self._cancel_paid(job)
         if job.provider_job_id is None:
             return await self._move(job, "cancelled")
         try:
@@ -371,3 +445,190 @@ class JobService:
         if not path.is_file():
             raise AssetGone(f"{asset.path} is no longer in the output folder")
         return path, asset
+
+    # Paid jobs (Higgsfield): estimate, approval inside the budget, then the request followed to its end
+
+    def models(self) -> tuple[HiggsfieldModel, ...]:
+        return CURATED
+
+    def _model(self, slug: str | None) -> HiggsfieldModel:
+        if (model := next((model for model in CURATED if model.slug == slug), None)) is None:
+            raise JobNotFound(f"No curated Higgsfield model {slug}")
+        return model
+
+    async def _estimate(self, model: str, arguments: dict[str, Any]) -> Quote:
+        if not self.higgsfield.configured:
+            raise ProviderDisabled(NOT_CONFIGURED)
+        try:
+            return Quote(usd=await self.higgsfield.estimate(model, arguments), at=now())
+        except HiggsfieldRejected as error:
+            raise InvalidRequest(str(error)) from None
+        except HiggsfieldUnavailable as error:
+            raise ProviderUnavailable(str(error)) from None
+
+    async def quote(self, slug: str | None, values: dict[str, Any]) -> Job:
+        """A new paid job awaiting the owner's approval, at Higgsfield's estimate for its exact request."""
+        model = self._model(slug)
+        try:
+            arguments = model.arguments(values)
+        except ValueError as error:
+            raise InvalidRequest(str(error)) from None
+        quote = await self._estimate(model.slug, arguments)
+        job = Job(
+            provider="higgsfield",
+            model=model.slug,
+            state="awaiting_approval",
+            prompt=arguments,
+            parameters=arguments,
+            quote=quote,
+        )
+        self._publish(self.store.put(job))
+        return job
+
+    async def requote(self, job_id: str) -> Job:
+        """Ask Higgsfield again for the price of a job still awaiting approval."""
+        job = self.get(job_id)
+        if job.state != "awaiting_approval":
+            raise JobConflict(f"Job {job_id} is not awaiting approval: {job.state}")
+        return await self._move(job, job.state, quote=await self._estimate(job.model, job.prompt))
+
+    async def approve(self, job_id: str, usd: Decimal) -> Job:
+        """The owner's approval to spend `usd`, the estimate they were shown. A stale estimate is asked again first,
+        and one that changed is refused so the owner sees the new price. Inside the budget, the estimate is reserved
+        and the job queued in one write; only then does the request leave the host."""
+        job = self.get(job_id)
+        if job.state != "awaiting_approval":
+            raise JobConflict(f"Job {job_id} is not awaiting approval: {job.state}")
+        if job.quote is None or now() - job.quote.at >= QUOTE_TTL:
+            job = await self.requote(job_id)
+        if job.quote.usd != usd:
+            raise JobConflict(f"The estimate is now ${job.quote.usd}, not ${usd}: approve the new amount.")
+        async with self._lock:
+            current = self.store.get(job_id)
+            if current is None or current.state != "awaiting_approval" or current.quote != job.quote:
+                raise JobConflict(f"Job {job_id} changed while it was being approved; look again.")
+            if refused := budget.refusal(self.store.budget(), self.spend(), current.quote.usd):
+                log.info("refused paid job %s at $%s: %s", job_id, current.quote.usd, refused)
+                raise BudgetRefused(refused)
+            entry = budget.LedgerEntry(job_id=job_id, model=current.model, usd=current.quote.usd, reserved_at=now())
+            job = self.store.reserve(current.moved("queued"), entry)
+        log.info("approved paid job %s on %s for $%s", job_id, job.model, entry.usd)
+        self._publish(job)
+        self._follow(job_id)
+        return job
+
+    def _follow(self, job_id: str) -> None:
+        if job_id not in self._followers:
+            task = asyncio.create_task(self._follow_paid(job_id))
+            self._followers[job_id] = task
+            task.add_done_callback(lambda _: self._followers.pop(job_id, None))
+
+    async def _follow_paid(self, job_id: str) -> None:
+        """Send the approved request (once: a repeat carries the job id as its idempotency key), then poll its status
+        until it ends: first after `poll_s[0]`, then x1.5 with jitter up to `poll_s[1]`."""
+        delay, reported = self.poll_s[0], False
+        while (job := self._job(job_id)) is not None and not job.finished:
+            try:
+                await (self._send(job) if job.provider_job_id is None else self._poll(job))
+                reported = False
+            except HiggsfieldUnavailable as error:
+                if not reported:
+                    log.warning("Higgsfield unavailable for job %s (%s); retrying", job_id, error)
+                reported = True
+            except Exception:  # an answer Studio cannot read must not leave the job unfollowed
+                log.exception("following paid job %s failed; retrying", job_id)
+            if (job := self._job(job_id)) is None or job.finished:
+                return
+            await asyncio.sleep(delay + random.uniform(0, delay / 4))
+            delay = min(delay * 1.5, self.poll_s[1])
+
+    async def _send(self, job: Job) -> None:
+        try:
+            request_id = await self.higgsfield.submit(job.model, job.prompt, key=job.id)
+        except HiggsfieldRejected as error:
+            await self._move(job, "failed", error=str(error))
+            return
+        log.info("paid job %s accepted by Higgsfield as request %s", job.id, request_id)
+        await self._move(job, "submitted", provider_job_id=request_id, submitted_at=now())
+
+    async def _poll(self, job: Job) -> None:
+        try:
+            status = await self.higgsfield.status(job.provider_job_id)
+        except HiggsfieldGone:
+            await self._move(job, "interrupted", error=LOST_BY_HIGGSFIELD)
+            return
+        await self._apply_status(job, status)
+
+    async def _apply_status(self, job: Job, status: Status) -> None:
+        if status.status == "in_progress" and job.state != "running":
+            await self._move(job, "running", started_at=now())  # Higgsfield reports no times: when Studio saw it
+        elif status.status == "completed":
+            await self._move(job, "succeeded", assets=await self._download(job, status.outputs))
+        elif status.status == "failed":
+            await self._move(job, "failed", error=status.error or "Higgsfield reported the generation failed.")
+        elif status.status == "nsfw":
+            await self._move(job, "failed", error=MODERATED)
+        elif status.status == "canceled":
+            await self._move(job, "cancelled")
+
+    async def _download(self, job: Job, urls: list[str]) -> list[Asset]:
+        """Fetch each output into `<output root>/higgsfield/<job id>/` while Higgsfield still keeps it. An output
+        Higgsfield no longer serves is kept without a size, as a missing file; a network failure is retried."""
+        relative = f"{HIGGSFIELD_OUTPUTS}/{job.id}"
+        directory = inside(self.output_root, relative) if self.output_root else None
+        assets = []
+        for index, url in enumerate(urls):
+            name = f"{index}"
+            if directory is not None:
+                try:
+                    name = (await self.higgsfield.download(url, directory, str(index))).name
+                except HiggsfieldRejected as error:
+                    log.warning("output %s of paid job %s not downloaded: %s", index, job.id, error)
+            assets.append(await asyncio.to_thread(reference, self.output_root, f"{relative}/{name}"))
+        return [asset for asset in assets if asset is not None]
+
+    async def _cancel_paid(self, job: Job) -> Job:
+        """Before approval, or while Higgsfield still has it queued: cancelled, and nothing is charged. Once
+        Higgsfield started it, it runs to its end."""
+        if job.state == "awaiting_approval":
+            return await self._move(job, "cancelled")
+        if job.provider_job_id is None:
+            raise JobConflict("This job is being sent to Higgsfield; cancel it once it is queued there.")
+        try:
+            cancelled = await self.higgsfield.cancel(job.provider_job_id)
+        except HiggsfieldGone:
+            return await self._move(job, "interrupted", error=LOST_BY_HIGGSFIELD)
+        except HiggsfieldUnavailable as error:
+            raise ProviderUnavailable(str(error)) from None
+        if cancelled:
+            return await self._move(job, "cancelled")
+        if job.state != "running":
+            await self._move(job, "running", started_at=now())
+        raise JobConflict("Higgsfield has started this job; it can no longer be cancelled.")
+
+    # Budget
+
+    def spend(self) -> budget.Spend:
+        day, month = budget.period_starts(now())
+        return budget.Spend(today=self.store.committed_since(day), month=self.store.committed_since(month))
+
+    def budget_view(self, ledger_limit: int = 100) -> dict[str, Any]:
+        rules, spend = self.store.budget(), self.spend()
+        return {
+            "budget": rules.model_dump(mode="json"),
+            "spend": spend.model_dump(mode="json"),
+            "remaining": {name: str(value) for name, value in budget.remaining(rules, spend).items()},
+            "configured": self.higgsfield.configured,
+            "ledger": [entry.model_dump(mode="json") for entry in self.store.ledger(limit=ledger_limit)],
+        }
+
+    def set_budget(self, rules: budget.Budget) -> dict[str, Any]:
+        self.store.save_budget(rules)
+        log.info(
+            "budget set: paid %s, $%s per job, $%s per day, $%s per month",
+            "on" if rules.paid_enabled else "off",
+            rules.per_job_usd,
+            rules.daily_usd,
+            rules.monthly_usd,
+        )
+        return self.budget_view()

@@ -20,6 +20,7 @@
 """Jobs: the list and detail pages, the job API for the pages and for scripts, and the live job stream."""
 
 import json
+from decimal import Decimal
 from typing import Any
 
 from fastapi import Depends, Query, Request, WebSocket
@@ -27,7 +28,7 @@ from fastapi.responses import FileResponse, HTMLResponse
 from starlette.requests import HTTPConnection
 
 from bundle.core.data import Data, Field
-from bundle.studio.jobs import FINAL_STATES, TRANSITIONS
+from bundle.studio.jobs import FINAL_STATES, TRANSITIONS, Provider
 from bundle.studio.service import JobService
 from bundle.website.core.templating import PageModule, base_context
 
@@ -40,11 +41,21 @@ guarded = [Depends(refuse_cross_site)]
 
 
 class SubmitRequest(Data):
-    """Run library workflow `workflow`, or the API `prompt` (edited from it, or standalone), with form `values`."""
+    """On ComfyUI, run library workflow `workflow`, or the API `prompt` (edited from it, or standalone), with form
+    `values`. On Higgsfield, estimate curated `model` with input `values`: the job waits for the owner's approval,
+    which this request cannot give."""
 
+    provider: Provider = "comfyui"
     workflow: str | None = None
+    model: str | None = None
     values: dict[str, Any] = Field(default_factory=dict)
     prompt: dict[str, Any] | None = None
+
+
+class ApproveRequest(Data):
+    """The amount the owner was shown and agrees to spend."""
+
+    usd: Decimal
 
 
 def jobs(connection: HTTPConnection) -> JobService:
@@ -52,9 +63,17 @@ def jobs(connection: HTTPConnection) -> JobService:
 
 
 def detail(service: JobService, job_id: str) -> dict[str, Any]:
-    """Everything the job detail shows: the summary, the submitted prompt, and whether an editor graph is kept."""
+    """Everything the job detail shows: the summary, the submitted prompt, whether an editor graph is kept, and for
+    a paid job its approval (while it awaits one) and its ledger entry."""
     job = service.get(job_id)
-    return {**service.view(job), "prompt": job.prompt, "has_graph": job.graph is not None}
+    [charge] = service.store.ledger(job_id) or [None]
+    return {
+        **service.view(job),
+        "prompt": job.prompt,
+        "has_graph": job.graph is not None,
+        "approval": service.approval(job),
+        "charge": charge.model_dump(mode="json") if charge else None,
+    }
 
 
 @page.router.get("/jobs", response_class=HTMLResponse)
@@ -79,7 +98,10 @@ async def list_jobs(request: Request, state: list[str] = Query(default=[]), limi
 @page.router.post("/api/jobs", status_code=201, dependencies=guarded)
 async def submit_job(request: Request, body: SubmitRequest):
     service = jobs(request)
-    job = await service.submit(body.workflow, body.values, body.prompt)
+    if body.provider == "higgsfield":
+        job = await service.quote(body.model, body.values)
+    else:
+        job = await service.submit(body.workflow, body.values, body.prompt)
     return detail(service, job.id)
 
 
@@ -92,6 +114,20 @@ async def get_job(request: Request, job_id: str):
 async def cancel_job(request: Request, job_id: str):
     service = jobs(request)
     return detail(service, (await service.cancel(job_id)).id)
+
+
+@page.router.post("/api/jobs/{job_id}/estimate", dependencies=guarded)
+async def estimate_job(request: Request, job_id: str):
+    """Ask Higgsfield again for the price of a job awaiting approval."""
+    service = jobs(request)
+    return detail(service, (await service.requote(job_id)).id)
+
+
+@page.router.post("/api/jobs/{job_id}/approve", dependencies=guarded)
+async def approve_job(request: Request, job_id: str, body: ApproveRequest):
+    """Spend `usd` on this paid job: 403 outside the budget, 409 if the estimate is no longer `usd`."""
+    service = jobs(request)
+    return detail(service, (await service.approve(job_id, body.usd)).id)
 
 
 @page.router.post("/api/jobs/{job_id}/rerun", status_code=201, dependencies=guarded)

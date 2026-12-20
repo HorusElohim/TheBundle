@@ -74,6 +74,18 @@ async def workflow_page(request: Request, name: str) -> HTMLResponse:
     return page.templates.TemplateResponse(request, "workflow.html", context)
 
 
+@page.router.get("/api/models", dependencies=guarded)
+async def list_models(request: Request):
+    """The curated Higgsfield models with their inputs, and whether Higgsfield is configured on this host."""
+    service = jobs(request)
+    return {
+        "higgsfield": {
+            "configured": service.higgsfield.configured,
+            "models": [model.model_dump(mode="json") for model in service.models()],
+        }
+    }
+
+
 @page.router.get("/api/workflows", dependencies=guarded)
 async def list_workflows(request: Request):
     return [summary.model_dump(mode="json") for summary in library(request).summaries()]

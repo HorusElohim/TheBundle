@@ -29,10 +29,13 @@ from contextlib import asynccontextmanager, suppress
 from datetime import datetime, timezone
 from pathlib import Path
 
+from pydantic import SecretStr
+
 import bundle.pods
 from bundle.core import logger
 from bundle.core.data import Data, Field
 
+from .higgsfield import API_URL
 from .sources import poll_comfy, poll_pods, sample_host, stream_gpus
 from .telemetry import GPU_FIELDS, PodsState, StudioSnapshot
 
@@ -62,6 +65,11 @@ class StudioSettings(Data):
     data_dir: Path = Field(default_factory=lambda: Path.home() / ".local" / "share" / "thebundle-studio")
     comfy_output: Path | None = None  # ComfyUI's output folder on this host; job assets are served from it
     workflow_seeds: Path | None = SEED_WORKFLOWS
+    # The Higgsfield API key: read from the environment (the unit's EnvironmentFile), held only by the provider.
+    higgsfield_key_id: SecretStr | None = None
+    higgsfield_key_secret: SecretStr | None = None
+    higgsfield_url: str = API_URL
+    higgsfield_poll_s: tuple[float, float] = (2.0, 10.0)  # first status poll, then x1.5 up to the second
 
     @classmethod
     def from_env(cls) -> StudioSettings:
@@ -71,6 +79,8 @@ class StudioSettings(Data):
             "pods": tuple(name.strip() for name in os.getenv("BUNDLE_STUDIO_PODS", "").split(",") if name.strip()),
             "data_dir": os.getenv("BUNDLE_STUDIO_DATA"),
             "comfy_output": os.getenv("BUNDLE_STUDIO_COMFY_OUTPUT"),
+            "higgsfield_key_id": os.getenv("HF_API_KEY_ID"),
+            "higgsfield_key_secret": os.getenv("HF_API_KEY_SECRET"),
         }
         return cls(**{key: value for key, value in overrides.items() if value})
 
