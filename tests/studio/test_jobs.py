@@ -40,6 +40,7 @@ from starlette.routing import Route, WebSocketRoute
 from starlette.websockets import WebSocket, WebSocketDisconnect
 
 from bundle.studio import StudioSettings
+from bundle.studio.comfy import CLIENT_ID
 from bundle.studio.hub import SEED_WORKFLOWS
 from bundle.website.core import create_app
 from bundle.website.sites.studio import site_manifest
@@ -151,6 +152,13 @@ class FakeComfy:
         except WebSocketDisconnect:
             if self.sockets.get(client) is websocket:
                 del self.sockets[client]
+
+    def wait_for_client(self, client: str, timeout_s: float = 10) -> None:
+        deadline = time.monotonic() + timeout_s
+        while client not in self.sockets:
+            if time.monotonic() > deadline:
+                raise AssertionError(f"{client} never connected to the ComfyUI WebSocket")
+            time.sleep(0.01)
 
     def send(self, kind: str, **data) -> None:
         """Send to the connected clients, as ComfyUI does: a client that is not connected misses the message."""
@@ -268,6 +276,7 @@ def test_live_progress_and_success_arrive_over_comfys_websocket(tmp_path, comfy,
     with studio(tmp_path, comfy, output) as app, app.websocket_connect("/ws/jobs") as events:
         job = run_ltx(app)
         prompt_id = job["provider_job_id"]
+        comfy.wait_for_client(CLIENT_ID)  # ComfyUI drops messages for a client that is not connected yet
         comfy.start(prompt_id)
         states = []
         while not (event := json.loads(events.receive_text()))["progress"]:
