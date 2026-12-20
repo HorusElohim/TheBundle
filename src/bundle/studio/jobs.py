@@ -17,40 +17,54 @@
 # specific language governing permissions and limitations
 # under the License.
 
-"""The one typed generation-job lifecycle and its durable SQLite store.
+"""The one typed generation-job lifecycle and its durable SQLite store, with the paid-spend ledger beside it.
 
-queued → submitted → running → succeeded | failed | interrupted | cancelled. A job only moves along these arrows;
-every move is written before anyone is told about it.
+[awaiting_approval →] queued → submitted → running → succeeded | failed | interrupted | cancelled. A paid job starts
+awaiting the owner's approval; every other job starts queued. A job only moves along these arrows, and every move is
+written before anyone is told about it.
 """
 
 from __future__ import annotations
 
 import sqlite3
 import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import datetime, timezone
+from decimal import Decimal
 from pathlib import Path
 from typing import Any, Literal
 
 from bundle.core.data import Data, Field
 
-JobState = Literal["queued", "submitted", "running", "succeeded", "failed", "interrupted", "cancelled"]
+from .budget import Budget, LedgerEntry
+
+JobState = Literal["awaiting_approval", "queued", "submitted", "running", "succeeded", "failed", "interrupted", "cancelled"]
 Provider = Literal["comfyui", "higgsfield"]
 
 FINAL_STATES: frozenset[str] = frozenset({"succeeded", "failed", "interrupted", "cancelled"})
 TRANSITIONS: dict[str, frozenset[str]] = {
+    "awaiting_approval": frozenset({"queued", "cancelled"}),
     "queued": frozenset({"submitted", "failed", "interrupted", "cancelled"}),
     "submitted": frozenset({"running"} | FINAL_STATES),
     "running": FINAL_STATES,
 }
 SUMMARY_EXCLUDE = frozenset({"prompt", "graph"})
+BUDGET_KEY = "budget"
 
 
 def now() -> datetime:
     return datetime.now(timezone.utc)
 
 
+def _instant(moment: datetime) -> str:
+    """One text form for every stored instant (UTC, ISO 8601), so stored instants order as text."""
+    return moment.astimezone(timezone.utc).isoformat()
+
+
 class Asset(Data):
-    """An output where the provider wrote it, relative to the output root; never copied."""
+    """An output inside the output root, by relative path: where ComfyUI wrote it, or where Studio downloaded a
+    paid provider's output (which has no local source); never copied."""
 
     path: str
     media_type: str | None = None
@@ -67,16 +81,25 @@ class Progress(Data):
     max: int | None = None
 
 
+class Quote(Data):
+    """A paid provider's price for a job's exact request, as it answered at `at`; Studio never prices anything."""
+
+    usd: Decimal
+    at: datetime
+
+
 class Job(Data):
     id: str = Field(default_factory=lambda: uuid.uuid4().hex)
     workflow: str | None = None
     provider: Provider = "comfyui"
+    model: str | None = None  # the paid provider's model endpoint
     provider_job_id: str | None = None
     state: JobState = "queued"
-    prompt: dict[str, Any]
+    prompt: dict[str, Any]  # exactly what is sent to the provider
     graph: dict[str, Any] | None = None
     parameters: dict[str, Any] = Field(default_factory=dict)  # requested control values; a seed of -1 is random
     seeds: dict[str, int] = Field(default_factory=dict)  # the seeds actually submitted
+    quote: Quote | None = None
     created_at: datetime = Field(default_factory=now)
     submitted_at: datetime | None = None
     started_at: datetime | None = None
@@ -102,7 +125,8 @@ class Job(Data):
 
 
 class JobStore:
-    """Jobs in one SQLite file: one row per job, the typed record as JSON next to the columns queries filter on."""
+    """Jobs in one SQLite file: one row per job, the typed record as JSON next to the columns queries filter on;
+    the paid-spend ledger and the owner's budget live in the same file, so a job and its money move together."""
 
     def __init__(self, path: Path) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -113,16 +137,52 @@ class JobStore:
             " record TEXT NOT NULL)"
         )
         self._db.execute("CREATE INDEX IF NOT EXISTS jobs_created ON jobs (created_at)")
+        self._db.execute(
+            "CREATE TABLE IF NOT EXISTS ledger (job_id TEXT PRIMARY KEY, model TEXT NOT NULL, usd TEXT NOT NULL,"
+            " state TEXT NOT NULL, reserved_at TEXT NOT NULL, closed_at TEXT)"
+        )
+        self._db.execute("CREATE INDEX IF NOT EXISTS ledger_reserved ON ledger (reserved_at)")
+        self._db.execute("CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
 
     def close(self) -> None:
         self._db.close()
 
-    def put(self, job: Job) -> Job:
+    @contextmanager
+    def _transaction(self) -> Iterator[sqlite3.Connection]:
+        self._db.execute("BEGIN IMMEDIATE")
+        try:
+            yield self._db
+        except BaseException:
+            self._db.execute("ROLLBACK")
+            raise
+        self._db.execute("COMMIT")
+
+    def _write(self, job: Job) -> None:
+        """Upsert the job; a finished job holds no reservation: success settles it, any other end releases it."""
         self._db.execute(
             "INSERT INTO jobs (id, state, created_at, record) VALUES (?, ?, ?, ?)"
             " ON CONFLICT (id) DO UPDATE SET state = excluded.state, record = excluded.record",
-            (job.id, job.state, job.created_at.isoformat(), job.model_dump_json()),
+            (job.id, job.state, _instant(job.created_at), job.model_dump_json()),
         )
+        if job.finished:
+            self._db.execute(
+                "UPDATE ledger SET state = ?, closed_at = ? WHERE job_id = ? AND state = 'reserved'",
+                ("settled" if job.state == "succeeded" else "released", _instant(job.finished_at or now()), job.id),
+            )
+
+    def put(self, job: Job) -> Job:
+        with self._transaction():
+            self._write(job)
+        return job
+
+    def reserve(self, job: Job, entry: LedgerEntry) -> Job:
+        """Write the approved job and its reservation in one step: neither exists without the other."""
+        with self._transaction() as db:
+            db.execute(
+                "INSERT INTO ledger (job_id, model, usd, state, reserved_at) VALUES (?, ?, ?, 'reserved', ?)",
+                (entry.job_id, entry.model, str(entry.usd), _instant(entry.reserved_at)),
+            )
+            self._write(job)
         return job
 
     def get(self, job_id: str) -> Job | None:
@@ -140,3 +200,32 @@ class JobStore:
 
     def unfinished(self) -> list[Job]:
         return self.recent(set(TRANSITIONS), limit=-1)
+
+    # Budget and ledger
+
+    def budget(self) -> Budget:
+        row = self._db.execute("SELECT value FROM settings WHERE key = ?", (BUDGET_KEY,)).fetchone()
+        return Budget.model_validate_json(row[0]) if row else Budget()
+
+    def save_budget(self, budget: Budget) -> Budget:
+        self._db.execute(
+            "INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+            (BUDGET_KEY, budget.model_dump_json()),
+        )
+        return budget
+
+    def committed_since(self, start: datetime) -> Decimal:
+        """Reserved plus settled spend of the jobs approved at or after `start`."""
+        rows = self._db.execute(
+            "SELECT usd FROM ledger WHERE state != 'released' AND reserved_at >= ?", (_instant(start),)
+        ).fetchall()
+        return sum((Decimal(row[0]) for row in rows), Decimal(0))
+
+    def ledger(self, job_id: str | None = None, limit: int = 100) -> list[LedgerEntry]:
+        """Newest first; only `job_id`'s entry when given."""
+        query, parameters = "SELECT job_id, model, usd, state, reserved_at, closed_at FROM ledger", []
+        if job_id is not None:
+            query, parameters = query + " WHERE job_id = ?", [job_id]
+        rows = self._db.execute(query + " ORDER BY reserved_at DESC LIMIT ?", (*parameters, limit)).fetchall()
+        fields = ("job_id", "model", "usd", "state", "reserved_at", "closed_at")
+        return [LedgerEntry.model_validate(dict(zip(fields, row, strict=True))) for row in rows]
