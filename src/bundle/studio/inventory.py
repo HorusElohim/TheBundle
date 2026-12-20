@@ -17,7 +17,7 @@
 # specific language governing permissions and limitations
 # under the License.
 
-"""The model inventory: what the ComfyUI models tree holds, measured against the catalog, and what a workflow loads.
+"""The model inventory: what the ComfyUI models tree holds, measured against the catalog, and what a workflow needs.
 
 A scan only stats files. A file the catalog declares is `verified` once its SHA-256 matched, `unverified` while its
 size matches but it was not hashed yet, and `mismatch` when its size or hash differ; a model file the catalog does not
@@ -47,6 +47,7 @@ HASH_CHUNK_BYTES = 16 * 1024**2
 
 FileState = Literal["verified", "unverified", "mismatch", "missing", "unknown"]
 EntryState = Literal["verified", "unverified", "partial", "missing", "mismatch"]
+RequirementState = Literal["installed", "missing", "mismatch", "not_in_catalog"]
 
 
 class ModelOnDisk(Data):
@@ -55,6 +56,17 @@ class ModelOnDisk(Data):
     name: str  # relative to the folder, as ComfyUI lists it
     size: int | None  # None: missing
     state: FileState
+
+
+class Requirement(Data):
+    """One model file a workflow loads, and whether this host can run it."""
+
+    name: str
+    folder: str | None  # None: the workflow does not say which folder
+    state: RequirementState
+    entry: str | None = None  # the catalog entry that installs it
+    license: str | None = None
+    commercial: bool | None = None  # None: not in the catalog, so its license is unknown
 
 
 def _split(path: str) -> tuple[str, str]:
@@ -214,3 +226,29 @@ class Inventory:
         if "missing" in states:
             return "partial"
         return "verified" if states == {"verified"} else "unverified"
+
+    def requirements(self, api: dict[str, Any], graph: dict[str, Any] | None, models: list[ModelOnDisk]) -> list[Requirement]:
+        """Each model file the workflow loads: installed (on disk and not known to be wrong), mismatch, missing (the
+        catalog installs it) or not in the catalog."""
+        requirements = []
+        for folder, name in model_references(api, graph):
+            present = [m for m in models if m.name == name and m.size is not None and folder in (None, m.folder)]
+            declared = [entry for entry, file in self.catalog.named(name) if folder in (None, file.folder)]
+            if any(model.state != "mismatch" for model in present):
+                state: RequirementState = "installed"
+            elif present:
+                state = "mismatch"
+            else:
+                state = "missing" if declared else "not_in_catalog"
+            entry = declared[0] if declared else None
+            requirements.append(
+                Requirement(
+                    name=name,
+                    folder=folder,
+                    state=state,
+                    entry=entry.id if entry else None,
+                    license=entry.license.name if entry else None,
+                    commercial=entry.license.commercial if entry else None,
+                )
+            )
+        return requirements

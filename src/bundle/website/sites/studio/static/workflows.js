@@ -1,7 +1,16 @@
 // TheBundle Studio workflows: the provider choice, the ComfyUI library with upload and its run pages (form and raw
-// JSON), and the curated Higgsfield models with their run pages, which estimate a job for the owner to approve.
+// JSON) with the models each needs, and the curated Higgsfield models with their run pages, which estimate a job for the
+// owner to approve.
+
+import { install, licenseFlag } from "./models.js";
 
 const DASH = "—";
+const REQUIREMENT = {
+  installed: "Installed",
+  missing: "Missing · in the catalog",
+  mismatch: "File differs from the catalog",
+  not_in_catalog: "Missing · not in the catalog",
+};
 
 async function api(path, options = {}) {
   const response = await fetch(path, { headers: { "Content-Type": "application/json" }, ...options });
@@ -111,6 +120,51 @@ function formValues(form) {
   return values;
 }
 
+function renderRequirements(root, requirements, form) {
+  const card = root.querySelector("[data-requirements]");
+  card.hidden = requirements == null;
+  if (requirements == null) return;
+  root.querySelector("[data-requirement-list]").replaceChildren(
+    ...(requirements.length
+      ? requirements.map((item) => {
+          const state = element("span", { className: "chip", textContent: REQUIREMENT[item.state] });
+          state.dataset.requirement = item.state;
+          const entry = item.entry ? element("a", { href: "/models", textContent: item.entry }) : element("span", { textContent: "" });
+          const flag = item.commercial === false ? licenseFlag({ commercial: false }) : "";
+          return element("li", {}, [element("code", { textContent: item.folder ? `${item.folder}/${item.name}` : item.name }), entry, flag, state]);
+        })
+      : [element("li", { className: "hint", textContent: "This workflow loads no model files." })]),
+  );
+  const blocked = requirements.filter((item) => item.state !== "installed");
+  const message = root.querySelector("[data-blocked]");
+  message.textContent = blocked.length ? `Run is unavailable until every model is installed: ${blocked.map((item) => item.name).join(", ")}.` : "";
+  message.hidden = !blocked.length;
+  form.querySelector("button[type=submit]").disabled = blocked.length > 0;
+  const restricted = [...new Set(requirements.filter((item) => item.commercial === false).map((item) => item.license))];
+  const flag = root.querySelector("[data-license-flag]");
+  flag.textContent = restricted.length ? `Non-commercial license: ${restricted.join(", ")}. Outputs are for research, evaluation or personal use.` : "";
+  flag.hidden = !restricted.length;
+  const installable = [...new Set(blocked.filter((item) => item.state === "missing" && item.entry).map((item) => item.entry))];
+  const button = root.querySelector("[data-install-missing]");
+  button.hidden = !installable.length;
+  button.onclick = async () => {
+    button.disabled = true;
+    const out = root.querySelector("[data-install-status]");
+    status(out, "Starting the installs…");
+    const started = [];
+    for (const entry of installable) {
+      try {
+        started.push(await install(entry));
+      } catch (error) {
+        status(out, error.message, true);
+      }
+    }
+    if (started.length === 1) location.assign(`/jobs/${started[0].id}`);
+    else if (started.length) location.assign("/jobs");
+    button.disabled = false;
+  };
+}
+
 async function initWorkflow(root) {
   const name = root.dataset.workflow;
   const form = root.querySelector("[data-run]");
@@ -124,6 +178,7 @@ async function initWorkflow(root) {
   fields.replaceChildren(...workflow.controls.map(field));
   if (!workflow.controls.length) fields.append(element("p", { className: "hint", textContent: "No inputs detected; edit the JSON below." }));
   raw.value = JSON.stringify(workflow.api, null, 1);
+  renderRequirements(root, workflow.requirements, form);
 
   async function run(body, out) {
     status(out, "Submitting…");

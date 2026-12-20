@@ -22,7 +22,8 @@
 Every state change is decided here, written to the store, then published. The provider is the authority on what
 happened: ComfyUI's WebSocket says when and its history how it ended; Higgsfield's request status says both; a model
 download is Studio's own work, so it is resumed where it stopped. Nothing is resubmitted on Studio's own initiative,
-and no paid request leaves the host before the owner approved it and its estimate was reserved inside the budget.
+no paid request leaves the host before the owner approved it and its estimate was reserved inside the budget, and no
+workflow is sent to ComfyUI while a model it loads is missing.
 """
 
 from __future__ import annotations
@@ -61,7 +62,7 @@ from .higgsfield import (
     Status,
 )
 from .hub import StudioSettings
-from .inventory import Inventory, model_references
+from .inventory import Inventory, Requirement, model_references
 from .jobs import Asset, Job, JobState, JobStore, Progress, Quote, now
 from .workflows import RANDOM_SEED, WorkflowError, WorkflowLibrary, apply_values, detect_controls, parse_api, resolve_seeds
 
@@ -122,8 +123,25 @@ class InvalidRequest(JobError):
     status = 422
 
 
+class ModelsMissing(JobError):
+    """A workflow loads a model file this host does not have."""
+
+    status = 409
+
+
 def _gib(size: int) -> str:
     return f"{size / 1024**3:.1f} GiB"
+
+
+def missing_text(requirements: list[Requirement]) -> str | None:
+    """Why a workflow cannot run here, or None when every model it loads is installed."""
+    reasons = {
+        "missing": "install it on the Models page",
+        "mismatch": "the file on disk is not the catalog's; Studio never replaces it",
+        "not_in_catalog": "not in the model catalog",
+    }
+    blocked = [f"{item.name} ({reasons[item.state]})" for item in requirements if item.state != "installed"]
+    return f"Missing models: {'; '.join(blocked)}." if blocked else None
 
 
 def _from_ms(value: Any) -> datetime | None:
@@ -415,6 +433,8 @@ class JobService:
         return await self._submit(job.workflow, requested, job.graph, job.prompt)
 
     async def _submit(self, workflow: str | None, requested: dict, graph: dict | None, graph_base: dict) -> Job:
+        if (requirements := self.requirements(requested, graph)) and (refused := missing_text(requirements)):
+            raise ModelsMissing(refused)
         prompt, seeds = resolve_seeds(requested)
         parameters = {control.key: requested[control.node]["inputs"][control.input] for control in detect_controls(requested)}
         job = Job(
@@ -648,7 +668,13 @@ class JobService:
             await self._move(job, "running", started_at=now())
         raise JobConflict("Higgsfield has started this job; it can no longer be cancelled.")
 
-    # Models: the catalog, what the models folder holds, and installs as download jobs
+    # Models: the catalog, what the models folder holds, what workflows need, and installs as download jobs
+
+    def requirements(self, api: dict[str, Any], graph: dict[str, Any] | None) -> list[Requirement] | None:
+        """The model files `api` loads and whether each is on this host; None when Studio has no models folder."""
+        if self.inventory is None:
+            return None
+        return self.inventory.requirements(api, graph, self.inventory.scan())
 
     def verify_models(self) -> None:
         """Hash, once and in the background, every catalogued file not verified yet."""

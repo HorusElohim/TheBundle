@@ -261,7 +261,7 @@ input[type="checkbox"] { width: auto; accent-color: var(--util); }
 .prompt summary { cursor: pointer; color: var(--muted); font-size: .9rem; }
 .prompt pre { margin: .8rem 0 0; max-height: 60vh; overflow: auto; font-size: .75rem; background: var(--bg); padding: 1rem; border-radius: 10px; border: 1px solid var(--panel-edge); }
 
-/* Models: the catalog */
+/* Models: the catalog and a workflow's requirements */
 .catalog-list { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 420px), 1fr)); gap: 1.1rem; }
 .catalog-entry { display: grid; gap: .8rem; align-content: start; }
 .catalog-entry .card-head { margin-bottom: 0; }
@@ -271,13 +271,18 @@ input[type="checkbox"] { width: auto; accent-color: var(--util); }
 .license a, .links a { color: var(--text); }
 .license small { flex-basis: 100%; color: var(--muted); font-size: .78rem; }
 .links { display: flex; flex-wrap: wrap; gap: .3rem .8rem; }
-.file-list, .unknown-list { list-style: none; margin: 0; padding: 0; display: grid; gap: .4rem; }
-.file-list code, .unknown-list code { font-size: .78rem; overflow-wrap: anywhere; }
+.file-list, .unknown-list, .requirement-list { list-style: none; margin: 0; padding: 0; display: grid; gap: .4rem; }
+.file-list code, .unknown-list code, .requirement-list code { font-size: .78rem; overflow-wrap: anywhere; }
 .file-list small, .unknown-list small { color: var(--muted); font-size: .75rem; }
+.requirement-list li { display: flex; flex-wrap: wrap; align-items: center; gap: .3rem .7rem; padding: .5rem .7rem; border: 1px solid var(--panel-edge); border-radius: 10px; }
+.requirement-list li a { color: var(--muted); font-size: .8rem; }
+.requirement-list li .chip:last-child { margin-left: auto; }
+.requirements { display: grid; gap: .8rem; }
+.requirements .card-head { margin-bottom: 0; }
 .chip.flag { color: var(--temp); border-color: var(--temp); background: color-mix(in srgb, var(--temp) 10%, transparent); }
-.chip[data-model="verified"] { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 35%, transparent); }
+.chip[data-model="verified"], .chip[data-requirement="installed"] { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 35%, transparent); }
 .chip[data-model="unverified"], .chip[data-model="partial"] { color: var(--util); border-color: color-mix(in srgb, var(--util) 35%, transparent); }
-.chip[data-model="mismatch"] { color: var(--bad); border-color: color-mix(in srgb, var(--bad) 35%, transparent); }
+.chip[data-model="mismatch"], .chip[data-requirement="mismatch"], .chip[data-requirement="missing"], .chip[data-requirement="not_in_catalog"] { color: var(--bad); border-color: color-mix(in srgb, var(--bad) 35%, transparent); }
 
 @media (max-width: 1000px) {
   .gpus, .host, .comfy, .pods, .models, .recent, .spend { grid-column: span 12; grid-row: auto; }

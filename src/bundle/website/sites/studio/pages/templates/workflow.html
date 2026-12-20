@@ -13,6 +13,17 @@
       </div>
     </div>
 
+    <section class="card requirements" data-requirements aria-labelledby="models-title" hidden>
+      <div class="card-head">
+        <div><p class="eyebrow">Needs</p><h2 id="models-title">Models</h2></div>
+        <button type="button" class="primary" data-install-missing hidden>Install missing</button>
+      </div>
+      <ul class="requirement-list" data-requirement-list></ul>
+      <p class="error" data-blocked hidden></p>
+      <p class="notice" data-license-flag hidden></p>
+      <p class="status" data-install-status role="status"></p>
+    </section>
+
     <div class="detail-grid">
       <form class="card form run" data-run aria-labelledby="run-title">
         <div class="card-head"><div><p class="eyebrow">Run</p><h2 id="run-title">Inputs</h2></div></div>

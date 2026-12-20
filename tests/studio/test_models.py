@@ -301,6 +301,37 @@ def test_the_shipped_catalog_loads_and_declares_each_file_once():
     assert shipped.entry("qwen-image-2.1-int8").license.commercial is False
 
 
+def test_run_is_refused_while_a_model_it_loads_is_missing(tmp_path, models, catalog, source):
+    api = {
+        "1": {"class_type": "VAELoader", "inputs": {"vae_name": "tiny.safetensors"}},
+        "2": {"class_type": "CLIPLoader", "inputs": {"clip_name": "elsewhere.safetensors", "type": "sd"}},
+        "3": {"class_type": "SaveImage", "inputs": {"filename_prefix": "x", "images": ["1", 0]}},
+    }
+    (models / "text_encoders").mkdir()
+    with studio(tmp_path, models, catalog) as app:
+        app.put("/api/workflows/needs-tiny", json={"api": api})
+        before = app.get("/api/workflows/needs-tiny").json()["requirements"]
+        refused = app.post("/api/jobs", json={"workflow": "needs-tiny"})
+        listed_jobs = app.get("/api/jobs").json()
+        wait_for(app, install(app, "tiny")["id"], "succeeded")
+        (models / "text_encoders" / "elsewhere.safetensors").write_bytes(b"not catalogued, but here")
+        after = app.get("/api/workflows/needs-tiny").json()["requirements"]
+        accepted = app.post("/api/jobs", json={"workflow": "needs-tiny"})
+        used_by = catalog_entry(app, "tiny")["workflows"]
+    assert [(item["name"], item["state"], item["entry"]) for item in before] == [
+        ("tiny.safetensors", "missing", "tiny"),
+        ("elsewhere.safetensors", "not_in_catalog", None),
+    ]
+    assert refused.status_code == 409
+    assert refused.json()["detail"] == (
+        "Missing models: tiny.safetensors (install it on the Models page); elsewhere.safetensors (not in the model catalog)."
+    )
+    assert listed_jobs == []  # nothing was stored or sent
+    assert [item["state"] for item in after] == ["installed", "installed"]
+    assert accepted.status_code == 201  # handed to ComfyUI (down here, so the job then fails)
+    assert used_by == ["needs-tiny"]
+
+
 def test_the_inventory_hashes_each_file_once_and_lists_unknown_files(tmp_path, models, catalog, source):
     target = models / "vae_approx" / "tiny.safetensors"
     target.parent.mkdir()

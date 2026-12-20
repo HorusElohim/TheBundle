@@ -58,8 +58,14 @@ def workflow_named(request: Request, name: str) -> Workflow:
 
 
 def read(request: Request, name: str) -> dict[str, Any]:
+    """The workflow, whether it keeps an editor graph, and the models it loads (None: no models folder to check)."""
     workflow = workflow_named(request, name)
-    return {**workflow.model_dump(mode="json", exclude={"graph"}), "has_graph": workflow.graph is not None}
+    requirements = jobs(request).requirements(workflow.api, workflow.graph)
+    return {
+        **workflow.model_dump(mode="json", exclude={"graph"}),
+        "has_graph": workflow.graph is not None,
+        "requirements": None if requirements is None else [item.model_dump(mode="json") for item in requirements],
+    }
 
 
 @page.router.get("/workflows", response_class=HTMLResponse)
