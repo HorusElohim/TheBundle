@@ -60,6 +60,7 @@ where = ["src"]
 
 [tool.setuptools.package-data]
 "bundle.pods" = ["pods/**/*", "pods/**/.gitkeep"]
+"bundle.studio" = ["catalog.json"]
 "bundle.website.sites.studio" = ["static/*", "pages/templates/*.html"]
 "bundle.recon3d.stages.blender.scripts" = ["*.py"]
 

@@ -35,6 +35,7 @@ import bundle.pods
 from bundle.core import logger
 from bundle.core.data import Data, Field
 
+from .catalog import CATALOG
 from .higgsfield import API_URL
 from .sources import poll_comfy, poll_pods, sample_host, stream_gpus
 from .telemetry import GPU_FIELDS, PodsState, StudioSnapshot
@@ -70,6 +71,11 @@ class StudioSettings(Data):
     higgsfield_key_secret: SecretStr | None = None
     higgsfield_url: str = API_URL
     higgsfield_poll_s: tuple[float, float] = (2.0, 10.0)  # first status poll, then x1.5 up to the second
+    models_root: Path | None = None  # ComfyUI's models folder on this host (the pod's data/models)
+    models_catalog: Path = CATALOG
+    # Optional download tokens, from the environment: each is sent only to its own host.
+    hf_token: SecretStr | None = None
+    civitai_token: SecretStr | None = None
 
     @classmethod
     def from_env(cls) -> StudioSettings:
@@ -81,6 +87,9 @@ class StudioSettings(Data):
             "comfy_output": os.getenv("BUNDLE_STUDIO_COMFY_OUTPUT"),
             "higgsfield_key_id": os.getenv("HF_API_KEY_ID"),
             "higgsfield_key_secret": os.getenv("HF_API_KEY_SECRET"),
+            "models_root": os.getenv("BUNDLE_STUDIO_MODELS"),
+            "hf_token": os.getenv("HF_TOKEN"),
+            "civitai_token": os.getenv("CIVITAI_TOKEN"),
         }
         return cls(**{key: value for key, value in overrides.items() if value})
 

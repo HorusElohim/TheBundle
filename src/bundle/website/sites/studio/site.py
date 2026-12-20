@@ -32,7 +32,7 @@ from bundle.studio.workflows import WorkflowError
 
 from ...core import SiteManifest, initialize_pages
 from ...core.security import DEFAULT_SECURITY_HEADERS
-from .pages import budget, comfy, dashboard, jobs, workflows
+from .pages import budget, comfy, dashboard, jobs, models, workflows
 
 
 async def refusal(request: Request, error: Exception) -> JSONResponse:
@@ -55,7 +55,7 @@ def site_manifest(settings: StudioSettings | None = None) -> SiteManifest:
         app.state.studio_hub = StudioHub(settings or StudioSettings.from_env())
         app.add_exception_handler(JobError, refusal)
         app.add_exception_handler(WorkflowError, refusal)
-        initialize_pages(app, [dashboard.page, workflows.page, jobs.page, budget.page, comfy.page])
+        initialize_pages(app, [dashboard.page, workflows.page, models.page, jobs.page, budget.page, comfy.page])
 
     return SiteManifest(
         title="TheBundle Studio",

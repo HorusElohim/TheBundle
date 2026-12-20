@@ -286,7 +286,7 @@ def test_live_progress_and_success_arrive_over_comfys_websocket(tmp_path, comfy,
         done = wait_for(app, job["id"], "succeeded")
     assert list(dict.fromkeys(states)) == ["queued", "submitted", "running"]  # the queue may report running first
     assert running["state"] == "running" and running["started_at"] == "2026-12-19T17:06:40Z"
-    assert running["progress"] == {"node": "267:219", "label": "SamplerCustomAdvanced", "value": 3, "max": 8}
+    assert running["progress"] == {"node": "267:219", "label": "SamplerCustomAdvanced", "value": 3, "max": 8, "rate": None}
     assert done["progress"] is None and done["assets"][0]["path"] == "video/LTX_00001_.mp4"
 
 

@@ -2,6 +2,7 @@
 // Every value comes from the server; what it does not know renders as "—".
 
 import { usd } from "./budget.js";
+import { bytes } from "./models.js";
 
 const DASH = "—";
 const STATE_LABEL = {
@@ -17,10 +18,11 @@ const STATE_LABEL = {
 const FINAL = new Set(["succeeded", "failed", "interrupted", "cancelled"]);
 
 const time = (iso) => (iso ? new Date(iso).toLocaleString() : DASH);
-const title = (job) => job.workflow ?? job.model ?? "API prompt";
+const title = (job) => (job.provider === "download" ? `Install ${job.model}` : job.workflow ?? job.model ?? "API prompt");
 const PROVIDER = {
   comfyui: { request: "ComfyUI prompt", prompt: "Show the JSON sent to ComfyUI" },
   higgsfield: { request: "Higgsfield request", prompt: "Show the JSON sent to Higgsfield" },
+  download: { request: "Download", prompt: "Show the files requested from the catalog" },
 };
 
 function runtime(job) {
@@ -32,6 +34,10 @@ function runtime(job) {
 function progressText(job) {
   const progress = job.progress;
   if (!progress) return job.state === "running" && job.started_at ? `since ${new Date(job.started_at).toLocaleTimeString()}` : "";
+  if (job.provider === "download") {
+    const rate = progress.rate != null ? ` · ${bytes(progress.rate)}/s` : "";
+    return `${progress.label ?? DASH} · ${bytes(progress.value)} of ${bytes(progress.max)}${rate}`;
+  }
   const step = progress.value != null && progress.max != null ? ` · ${progress.value}/${progress.max}` : "";
   return `${progress.label ?? progress.node ?? DASH}${step}`;
 }
@@ -234,7 +240,7 @@ function initDetail(root) {
     root.querySelector("[data-parameters]").replaceChildren(...parameterRows(job));
     buttons.cancel.disabled = FINAL.has(job.state) || (paid && job.state === "running");
     buttons.cancel.title = paid && job.state === "running" ? "Higgsfield has started it; it runs to its end." : "";
-    buttons.open.hidden = paid;
+    buttons.open.hidden = job.provider !== "comfyui";
     buttons.open.disabled = !job.has_graph;
     buttons.open.title = job.has_graph ? "Open this job's graph in ComfyUI" : "This job has no editor graph.";
     const key = JSON.stringify([job.state, job.assets]);
@@ -245,6 +251,7 @@ function initDetail(root) {
       const empty = root.querySelector("[data-media-empty]");
       empty.hidden = media.length > 0;
       empty.textContent = FINAL.has(job.state) && job.state !== "succeeded" ? "This job produced no result." : "The result appears here when the job succeeds.";
+      if (job.provider === "download") empty.textContent = job.state === "succeeded" ? "Installed and verified in ComfyUI's models folder." : "The files land in ComfyUI's models folder once each one's SHA-256 matches.";
     }
   }
 

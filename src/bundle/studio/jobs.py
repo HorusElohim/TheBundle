@@ -40,7 +40,7 @@ from bundle.core.data import Data, Field
 from .budget import Budget, LedgerEntry
 
 JobState = Literal["awaiting_approval", "queued", "submitted", "running", "succeeded", "failed", "interrupted", "cancelled"]
-Provider = Literal["comfyui", "higgsfield"]
+Provider = Literal["comfyui", "higgsfield", "download"]
 
 FINAL_STATES: frozenset[str] = frozenset({"succeeded", "failed", "interrupted", "cancelled"})
 TRANSITIONS: dict[str, frozenset[str]] = {
@@ -73,12 +73,14 @@ class Asset(Data):
 
 
 class Progress(Data):
-    """Live execution progress as ComfyUI reports it; held in memory, never persisted or estimated."""
+    """Live progress as the provider reports it (ComfyUI's steps, or a model download's bytes); held in memory, never
+    persisted or estimated."""
 
     node: str | None = None
     label: str | None = None
     value: int | None = None
     max: int | None = None
+    rate: float | None = None  # a download's bytes per second over the last measured interval
 
 
 class Quote(Data):
@@ -92,7 +94,7 @@ class Job(Data):
     id: str = Field(default_factory=lambda: uuid.uuid4().hex)
     workflow: str | None = None
     provider: Provider = "comfyui"
-    model: str | None = None  # the paid provider's model endpoint
+    model: str | None = None  # the paid provider's model endpoint, or the catalog entry a download installs
     provider_job_id: str | None = None
     state: JobState = "queued"
     prompt: dict[str, Any]  # exactly what is sent to the provider

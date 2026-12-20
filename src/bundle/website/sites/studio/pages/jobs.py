@@ -43,7 +43,7 @@ guarded = [Depends(refuse_cross_site)]
 class SubmitRequest(Data):
     """On ComfyUI, run library workflow `workflow`, or the API `prompt` (edited from it, or standalone), with form
     `values`. On Higgsfield, estimate curated `model` with input `values`: the job waits for the owner's approval,
-    which this request cannot give."""
+    which this request cannot give. As a download, install catalog entry `model` into ComfyUI's models folder."""
 
     provider: Provider = "comfyui"
     workflow: str | None = None
@@ -100,6 +100,8 @@ async def submit_job(request: Request, body: SubmitRequest):
     service = jobs(request)
     if body.provider == "higgsfield":
         job = await service.quote(body.model, body.values)
+    elif body.provider == "download":
+        job = await service.install(body.model)
     else:
         job = await service.submit(body.workflow, body.values, body.prompt)
     return detail(service, job.id)

@@ -20,9 +20,9 @@
 """Studio's generation jobs: submission, approval, the provider monitors, reconciliation and assets, in one owner.
 
 Every state change is decided here, written to the store, then published. The provider is the authority on what
-happened: ComfyUI's WebSocket says when and its history how it ended; Higgsfield's request status says both. Nothing
-is resubmitted on Studio's own initiative, and no paid request leaves the host before the owner approved it and its
-estimate was reserved inside the budget.
+happened: ComfyUI's WebSocket says when and its history how it ended; Higgsfield's request status says both; a model
+download is Studio's own work, so it is resumed where it stopped. Nothing is resubmitted on Studio's own initiative,
+and no paid request leaves the host before the owner approved it and its estimate was reserved inside the budget.
 """
 
 from __future__ import annotations
@@ -30,18 +30,25 @@ from __future__ import annotations
 import asyncio
 import copy
 import random
-from collections.abc import AsyncIterator
+import shutil
+import time
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager, suppress
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
+import httpx
+
 from bundle.core import logger
 
 from . import budget
 from .assets import inside, reference, reference_outputs
+from .catalog import Catalog, CatalogEntry, ModelFile, load_catalog
 from .comfy import ComfyProvider, ComfyQueue, ComfyRejected, ComfyUnavailable
+from .downloads import TIMEOUT as DOWNLOAD_TIMEOUT
+from .downloads import DownloadRejected, DownloadUnavailable, credentials, fetch, partial_path
 from .graph import graph_for
 from .higgsfield import (
     CURATED,
@@ -54,6 +61,7 @@ from .higgsfield import (
     Status,
 )
 from .hub import StudioSettings
+from .inventory import Inventory, model_references
 from .jobs import Asset, Job, JobState, JobStore, Progress, Quote, now
 from .workflows import RANDOM_SEED, WorkflowError, WorkflowLibrary, apply_values, detect_controls, parse_api, resolve_seeds
 
@@ -70,6 +78,10 @@ LOST_BY_HIGGSFIELD = "Higgsfield has no record of this request: it was deleted o
 MODERATED = "Moderated: Higgsfield's content moderation rejected the input or the output."
 QUOTE_TTL = timedelta(minutes=5)  # an older estimate is asked again before the owner can approve it
 HIGGSFIELD_OUTPUTS = "higgsfield"  # outputs land in <output root>/higgsfield/<job id>/
+DISK_RESERVE_BYTES = 1024**3  # an install leaves at least this much free on the models disk
+DOWNLOAD_ATTEMPTS = 5  # consecutive failures without a new byte before an install gives up
+PROGRESS_PERIOD_S = 0.5
+NO_MODELS_ROOT = "Studio has no models folder configured: set BUNDLE_STUDIO_MODELS to ComfyUI's models folder."
 
 
 class JobError(Exception):
@@ -110,6 +122,10 @@ class InvalidRequest(JobError):
     status = 422
 
 
+def _gib(size: int) -> str:
+    return f"{size / 1024**3:.1f} GiB"
+
+
 def _from_ms(value: Any) -> datetime | None:
     return datetime.fromtimestamp(value / 1000, timezone.utc) if isinstance(value, (int, float)) else None
 
@@ -129,11 +145,18 @@ class JobService:
         higgsfield: HiggsfieldProvider,
         output_root: Path | None,
         poll_s: tuple[float, float],
+        catalog: Catalog,
+        inventory: Inventory | None,
+        downloads: httpx.AsyncClient,
+        tokens: dict[str, Any],
     ) -> None:
         self.store, self.library, self.comfy, self.higgsfield = store, library, comfy, higgsfield
         self.output_root, self.poll_s = output_root, poll_s
+        self.catalog, self.inventory, self._downloads, self._tokens = catalog, inventory, downloads, tokens
         self._active: dict[str, str] = {}  # ComfyUI prompt_id -> job id, for the unfinished jobs it holds
-        self._followers: dict[str, asyncio.Task[None]] = {}  # job id -> its Higgsfield follower
+        self._followers: dict[str, asyncio.Task[None]] = {}  # job id -> its Higgsfield follower or its download
+        self._download_turn = asyncio.Lock()  # one download at a time; the others wait queued
+        self._verification: asyncio.Task[int] | None = None
         self._progress: dict[str, Progress] = {}
         self._watchers: set[asyncio.Queue[dict[str, Any]]] = set()
         self._monitor: asyncio.Task[None] | None = None
@@ -141,6 +164,9 @@ class JobService:
 
     @classmethod
     def from_settings(cls, settings: StudioSettings) -> JobService:
+        """The service as `settings` describe it; a catalog that does not load stops Studio from starting."""
+        catalog = load_catalog(settings.models_catalog)
+        root = settings.models_root
         return cls(
             JobStore(settings.data_dir / "jobs.sqlite3"),
             WorkflowLibrary(settings.data_dir / "workflows", settings.workflow_seeds),
@@ -148,6 +174,10 @@ class JobService:
             HiggsfieldProvider(settings.higgsfield_key_id, settings.higgsfield_key_secret, settings.higgsfield_url),
             settings.comfy_output,
             settings.higgsfield_poll_s,
+            catalog,
+            Inventory(root, catalog, settings.data_dir / "model-hashes.json") if root else None,
+            httpx.AsyncClient(timeout=DOWNLOAD_TIMEOUT, follow_redirects=True),
+            {"huggingface": settings.hf_token, "civitai": settings.civitai_token},
         )
 
     # Lifecycle
@@ -158,20 +188,26 @@ class JobService:
 
         A paid job still awaiting approval keeps waiting for the owner; an approved one is followed by its request id,
         or, if Studio stopped before Higgsfield answered the submit, by asking again under the same idempotency key,
-        which returns the original request instead of starting another."""
+        which returns the original request instead of starting another. An unfinished download resumes from its
+        `.part` file. Catalogued model files not yet verified are hashed once, in the background."""
         for job in self.store.unfinished():
             if job.provider == "higgsfield":
                 if job.state != "awaiting_approval":
-                    self._follow(job.id)
+                    self._follow(job.id, self._follow_paid)
+            elif job.provider == "download":
+                self._follow(job.id, self._install)
             elif job.provider_job_id is None:
                 await self._move(job, "interrupted", error=LOST_BY_STUDIO)
             else:
                 self._active[job.provider_job_id] = job.id
         self._ensure_monitor()
+        self.verify_models()
         try:
             yield self
         finally:
-            tasks = [task for task in (self._monitor, *self._followers.values()) if task is not None]
+            if self.inventory is not None:
+                self.inventory.close()  # a verification stops at its next chunk
+            tasks = [task for task in (self._monitor, self._verification, *self._followers.values()) if task is not None]
             for task in tasks:
                 task.cancel()
             for task in tasks:
@@ -179,6 +215,7 @@ class JobService:
                     await task
             await self.comfy.aclose()
             await self.higgsfield.aclose()
+            await self._downloads.aclose()
             self.store.close()
 
     def _ensure_monitor(self) -> None:
@@ -364,10 +401,12 @@ class JobService:
 
     async def rerun(self, job_id: str) -> Job:
         """The same request again: the submitted prompt, with every seed asked as random drawn anew. A paid job comes
-        back as a new job awaiting approval, at a fresh estimate."""
+        back as a new job awaiting approval, at a fresh estimate; a download installs its catalog entry again."""
         job = self.get(job_id)
         if job.provider == "higgsfield":
             return await self.quote(job.model, job.parameters)
+        if job.provider == "download":
+            return await self.install(job.model)
         requested = copy.deepcopy(job.prompt)
         for key, value in job.parameters.items():
             node, _, name = key.rpartition("/")
@@ -401,6 +440,8 @@ class JobService:
             raise JobConflict(f"Job {job_id} already ended: {job.state}")
         if job.provider == "higgsfield":
             return await self._cancel_paid(job)
+        if job.provider == "download":
+            return await self._cancel_install(job)
         if job.provider_job_id is None:
             return await self._move(job, "cancelled")
         try:
@@ -514,12 +555,13 @@ class JobService:
             job = self.store.reserve(current.moved("queued"), entry)
         log.info("approved paid job %s on %s for $%s", job_id, job.model, entry.usd)
         self._publish(job)
-        self._follow(job_id)
+        self._follow(job_id, self._follow_paid)
         return job
 
-    def _follow(self, job_id: str) -> None:
+    def _follow(self, job_id: str, work: Callable[[str], Awaitable[None]]) -> None:
+        """Run `work(job_id)` as the job's one follower, until it returns or Studio stops."""
         if job_id not in self._followers:
-            task = asyncio.create_task(self._follow_paid(job_id))
+            task = asyncio.create_task(work(job_id))
             self._followers[job_id] = task
             task.add_done_callback(lambda _: self._followers.pop(job_id, None))
 
@@ -606,6 +648,156 @@ class JobService:
             await self._move(job, "running", started_at=now())
         raise JobConflict("Higgsfield has started this job; it can no longer be cancelled.")
 
+    # Models: the catalog, what the models folder holds, and installs as download jobs
+
+    def verify_models(self) -> None:
+        """Hash, once and in the background, every catalogued file not verified yet."""
+        if self.inventory is not None and (self._verification is None or self._verification.done()):
+            self._verification = asyncio.create_task(self._verify(self.inventory))
+
+    async def _verify(self, inventory: Inventory) -> int:
+        try:
+            return await asyncio.to_thread(inventory.verify)
+        except OSError as error:
+            log.warning("model verification stopped: %s", error)
+            return 0
+
+    def model_library(self) -> dict[str, Any]:
+        """The catalog with each entry's state on this host, the workflows that load it and its running install, and
+        the model files on disk the catalog does not declare."""
+        models = self.inventory.scan() if self.inventory else []
+        on_disk = {model.path: model for model in models}
+        used_by = self._workflows_by_entry()
+        installing = {job.model: job.id for job in self.store.unfinished() if job.provider == "download"}
+        entries = [
+            {
+                **entry.model_dump(mode="json"),
+                "files": [
+                    {**file.model_dump(mode="json"), **({"state": on_disk[file.path].state} if on_disk else {})}
+                    for file in entry.files
+                ],
+                "size": entry.size,
+                "state": Inventory.entry_state(entry, on_disk) if self.inventory else None,
+                "workflows": used_by.get(entry.id, []),
+                "install_job": installing.get(entry.id),
+            }
+            for entry in self.catalog.models
+        ]
+        return {
+            "configured": self.inventory is not None,
+            "verifying": bool(self.inventory and self.inventory.verifying),
+            "entries": entries,
+            "unknown": [model.model_dump(mode="json") for model in models if model.state == "unknown"],
+        }
+
+    def _workflows_by_entry(self) -> dict[str, list[str]]:
+        used_by: dict[str, list[str]] = {}
+        for name in self.library.names():
+            try:
+                workflow = self.library.get(name)
+            except (OSError, ValueError):  # a broken file in the library shows on its own page
+                continue
+            for folder, model in model_references(workflow.api, workflow.graph):
+                for entry, file in self.catalog.named(model):
+                    if folder in (None, file.folder) and name not in used_by.setdefault(entry.id, []):
+                        used_by[entry.id].append(name)
+        return used_by
+
+    async def install(self, entry_id: str | None) -> Job:
+        """A download job for catalog entry `entry_id`; it waits queued while another download runs."""
+        if self.inventory is None:
+            raise ProviderDisabled(NO_MODELS_ROOT)
+        if (entry := self.catalog.entry(entry_id) if entry_id else None) is None:
+            raise JobNotFound(f"No catalog entry {entry_id}")
+        if running := next(
+            (job for job in self.store.unfinished() if job.provider == "download" and job.model == entry.id), None
+        ):
+            raise JobConflict(f"{entry.name} is already being installed by job {running.id}")
+        if Inventory.entry_state(entry, {model.path: model for model in self.inventory.scan()}) == "verified":
+            raise JobConflict(f"{entry.name} is already installed and verified")
+        job = Job(provider="download", model=entry.id, prompt={"files": [file.model_dump(mode="json") for file in entry.files]})
+        self._publish(self.store.put(job))
+        self._follow(job.id, self._install)
+        return job
+
+    async def _install(self, job_id: str) -> None:
+        """Fetch the entry's files one by one, after the downloads ahead of it. Studio stopping leaves the job as it is,
+        to resume on the next start; anything else that stops it ends the job failed, with the reason."""
+        async with self._download_turn:
+            if (job := self._job(job_id)) is None or job.finished:
+                return
+            try:
+                if (entry := self.catalog.entry(job.model)) is None:
+                    raise DownloadRejected(f"{job.model} is no longer in the model catalog")
+                todo = await asyncio.to_thread(self._plan, entry)
+                if job.state == "queued":
+                    job = await self._move(job, "submitted", submitted_at=now())
+                if job.state == "submitted":
+                    job = await self._move(job, "running", started_at=now())
+                await self._fetch_files(job, entry, todo)
+            except (DownloadRejected, DownloadUnavailable, OSError) as error:
+                log.warning("install %s of %s failed: %s", job_id, job.model, error)
+                await self._move(job, "failed", error=str(error))
+            else:
+                log.info("installed %s (job %s)", entry.id, job_id)
+                await self._move(job, "succeeded")
+
+    def _plan(self, entry: CatalogEntry) -> list[ModelFile]:
+        """The entry's files still to fetch. Refused when another file already holds one of their names (Studio never
+        replaces a model), or when the disk cannot take what is left to download."""
+        root, todo = self.inventory.root, []
+        for file in entry.files:
+            if not (root / file.path).is_file():
+                todo.append(file)
+            elif (root / file.path).stat().st_size != file.size or self.inventory.digest(file.path) != file.sha256:
+                raise DownloadRejected(f"{file.path} exists but is not the catalog's file; Studio never replaces a model")
+        fetched = [partial.stat().st_size if (partial := partial_path(root / file.path)).is_file() else 0 for file in todo]
+        needed = sum(max(file.size - done, 0) for file, done in zip(todo, fetched, strict=True))
+        free = shutil.disk_usage(root).free
+        if needed + DISK_RESERVE_BYTES > free:
+            raise DownloadRejected(
+                f"Not enough disk space for {entry.name}: it needs {_gib(needed)} more and keeps {_gib(DISK_RESERVE_BYTES)}"
+                f" free, but only {_gib(free)} is free."
+            )
+        return todo
+
+    async def _fetch_files(self, job: Job, entry: CatalogEntry, todo: list[ModelFile]) -> None:
+        """Each file to its verified place, resuming after a dropped connection; it gives up after
+        `DOWNLOAD_ATTEMPTS` failures in a row without a new byte."""
+        meter, done = _Meter(), entry.size - sum(file.size for file in todo)
+        for file in todo:
+            failures, headers = 0, credentials(file.url, self._tokens)
+
+            def progress(count: int, file: ModelFile = file, base: int = done) -> None:
+                self._download_progress(job, file, base + count, entry.size, meter)
+
+            while True:
+                seen = meter.latest
+                try:
+                    digest = await fetch(self._downloads, file, self.inventory.root / file.path, headers, progress)
+                    break
+                except DownloadUnavailable as error:
+                    failures = 0 if meter.latest > seen else failures + 1
+                    if failures >= DOWNLOAD_ATTEMPTS:
+                        raise
+                    log.warning("install %s: %s; resuming", job.id, error)
+                    await asyncio.sleep(min(RETRY_MIN_S * 2**failures, RETRY_MAX_S))
+            self.inventory.record(file.path, digest)
+            done += file.size
+
+    def _download_progress(self, job: Job, file: ModelFile, value: int, total: int, meter: _Meter) -> None:
+        if meter.due(value) or value == total:
+            self._progress[job.id] = Progress(node=file.path, label=file.name, value=value, max=total, rate=meter.rate)
+            self._publish(job)
+
+    async def _cancel_install(self, job: Job) -> Job:
+        """Stop the download at once. Its `.part` file stays, so installing the entry again resumes it."""
+        if task := self._followers.get(job.id):
+            task.cancel()
+            with suppress(asyncio.CancelledError):
+                await task
+        return await self._move(job, "cancelled")
+
     # Budget
 
     def spend(self) -> budget.Spend:
@@ -632,3 +824,24 @@ class JobService:
             rules.monthly_usd,
         )
         return self.budget_view()
+
+
+class _Meter:
+    """A download's latest byte count, and its rate over the last interval of at least `PROGRESS_PERIOD_S`."""
+
+    def __init__(self) -> None:
+        self.latest, self.rate = 0, None
+        self._at: float | None = None
+        self._value = 0
+
+    def due(self, value: int) -> bool:
+        """Note `value`; True when a new rate was measured (or on the first value), so progress is worth publishing."""
+        self.latest, moment = value, time.monotonic()
+        if self._at is None:
+            self._at, self._value = moment, value
+            return True
+        if moment - self._at < PROGRESS_PERIOD_S:
+            return False
+        self.rate = max(value - self._value, 0) / (moment - self._at)
+        self._at, self._value = moment, value
+        return True
