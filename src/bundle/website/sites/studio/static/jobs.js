@@ -47,15 +47,19 @@ function progressText(job) {
   return `${percent}${progress.label ?? progress.node ?? DASH}${step}${nodes}`;
 }
 
-// The bar shows while a job runs: filled to the fraction the server reports, moving without one (nothing countable).
+// The bar shows while a job runs: filled to the fraction the server reports, sliding without one (nothing countable).
 function updateBar(bar, job) {
+  const fraction = job.progress?.fraction;
   bar.hidden = job.state !== "running";
-  if (job.progress?.fraction != null) bar.value = job.progress.fraction;
-  else bar.removeAttribute("value");
+  bar.classList.toggle("indeterminate", fraction == null);
+  bar.firstElementChild.style.width = fraction == null ? "" : `${(fraction * 100).toFixed(1)}%`;
+  if (fraction == null) bar.removeAttribute("aria-valuenow");
+  else bar.setAttribute("aria-valuenow", String(Math.floor(fraction * 100)));
 }
 
 function progressBar(job) {
-  const bar = element("progress", { className: "bar", max: 1 });
+  const bar = element("span", { className: "job-bar" }, [element("span")]);
+  for (const [name, value] of [["role", "progressbar"], ["aria-valuemin", "0"], ["aria-valuemax", "100"]]) bar.setAttribute(name, value);
   updateBar(bar, job);
   return bar;
 }
