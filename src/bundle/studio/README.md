@@ -157,6 +157,32 @@ curl -s -X POST http://192.168.1.20:8100/api/jobs -H 'Content-Type: application/
   -d '{"workflow": "video_ltx2_3_t2v", "values": {"267:266/value": "a red fox at dawn", "267:237/noise_seed": -1}}'
 ```
 
+## Storyboards
+
+The **Storyboards** page plans a sequence by hand: create and name a board, add shots, and put them in order. Each
+shot has a title, notes, a workflow from the library and that workflow's inputs (the same fields as its Workflows
+page); saving checks the inputs against the workflow, so a wrong value is refused (`422`) when it is typed, not when
+it runs. Boards live in `storyboards.sqlite3` next to the job store, one row per board with its shots in their
+explicit order; a re-order names every shot exactly once (`409` otherwise), and a refused edit writes nothing.
+
+Nothing runs until the operator presses **Submit** on a shot: the card saves the shot, then submits what was stored
+through the job service, as any workflow run (models checked, seeds of `-1` drawn, same-origin only, ComfyUI on this
+host; storyboards never create paid jobs). The job names its shot (`shot`) from its first write, so a shot's attempts
+are exactly the jobs that name it, with their live state and progress from the job stream, their errors and their
+outputs. **Retry** submits the shot again as a new attempt: earlier attempts and their results stay, each opened
+directly from the shot (the job's asset route) or from its job page. **Re-run** on a job page is another attempt of
+the same shot. Removing a shot takes it off the board; its jobs stay on the Jobs page.
+
+| Route | Answer |
+|---|---|
+| `GET /api/storyboards` | The boards, most recently changed first, with their shot counts |
+| `POST /api/storyboards`, `PATCH /api/storyboards/{id}` | Create `{"name": ...}` (`201`), or rename; `422` for an empty name |
+| `GET /api/storyboards/{id}` | The board, its shots in order, each with its attempts (job views, oldest first) |
+| `POST /api/storyboards/{id}/shots`, `PUT .../shots/{shot}` | Add (`201`) or save `{"title", "notes", "workflow", "values"}`; `404` unknown workflow, `422` inputs it does not have or cannot take |
+| `DELETE /api/storyboards/{id}/shots/{shot}` | Take the shot off the board |
+| `PUT /api/storyboards/{id}/order` | `{"shots": [ids]}`: every shot once, in the new order; `409` otherwise |
+| `POST /api/storyboards/{id}/shots/{shot}/jobs` | Submit the saved shot: `201` with its new job; `409` without a workflow, and the job API's refusals |
+
 ## Paid generation (Higgsfield)
 
 Studio runs [Higgsfield API](https://docs.higgsfield.ai) models as ordinary jobs next to ComfyUI, from this host only.
@@ -241,14 +267,10 @@ polls instead and keeps every connection outbound.
 There is no application login: the network is the boundary. The CLI refuses wildcard and public bind addresses.
 Bind to loopback, or to a private address that only trusted peers reach (for example through WireGuard, with a
 host firewall that admits only them). Every peer that reaches Studio, on the LAN or through WireGuard, can submit
-and cancel jobs, add workflows to the library, install catalogued models (only those, and never over an existing file), read
+and cancel jobs, edit storyboards and submit their shots, add workflows to the library, install catalogued models (only those, and never over an existing file), read
 every job and its outputs, and use ComfyUI through `/comfy/`;
 scripts use the same job API without a login. The same peers can change the budget and approve paid jobs: anyone who reaches Studio can spend up to the caps.
 Telemetry, the workflow and job APIs, ComfyUI requests and every
 WebSocket refuse other origins (`Origin` or `Sec-Fetch-Site: cross-site`), so a page on another site cannot read
 them or queue a workflow from a peer's browser; request bodies are capped at 32 MiB. ComfyUI's own guard covers loopback hosts only, so this check is what protects it behind
 Studio. `/comfy/` alone allows the inline and evaluated scripts the ComfyUI frontend needs. Never publish the port on a router or behind a public reverse proxy.
-
-## Next increments
-
-1. A storyboard editor that submits its shots as jobs.
