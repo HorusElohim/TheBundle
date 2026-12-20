@@ -394,7 +394,7 @@ def test_workflow_library_lists_seeds_and_refuses_editor_only_uploads(tmp_path, 
         saved = app.put("/api/workflows/mine", json={"api": api})
         derived = app.put("/api/workflows/fox", json={"api": run_ltx(app)["prompt"], "based_on": LTX})
         page = app.get(f"/workflows/{LTX}")
-    assert names == ["video_ltx2_3_t2v", "video_wan2_2_14B_t2v"]
+    assert names == ["image_qwen_image_2_1_seedvr2_2x", "video_ltx2_3_t2v", "video_wan2_2_14B_t2v"]
     assert refused.status_code == 422 and "Workflow → Export (API)" in refused.json()["detail"]
     assert saved.status_code == 200 and saved.json()["controls"][0]["key"] == "1/filename_prefix"
     assert derived.json()["has_graph"] is True  # a prompt edited from a library workflow keeps its graph

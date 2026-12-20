@@ -48,6 +48,7 @@ from bundle.website.sites.studio import site_manifest
 
 TINY = bytes(range(256)) * 12_288  # 3 MiB: several download chunks
 WRONG = b"\x01" * 1024
+QWEN = "image_qwen_image_2_1_seedvr2_2x"
 
 
 class FakeSource:
@@ -330,6 +331,22 @@ def test_run_is_refused_while_a_model_it_loads_is_missing(tmp_path, models, cata
     assert [item["state"] for item in after] == ["installed", "installed"]
     assert accepted.status_code == 201  # handed to ComfyUI (down here, so the job then fails)
     assert used_by == ["needs-tiny"]
+
+
+def test_the_seeded_qwen_workflow_requires_catalogued_models_and_is_flagged_non_commercial(tmp_path, models):
+    with studio(tmp_path, models, CATALOG) as app:
+        names = [workflow["name"] for workflow in app.get("/api/workflows").json()]
+        requirements = app.get(f"/api/workflows/{QWEN}").json()["requirements"]
+        page = app.get(f"/workflows/{QWEN}")
+    assert QWEN in names and page.status_code == 200
+    assert {item["entry"] for item in requirements} == {
+        "qwen-image-2.1-int8",
+        "qwen3-vl-8b-int8",
+        "qwen3.5-9b-pe-int8",
+        "seedvr2-7b-int8",
+    }
+    assert all(item["state"] == "missing" and item["folder"] for item in requirements)
+    assert {item["commercial"] for item in requirements if item["entry"].startswith("qwen")} == {False}
 
 
 def test_the_inventory_hashes_each_file_once_and_lists_unknown_files(tmp_path, models, catalog, source):

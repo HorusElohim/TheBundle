@@ -140,7 +140,7 @@ def test_editor_documents_are_refused_with_the_export_hint():
 
 def test_library_is_seeded_once_and_keeps_the_owners_changes(tmp_path):
     library = WorkflowLibrary(tmp_path, SEED_WORKFLOWS)
-    assert library.names() == ["video_ltx2_3_t2v", "video_wan2_2_14B_t2v"]
+    assert library.names() == ["image_qwen_image_2_1_seedvr2_2x", "video_ltx2_3_t2v", "video_wan2_2_14B_t2v"]
     assert library.get("video_ltx2_3_t2v").graph is not None
     api, _ = template("video_wan2_2_14B_t2v")
     library.save("video_wan2_2_14B_t2v", api)  # saved without its graph
