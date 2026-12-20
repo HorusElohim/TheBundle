@@ -1,8 +1,9 @@
 # TheBundle Studio
 
 A private control plane for the GPU host it runs on: live GPU, host and ComfyUI telemetry over a WebSocket, a
-library of ComfyUI workflows to run, durable generation jobs with their results, and the host's ComfyUI under
-`/comfy/`. Studio never resubmits a job on its own, downloads models or calls paid providers.
+library of ComfyUI workflows to run, paid Higgsfield generations inside an owner-set budget, durable generation jobs
+with their results, and the host's ComfyUI under `/comfy/`. Studio never resubmits a job on its own, never downloads
+models, and never spends money without the owner's approval of that one job.
 
 ## Run
 
@@ -13,8 +14,10 @@ bundle website site start studio --host 127.0.0.1 --port 8100
 ```
 
 Every page is reached from Studio's navigation bar: **Dashboard** (`/`: telemetry and the recent jobs),
-**Workflows** (`/workflows`: the library, upload, and a run page per workflow), **Jobs** (`/jobs`: every job, live,
-filterable by state; each opens its detail page with the result player) and **ComfyUI** (`/comfy/`).
+**Workflows** (`/workflows`: choose the provider, ComfyUI's library with upload and a run page per workflow, or the
+curated Higgsfield models with a run page each), **Jobs** (`/jobs`: every job, live, filterable by state; each opens its
+detail page with the result player, and the approval of a paid job), **Budget** (`/budget`: the paid-generation switch,
+the caps, spend and the ledger) and **ComfyUI** (`/comfy/`).
 `/ws/telemetry` streams a `StudioSnapshot` JSON each time a source changes; `/api/status` returns one snapshot in
 which every source has answered, for scripts.
 
@@ -25,7 +28,8 @@ which every source has answered, for scripts.
 | `BUNDLE_STUDIO_PODS` | none | Comma-separated `bundle.pods` names to show, e.g. `ai/comfyui` |
 | `BUNDLE_PODS_ROOT` | the package's pods | Pods folder holding those pods' `.env` and data |
 | `BUNDLE_STUDIO_DATA` | `~/.local/share/thebundle-studio` | Job store (`jobs.sqlite3`) and workflow library (`workflows/`) |
-| `BUNDLE_STUDIO_COMFY_OUTPUT` | none | ComfyUI's output folder on this host (the pod's `data/output`); job results are served from it |
+| `BUNDLE_STUDIO_COMFY_OUTPUT` | none | ComfyUI's output folder on this host (the pod's `data/output`); job results are served from it, and Higgsfield outputs are downloaded into its `higgsfield/` folder |
+| `HF_API_KEY_ID`, `HF_API_KEY_SECRET` | none | The Higgsfield API key; without both, Higgsfield is "not configured" and its models are disabled |
 
 ## Workflow library
 
@@ -43,7 +47,8 @@ as written, or save under a new name.
 ## Jobs
 
 One typed lifecycle, owned by `bundle.studio.service.JobService` and stored in SQLite:
-`queued → submitted → running → succeeded | failed | interrupted | cancelled`. A job records its workflow, the
+`[awaiting_approval →] queued → submitted → running → succeeded | failed | interrupted | cancelled`. Only a paid job
+starts awaiting approval (see [Paid generation](#paid-generation-higgsfield)). A ComfyUI job records its workflow, the
 provider (`comfyui`) and its `prompt_id`, the API prompt submitted, the editor graph sent along as
 `extra_data.extra_pnginfo.workflow`, the requested parameters and the seeds used, ComfyUI's own start and end
 times, ComfyUI's error text, and its outputs.
@@ -62,19 +67,75 @@ times, ComfyUI's error text, and its outputs.
 |---|---|
 | `GET /api/workflows`, `GET /api/workflows/{name}` | The library; one workflow with its API prompt and detected inputs |
 | `PUT /api/workflows/{name}` | Store `{"api": ..., "graph": ...}`; `422` with the export hint for an editor-only file |
-| `POST /api/jobs` | Run `{"workflow": name, "values": {"<node>/<input>": value}}`, or an edited `"prompt"`; `201` with the job |
+| `POST /api/jobs` | Run `{"workflow": name, "values": {"<node>/<input>": value}}`, or an edited `"prompt"`; `201` with the job. `{"provider": "higgsfield", "model": slug, "values": {...}}` creates a paid job awaiting approval at Higgsfield's estimate (`503` not configured, `422` refused inputs) |
 | `GET /api/jobs?state=...` | Newest first, optionally by state |
 | `GET /api/jobs/{id}` | The job, with the submitted prompt |
-| `POST /api/jobs/{id}/cancel` | Drops a queued job from ComfyUI's queue; interrupts a running one, which ends `cancelled` |
+| `POST /api/jobs/{id}/cancel` | Drops a queued job from ComfyUI's queue; interrupts a running one, which ends `cancelled`. A paid job is cancelled before approval or while Higgsfield has it queued; once Higgsfield started it, `409` |
+| `POST /api/jobs/{id}/estimate` | Asks Higgsfield again for the price of a job awaiting approval |
+| `POST /api/jobs/{id}/approve` | `{"usd": "<the estimate shown>"}`: reserves it and sends the job; `403` outside the budget, `409` when the estimate changed |
 | `POST /api/jobs/{id}/rerun` | A new job with the same request |
 | `POST /api/jobs/{id}/open-in-comfy` | Stores the job's graph in ComfyUI's `workflows/studio-open/` and returns the link that opens it |
 | `GET /api/jobs/{id}/assets/{n}` | Output `n` (range requests for seeking; `?download=1` to save): `404` unknown job or output, `409` job not succeeded, `410` file gone |
 | `WS /ws/jobs` | Every job change, as the job view above |
+| `GET /api/models` | The curated Higgsfield models with their inputs, and whether Higgsfield is configured |
+| `GET /api/budget`, `PUT /api/budget` | The switch and caps (`PUT` sets them), committed spend today and this month, what is left, and the ledger |
 
 ```sh
 curl -s -X POST http://192.168.1.20:8100/api/jobs -H 'Content-Type: application/json' \
   -d '{"workflow": "video_ltx2_3_t2v", "values": {"267:266/value": "a red fox at dawn", "267:237/noise_seed": -1}}'
 ```
+
+## Paid generation (Higgsfield)
+
+Studio runs [Higgsfield API](https://docs.higgsfield.ai) models as ordinary jobs next to ComfyUI, from this host only.
+
+**Setup.** Create an API key in the Higgsfield Console (the API is billed separately from the website's plans) and
+put it in an env file only the Studio user can read, outside the repository:
+
+```sh
+install -d -m 700 ~/.config/thebundle-studio
+install -m 600 /dev/null ~/.config/thebundle-studio/higgsfield.env
+$EDITOR ~/.config/thebundle-studio/higgsfield.env   # HF_API_KEY_ID=...  HF_API_KEY_SECRET=...
+```
+
+The user unit loads it with `EnvironmentFile=-%h/.config/thebundle-studio/higgsfield.env`: a missing file means
+"Higgsfield not configured", and the Higgsfield models are disabled. The key is held by the provider's HTTP client
+only: it is never logged, never rendered, never in an API answer, and never sent to the hosts outputs download from.
+
+**Models.** The curated list is in `higgsfield.py` (`CURATED`): each model's endpoint and the inputs Studio offers,
+taken from its API reference. Today: Soul 2 (`higgsfield-ai/soul/v2/standard`, image) and Seedance 2.5
+(`bytedance/seedance-2.5/text-to-video`, video). Changing it is a code change the owner reviews.
+
+**Budget.** Persisted in the job store: a switch for paid generation, **off** until the owner turns it on, and caps
+in USD per job, per day and per month (defaults $2, $10, $50), all set on the Budget page. Higgsfield has no balance
+endpoint, no spend limit and no cost on a finished request, so Studio keeps its own ledger of the estimates it
+approved: a job's estimate is **reserved** at approval, **settled** when Higgsfield completes it, and **released**
+when it fails, is moderated, is cancelled or is interrupted (Higgsfield does not charge those). Committed spend is
+reserved plus settled; days and months are the host's local time. A cap admits a job that reaches it exactly.
+
+**Approval.** A paid job is created `awaiting_approval` at Higgsfield's estimate for its exact request (estimates are
+free). Its page shows the estimate, what each cap still allows, and why approval would be refused right now. Nothing
+leaves the host until the owner clicks **Approve and spend $X**: Studio then checks the switch and every cap, writes
+the reservation and the queued job in one transaction, and only then sends the request. An estimate older than five
+minutes is asked again first; if the price changed, the approval is refused so the owner sees the new one.
+`POST /api/jobs` cannot approve anything.
+
+**Following a job.** The submit carries the Studio job id as its `Idempotency-Key`, so a repeat of the same request
+returns the original request instead of starting (or charging) another. Studio polls the request's status: first
+after 2 s, then ×1.5 with jitter up to 10 s. `in_progress` becomes `running`; `completed` downloads every output into
+`<output root>/higgsfield/<job id>/` and the job succeeds (Higgsfield keeps outputs for seven days and there is no
+local source, so this is the first local copy, not a duplicate); `failed` and `nsfw` become `failed` (the latter with
+a "Moderated" reason); `canceled` becomes `cancelled`. Cancel works while Higgsfield still has the request queued;
+after that it answers `409`.
+
+**Restarts.** An approved job is followed by its request id; it is never submitted again. If Studio stopped before
+Higgsfield answered the submit, the same request goes again under the same idempotency key, which returns the original
+request (or starts the one the owner approved, if the first never arrived). A request Higgsfield no longer knows
+(deleted or expired) ends the job `interrupted` and releases its reservation. A job awaiting approval keeps waiting.
+
+**No webhooks.** Higgsfield can call back a public HTTPS URL when a request ends. Studio's boundary is the private
+network (loopback, LAN or WireGuard): accepting callbacks would mean publishing an endpoint on the internet, so Studio
+polls instead and keeps every connection outbound.
 
 ## How it works
 
@@ -104,12 +165,12 @@ There is no application login: the network is the boundary. The CLI refuses wild
 Bind to loopback, or to a private address that only trusted peers reach (for example through WireGuard, with a
 host firewall that admits only them). Every peer that reaches Studio, on the LAN or through WireGuard, can submit
 and cancel jobs, add workflows to the library, read every job and its outputs, and use ComfyUI through `/comfy/`;
-scripts use the same job API without a login. Telemetry, the workflow and job APIs, ComfyUI requests and every
+scripts use the same job API without a login. The same peers can change the budget and approve paid jobs: anyone who reaches Studio can spend up to the caps.
+Telemetry, the workflow and job APIs, ComfyUI requests and every
 WebSocket refuse other origins (`Origin` or `Sec-Fetch-Site: cross-site`), so a page on another site cannot read
 them or queue a workflow from a peer's browser; request bodies are capped at 32 MiB. ComfyUI's own guard covers loopback hosts only, so this check is what protects it behind
 Studio. `/comfy/` alone allows the inline and evaluated scripts the ComfyUI frontend needs. Never publish the port on a router or behind a public reverse proxy.
 
 ## Next increments
 
-1. Provider adapters (Higgsfield) with explicit approval and a budget for any paid job.
-2. A storyboard editor that submits its shots as jobs.
+1. A storyboard editor that submits its shots as jobs.
