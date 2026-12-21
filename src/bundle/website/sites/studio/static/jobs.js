@@ -111,6 +111,20 @@ export function jobRow(job) {
   return item;
 }
 
+// Rebuild only the rows whose data changed, so a live list keeps its other nodes (and their players) as they are.
+export function keyed(cache, items, build) {
+  const kept = new Map();
+  const nodes = items.map((item) => {
+    const key = JSON.stringify(item);
+    const node = cache.get(item.id)?.key === key ? cache.get(item.id).node : build(item);
+    kept.set(item.id, { key, node });
+    return node;
+  });
+  cache.clear();
+  for (const [id, entry] of kept) cache.set(id, entry);
+  return nodes;
+}
+
 export function connect(onJob, delay = 1000) {
   const socket = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws/jobs`);
   socket.onopen = () => (delay = 1000);

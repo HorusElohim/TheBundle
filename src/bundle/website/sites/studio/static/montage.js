@@ -2,7 +2,7 @@
 // Montage stream. Every value comes from the server; what it does not know renders as "—". A pasted link is sent in
 // a request body and dropped: it never reaches the address bar, storage or the page.
 
-import { api, assetUrl, connect as connectJobs, element, jobRow } from "./jobs.js";
+import { api, assetUrl, connect as connectJobs, element, jobRow, keyed } from "./jobs.js";
 import { bytes } from "./models.js";
 
 const DASH = "—";
@@ -111,19 +111,6 @@ function projectRow(project) {
 }
 
 // Rows and tiles are rebuilt only when what they show changed, so a transfer's progress never reloads a thumbnail.
-function keyed(cache, items, build) {
-  const kept = new Map();
-  const nodes = items.map((item) => {
-    const key = JSON.stringify(item);
-    const node = cache.get(item.id)?.key === key ? cache.get(item.id).node : build(item);
-    kept.set(item.id, { key, node });
-    return node;
-  });
-  cache.clear();
-  for (const [id, entry] of kept) cache.set(id, entry);
-  return nodes;
-}
-
 export function connect(onProject, onOpen, delay = 1000) {
   const socket = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws/montage`);
   socket.onopen = () => {

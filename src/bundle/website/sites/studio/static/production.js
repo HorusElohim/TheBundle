@@ -3,7 +3,7 @@
 // job stream, and its montage playing once it is made. The options and every value come from the server; a pasted
 // share link is sent in a request body and dropped.
 
-import { api, assetUrl, connect, element } from "./jobs.js";
+import { api, assetUrl, connect, element, keyed } from "./jobs.js";
 
 const STAGE_LABEL = { import: "Import", analysis: "Analysis", soundtrack: "Soundtrack", direction: "Direction", render: "Render" };
 const ENGINE_LABEL = { local: "Local AI", conventional: "Deterministic" };
@@ -78,6 +78,16 @@ function productionRow(job, stages) {
   return element("li", { className: "job production" }, children);
 }
 
+// Swap only the rows that changed, in place: a row moved or re-inserted would pause its player.
+function place(list, nodes) {
+  const current = [...list.children];
+  if (current.length !== nodes.length || current.some((node, index) => node !== nodes[index] && nodes.includes(node))) {
+    list.replaceChildren(...nodes);
+    return;
+  }
+  nodes.forEach((node, index) => node !== current[index] && current[index].replaceWith(node));
+}
+
 async function initProduction(root) {
   const form = root.querySelector("[data-link-form]");
   const status = root.querySelector("[data-status]");
@@ -106,9 +116,10 @@ async function initProduction(root) {
   for (const project of overview.projects) choice.append(element("option", { value: project.id, textContent: project.name || project.id.slice(0, 8) }));
 
   const productions = new Map();
+  const rows = new Map();
   function render() {
     const ordered = [...productions.values()].sort((a, b) => b.created_at.localeCompare(a.created_at));
-    list.replaceChildren(...ordered.map((job) => productionRow(job, options.stages)));
+    place(list, keyed(rows, ordered, (job) => productionRow(job, options.stages)));
     root.querySelector("[data-productions-empty]").hidden = ordered.length > 0;
   }
   for (const job of await api("/api/jobs")) if (job.provider === "production") productions.set(job.id, job);
