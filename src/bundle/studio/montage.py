@@ -26,6 +26,10 @@ collection, keyed by the identity the receiver gives that collection, so the sam
 collection, or both at once, open one project; and one media record per file, which joins the library only once the
 receiver reports that file verified. Nothing here downloads, checks pieces or reads an invitation, and the link is
 never stored, logged or sent back.
+
+Analysis: on the owner's Analyze, each verified picture or sound file of the project gets an analysis job in Studio's
+job runtime (`JobService.analyze`), which writes one manifest per source, cached by the source's bytes. A project's
+analysis manifest gathers its sources' manifests under their media ids, each scene a range of that source's own time.
 """
 
 from __future__ import annotations
@@ -43,10 +47,11 @@ from bundle.core import logger
 from bundle.core.data import Data, Field
 
 from . import media
+from .analysis import MANIFEST_VERSION, Manifest
 from .assets import inside
 from .hub import StudioSettings
-from .jobs import now
-from .service import Meter, stop_tasks
+from .jobs import Job, now
+from .service import JobService, Meter, stop_tasks
 
 log = logger.get_logger(__name__)
 
@@ -84,6 +89,8 @@ NOT_CONFIGURED = "Montage is off: set BUNDLE_STUDIO_PORTALIS to the Portalis rec
 NOT_INSTALLED = "The Portalis receiver (portalis-peer) is not installed in Studio's environment."
 STARTING = "The Portalis receiver is starting; try again in a moment."
 DETACHED = "The receiver no longer holds this collection: paste its link again to reopen it."
+NO_JOBS = "Media analysis needs Studio's job runtime."
+ANALYSABLE = frozenset({"video", "image", "audio"})
 
 
 class MontageError(Exception):
@@ -230,6 +237,7 @@ class Media(Data):
     verified_at: datetime | None = None
     info: media.MediaInfo | None = None
     preview: bool | None = None  # None: not derived yet; False: nothing on this host can draw one
+    analysis_job: str | None = None  # the latest analysis asked for this file
 
 
 class MontageStore:
@@ -340,8 +348,10 @@ class MontageService:
         derived: Path,
         opener: Callable[[Path], Receiver] | None = None,
         poll_s: float = POLL_S,
+        jobs: JobService | None = None,
     ) -> None:
-        self.store, self.root, self.poll_s = store, root, poll_s
+        self.store, self.root, self.poll_s, self.jobs = store, root, poll_s, jobs
+        self._manifests: dict[str, Manifest] = {}  # analysis job id -> the manifest it wrote
         self._opener = opener or open_receiver
         self._thumbnails = derived / "thumbnails"
         self.receiver: Receiver | None = None
@@ -358,9 +368,9 @@ class MontageService:
         self._tasks: list[asyncio.Task[None]] = []
 
     @classmethod
-    def from_settings(cls, settings: StudioSettings) -> MontageService:
+    def from_settings(cls, settings: StudioSettings, jobs: JobService | None = None) -> MontageService:
         data = settings.data_dir
-        return cls(MontageStore(data / "montage.sqlite3"), settings.portalis_root, data / "montage")
+        return cls(MontageStore(data / "montage.sqlite3"), settings.portalis_root, data / "montage", jobs=jobs)
 
     @property
     def output(self) -> Path | None:
@@ -373,6 +383,8 @@ class MontageService:
         """Open the receiver in the background, so Studio serves at once, then reconcile and follow every project;
         verified files not described yet are described. Leaving closes the receiver, which keeps its state."""
         self._tasks = [asyncio.create_task(self._open()), asyncio.create_task(self._derive_all())]
+        if self.jobs is not None:
+            self._tasks.append(asyncio.create_task(self._follow_analyses()))
         try:
             yield self
         finally:
@@ -534,6 +546,135 @@ class MontageService:
                 self.store.change_media(media_id, info=info, preview=drawn)
                 self._publish(self.store.project(item.project_id))
 
+    # Analysis
+
+    async def _follow_analyses(self) -> None:
+        """Publish a project again whenever the analysis job of one of its files changes. A newer analysis of the
+        file (a Re-run from its job page) becomes the file's analysis."""
+        async with self.jobs.watch() as events:
+            while True:
+                event = await events.get()
+                media_id = (event.get("parameters") or {}).get("media") if event.get("provider") == "analysis" else None
+                if not media_id or (item := self.store.medium(media_id)) is None:
+                    continue
+                if item.analysis_job != event["id"]:
+                    current = self.jobs.store.get(item.analysis_job) if item.analysis_job else None
+                    if current is not None and current.created_at >= datetime.fromisoformat(event["created_at"]):
+                        continue
+                    self.store.change_media(item.id, analysis_job=event["id"])
+                self._publish(self.store.project(item.project_id))
+
+    async def analyze(self, project_id: str) -> Project:
+        """The owner's Analyze: an analysis job for every verified picture or sound file of the project that has
+        none running or finished. A finished one is asked again only after it failed or was stopped; asking again
+        after a success reuses every cached stage and finds the same manifest."""
+        project = self.project(project_id)
+        if self.jobs is None:
+            raise ReceiverUnavailable(NO_JOBS)
+        for item in self.store.media(project_id):
+            if item.path is None or item.info is None or item.info.kind not in ANALYSABLE:
+                continue
+            current = self.jobs.store.get(item.analysis_job) if item.analysis_job else None
+            if current is not None and current.state not in ("failed", "interrupted", "cancelled"):
+                continue
+            job = await self.jobs.analyze(item.id, item.path, item.name)
+            self.store.change_media(item.id, analysis_job=job.id)
+        self._publish(project)
+        return project
+
+    def _manifest(self, job: Job) -> Manifest | None:
+        if job.id not in self._manifests and (manifest := self.jobs.manifest(job)) is not None:
+            self._manifests[job.id] = manifest
+        return self._manifests.get(job.id)
+
+    def _analysis_view(self, item: Media) -> dict[str, Any] | None:
+        """Where the file's analysis stands, and once it succeeded its scenes, each a range of source time."""
+        if item.path is not None and item.info is not None and item.info.kind not in ANALYSABLE:
+            return {"state": "unsupported", "error": "No picture or sound stream to analyse."}
+        if self.jobs is None or item.analysis_job is None or (job := self.jobs.store.get(item.analysis_job)) is None:
+            return None
+        view = self.jobs.view(job)
+        analysis: dict[str, Any] = {"job": job.id, "state": job.state, "error": job.error, "progress": view["progress"]}
+        if (manifest := self._manifest(job)) is not None:
+            analysis.update(
+                orientation=manifest.orientation,
+                duration_s=manifest.probe.duration_s,
+                rotation=manifest.probe.video.rotation if manifest.probe.video else None,
+                silent=manifest.audio.silent if manifest.audio else None,
+                manifest=f"/api/jobs/{job.id}/assets/0",
+                proxy=f"/api/jobs/{job.id}/assets/1" if manifest.proxy else None,
+                semantics=manifest.semantics.model_dump(mode="json", include={"model", "runtime", "embedding_dims"})
+                if manifest.semantics
+                else None,
+                unavailable=[entry.model_dump(mode="json") for entry in manifest.unavailable],
+                scenes=[
+                    {
+                        **scene.model_dump(mode="json", exclude={"keyframe", "embedding"}),
+                        "keyframe": f"/api/montage/media/{item.id}/keyframes/{scene.index}" if scene.keyframe else None,
+                    }
+                    for scene in manifest.scenes
+                ],
+            )
+        return analysis
+
+    def keyframe(self, media_id: str, index: int) -> Path:
+        """Scene `index`'s still of a verified file's finished analysis."""
+        _, item = self.media_file(media_id)
+        job = self.jobs.store.get(item.analysis_job) if self.jobs and item.analysis_job else None
+        manifest = self._manifest(job) if job else None
+        scene = manifest.scenes[index] if manifest and 0 <= index < len(manifest.scenes) else None
+        if scene is None or scene.keyframe is None:
+            raise NotFound(f"{item.name} has no keyframe {index}")
+        path = inside(self.jobs.analyzer.folder(manifest.source.sha256), scene.keyframe)
+        if path is None or not path.is_file():
+            raise NotFound(f"{item.name} has no keyframe {index}")
+        return path
+
+    def analysis_manifest(self, project_id: str) -> dict[str, Any]:
+        """The project's one versioned analysis manifest: each verified source by its media id and digest, with its
+        scenes as ranges of its own time, its measurements, descriptions and what could not be derived. Sampled
+        signals and embeddings stay in each source's manifest file, named here."""
+        project = self.project(project_id)
+        sources = []
+        for item in self.store.media(project_id):
+            if item.path is None:
+                continue
+            job = self.jobs.store.get(item.analysis_job) if self.jobs and item.analysis_job else None
+            manifest = self._manifest(job) if job else None
+            entry: dict[str, Any] = {
+                "media_id": item.id,
+                "name": item.name,
+                "bytes": item.bytes,
+                "analysis_job": job.id if job else None,
+                "state": job.state if job else ("unsupported" if item.info and item.info.kind not in ANALYSABLE else None),
+                "error": job.error if job else None,
+            }
+            if manifest is not None:
+                folder = manifest.source.sha256
+                entry.update(
+                    sha256=manifest.source.sha256,
+                    manifest=job.assets[0].path,
+                    kind=manifest.probe.kind,
+                    orientation=manifest.orientation,
+                    duration_s=manifest.probe.duration_s,
+                    start_s=manifest.probe.start_s,
+                    video=manifest.probe.video.model_dump(mode="json") if manifest.probe.video else None,
+                    audio=manifest.probe.audio.model_dump(mode="json") if manifest.probe.audio else None,
+                    silent=manifest.audio.silent if manifest.audio else None,
+                    tools=manifest.tools,
+                    semantics=manifest.semantics.model_dump(mode="json", exclude={"descriptions"})
+                    if manifest.semantics
+                    else None,
+                    embeddings=f"{folder}/{manifest.semantics.embeddings}"
+                    if manifest.semantics and manifest.semantics.embeddings
+                    else None,
+                    stages={name: record.key for name, record in manifest.stages.items()},
+                    unavailable=[u.model_dump(mode="json") for u in manifest.unavailable],
+                    scenes=[scene.model_dump(mode="json", exclude={"keyframe"}) for scene in manifest.scenes],
+                )
+            sources.append(entry)
+        return {"version": MANIFEST_VERSION, "project_id": project.id, "time_basis": "source seconds", "sources": sources}
+
     # Watchers
 
     def _publish(self, project: Project | None) -> None:
@@ -599,8 +740,7 @@ class MontageService:
             return "ready"
         return facts.phase
 
-    @staticmethod
-    def _media_view(item: Media, entry: EntryFacts | None) -> dict[str, Any]:
+    def _media_view(self, item: Media, entry: EntryFacts | None) -> dict[str, Any]:
         state = "verified" if item.path else "empty" if item.bytes == 0 else "waiting"
         verified = item.bytes if item.path else entry.verified_bytes if entry else None
         info = item.info.model_dump(mode="json", exclude={"version"}) if item.info else None
@@ -615,6 +755,7 @@ class MontageService:
             "preview": item.preview,
             "url": f"/api/montage/media/{item.id}" if item.path else None,
             "thumbnail": f"/api/montage/media/{item.id}/thumbnail" if item.path and item.preview else None,
+            "analysis": self._analysis_view(item),
         }
 
     # Commands

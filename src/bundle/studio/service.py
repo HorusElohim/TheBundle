@@ -17,14 +17,15 @@
 # specific language governing permissions and limitations
 # under the License.
 
-"""Studio's generation jobs: submission, approval, the provider monitors, reconciliation and assets, in one owner.
+"""Studio's jobs: generation, model installs and media analysis; submission, approval, the provider monitors,
+reconciliation and assets, in one owner.
 
 Every state change is decided here, written to the store, then published. The provider is the authority on what
 happened: ComfyUI's WebSocket says when and its history how it ended; Higgsfield's request status says both; a model
-download is Studio's own work, so it is resumed where it stopped. A prompt queued in ComfyUI by another client (its
-own page, a script) is taken in as a Studio job too, so every run on the host shows in Studio. Nothing is resubmitted
-on Studio's own initiative, no paid request leaves the host before the owner approved it and its estimate was reserved
-inside the budget, and no workflow is sent to ComfyUI while a model it loads is missing.
+download and a media analysis are Studio's own work, so each is resumed where it stopped. A prompt queued in ComfyUI
+by another client (its own page, a script) is taken in as a Studio job too, so every run on the host shows in Studio.
+Nothing is resubmitted on Studio's own initiative, no paid request leaves the host before the owner approved it and
+its estimate was reserved inside the budget, and no workflow is sent to ComfyUI while a model it loads is missing.
 """
 
 from __future__ import annotations
@@ -47,9 +48,11 @@ import httpx
 from bundle.core import logger
 
 from . import budget
+from .analysis import AnalysisError, Analyzer, Manifest
 from .assets import inside, reference, reference_outputs
 from .catalog import Catalog, CatalogEntry, ModelFile, load_catalog
 from .comfy import ComfyProvider, ComfyQueue, ComfyRejected, ComfyUnavailable, QueuedPrompt, queued_by_another
+from .describer import ComfyDescriber
 from .downloads import TIMEOUT as DOWNLOAD_TIMEOUT
 from .downloads import DownloadRejected, DownloadUnavailable, credentials, fetch, partial_path
 from .graph import graph_for
@@ -90,6 +93,7 @@ RELAYED_EVENTS = frozenset({"execution_start", "executing", "progress", "executi
 EARLY_PROMPTS, EARLY_MESSAGES = 8, 512  # relayed messages kept for prompts not taken in yet
 RECENT_FINISHED = 8  # finished prompts looked at on each queue change, for those that never showed queued
 NO_MODELS_ROOT = "Studio has no models folder configured: set BUNDLE_STUDIO_MODELS to ComfyUI's models folder."
+NO_ANALYSIS = "Media analysis is off: Montage has no receiver folder (BUNDLE_STUDIO_PORTALIS)."
 
 
 class JobError(Exception):
@@ -190,6 +194,8 @@ class JobService:
         inventory: Inventory | None,
         downloads: httpx.AsyncClient,
         tokens: dict[str, Any],
+        analyzer: Analyzer | None = None,
+        analysis_sources: Path | None = None,
     ) -> None:
         self.store, self.library, self.comfy, self.higgsfield = store, library, comfy, higgsfield
         self.output_root, self.poll_s = output_root, poll_s
@@ -197,6 +203,8 @@ class JobService:
         self._active: dict[str, str] = {}  # ComfyUI prompt_id -> job id, for the unfinished jobs it holds
         self._followers: dict[str, asyncio.Task[None]] = {}  # job id -> its Higgsfield follower or its download
         self._download_turn = asyncio.Lock()  # one download at a time; the others wait queued
+        self.analyzer, self.analysis_sources = analyzer, analysis_sources  # the analysis reads originals from there
+        self._analysis_turn = asyncio.Lock()  # one analysis at a time, so it never takes the host from the others
         self._verification: asyncio.Task[int] | None = None
         self._progress: dict[str, Progress] = {}
         self._ran: dict[str, set[str]] = {}  # job id -> the prompt nodes ComfyUI finished or took from its cache
@@ -211,17 +219,22 @@ class JobService:
         """The service as `settings` describe it; a catalog that does not load stops Studio from starting."""
         catalog = load_catalog(settings.models_catalog)
         root = settings.models_root
+        comfy = ComfyProvider(settings.comfy_port)
+        inventory = Inventory(root, catalog, settings.data_dir / "model-hashes.json") if root else None
+        describer = ComfyDescriber(comfy, settings.comfy_output, lambda name: model_state(catalog, inventory, name))
         return cls(
             JobStore(settings.data_dir / "jobs.sqlite3"),
             WorkflowLibrary(settings.data_dir / "workflows", settings.workflow_seeds),
-            ComfyProvider(settings.comfy_port),
+            comfy,
             HiggsfieldProvider(settings.higgsfield_key_id, settings.higgsfield_key_secret, settings.higgsfield_url),
             settings.comfy_output,
             settings.higgsfield_poll_s,
             catalog,
-            Inventory(root, catalog, settings.data_dir / "model-hashes.json") if root else None,
+            inventory,
             httpx.AsyncClient(timeout=DOWNLOAD_TIMEOUT, follow_redirects=True),
             {"huggingface": settings.hf_token, "civitai": settings.civitai_token},
+            Analyzer(settings.data_dir / "analysis", describer),
+            settings.portalis_root / "output" if settings.portalis_root else None,
         )
 
     # Lifecycle
@@ -241,6 +254,8 @@ class JobService:
                     self._follow(job.id, self._follow_paid)
             elif job.provider == "download":
                 self._follow(job.id, self._install)
+            elif job.provider == "analysis":
+                self._follow(job.id, self._analyse)
             elif job.provider_job_id is None:
                 await self._move(job, "interrupted", error=LOST_BY_STUDIO)
             else:
@@ -528,6 +543,8 @@ class JobService:
             return await self.quote(job.model, job.parameters)
         if job.provider == "download":
             return await self.install(job.model)
+        if job.provider == "analysis":
+            return await self.analyze(job.prompt["media"], job.prompt["path"], job.prompt["name"])
         requested = copy.deepcopy(job.prompt)
         for key, value in job.parameters.items():
             node, _, name = key.rpartition("/")
@@ -565,8 +582,8 @@ class JobService:
             raise JobConflict(f"Job {job_id} already ended: {job.state}")
         if job.provider == "higgsfield":
             return await self._cancel_paid(job)
-        if job.provider == "download":
-            return await self._cancel_install(job)
+        if job.provider in ("download", "analysis"):
+            return await self._cancel_follower(job)
         if job.provider_job_id is None:
             return await self._move(job, "cancelled")
         try:
@@ -602,15 +619,81 @@ class JobService:
             raise JobConflict(f"Job {job_id} has not succeeded: {job.state}")
         if not 0 <= index < len(job.assets):
             raise JobNotFound(f"Job {job_id} has no output {index}")
-        asset = job.assets[index]
-        if self.output_root is None:
+        asset, root = job.assets[index], self._asset_root(job)
+        if root is None:
             raise AssetGone("Studio has no output folder configured")
-        path = inside(self.output_root, asset.path)
+        path = inside(root, asset.path)
         if path is None:
             raise AssetRefused(f"{asset.path} resolves outside the output folder")
         if not path.is_file():
             raise AssetGone(f"{asset.path} is no longer in the output folder")
         return path, asset
+
+    def _asset_root(self, job: Job) -> Path | None:
+        """Where a job's outputs are: an analysis' in its own folder, every other job's in ComfyUI's output folder."""
+        if job.provider == "analysis":
+            return self.analyzer.root if self.analyzer else None
+        return self.output_root
+
+    # Media analysis: one verified original's analysis, run as a job, stage by stage
+
+    async def analyze(self, media: str, path: str, name: str) -> Job:
+        """An analysis job for Montage media `media`, the verified original at `path` in the receiver's output
+        folder; while one for the same media is unfinished, that one."""
+        if self.analyzer is None or self.analysis_sources is None:
+            raise ProviderDisabled(NO_ANALYSIS)
+        if inside(self.analysis_sources, path) is None:
+            raise AssetRefused(f"{name} resolves outside the receiver's output folder")
+        for job in self.store.unfinished():
+            if job.provider == "analysis" and job.prompt.get("media") == media:
+                return job
+        request = {"media": media, "path": path, "name": name, "config": self.analyzer.config.model_dump(mode="json")}
+        job = Job(provider="analysis", model=name, prompt=request, parameters={"media": media})
+        self._publish(self.store.put(job))
+        self._follow(job.id, self._analyse)
+        return job
+
+    async def _analyse(self, job_id: str) -> None:
+        """Run the stages, after the analyses ahead. Studio stopping leaves the job as it is, to resume from its
+        finished stages on the next start; a stage that cannot read the source ends it failed, with the reason."""
+        async with self._analysis_turn:
+            if (job := self._job(job_id)) is None or job.finished:
+                return
+            try:
+                source = inside(self.analysis_sources, job.prompt["path"]) if self.analysis_sources else None
+                if source is None or not source.is_file():
+                    raise AnalysisError(f"{job.prompt['name']} is no longer where the receiver verified it")
+                if job.state == "queued":
+                    job = await self._move(job, "submitted", submitted_at=now())
+                if job.state == "submitted":
+                    job = await self._move(job, "running", started_at=now())
+
+                def report(stage: str, value: int | None, maximum: int | None) -> None:
+                    self._progress[job_id] = Progress(node=stage, label=stage.capitalize(), value=value, max=maximum)
+                    self._publish(job)
+
+                manifest, path = await self.analyzer.analyze(source, job.prompt["name"], report)
+            except (AnalysisError, OSError) as error:
+                log.warning("analysis %s of %s failed: %s", job_id, job.prompt.get("name"), error)
+                await self._move(job, "failed", error=str(error))
+                return
+            folder = self.analyzer.folder(manifest.source.sha256)
+            files = [path, *([folder / manifest.proxy] if manifest.proxy else [])]
+            assets = [
+                await asyncio.to_thread(reference, self.analyzer.root, file.relative_to(self.analyzer.root).as_posix())
+                for file in files
+            ]
+            log.info("analysis %s of %s: %d scenes", job_id, job.prompt["name"], len(manifest.scenes))
+            await self._move(job, "succeeded", assets=[asset for asset in assets if asset is not None])
+
+    def manifest(self, job: Job) -> Manifest | None:
+        """The source manifest an analysis job wrote, or None while it has none."""
+        if job.provider != "analysis" or job.state != "succeeded" or not job.assets or self.analyzer is None:
+            return None
+        path = inside(self.analyzer.root, job.assets[0].path)
+        if path is None or not path.is_file():
+            return None
+        return Manifest.model_validate_json(path.read_text())
 
     # Paid jobs (Higgsfield): estimate, approval inside the budget, then the request followed to its end
 
@@ -921,8 +1004,9 @@ class JobService:
             self._progress[job.id] = Progress(node=file.path, label=file.name, value=value, max=total, rate=meter.rate)
             self._publish(job)
 
-    async def _cancel_install(self, job: Job) -> Job:
-        """Stop the download at once. Its `.part` file stays, so installing the entry again resumes it."""
+    async def _cancel_follower(self, job: Job) -> Job:
+        """Stop the download or the analysis at once. What it finished stays (a download's `.part` file, an analysis'
+        stage files), so the next attempt resumes from there."""
         await stop_tasks(self._followers.get(job.id))
         return await self._move(job, "cancelled")
 
@@ -952,6 +1036,13 @@ class JobService:
             rules.monthly_usd,
         )
         return self.budget_view()
+
+
+def model_state(catalog: Catalog, inventory: Inventory | None, name: str) -> tuple[str | None, str | None]:
+    """The catalogued SHA-256 of model file `name`, and what Studio's inventory found of it on disk."""
+    declared = next((file for _, file in catalog.named(name)), None)
+    found = next((model for model in inventory.scan() if model.name == name), None) if inventory else None
+    return (declared.sha256 if declared else None), (found.state if found else None)
 
 
 class Meter:

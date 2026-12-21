@@ -191,6 +191,23 @@ class ComfyProvider:
         """Interrupt the prompt only if it is the one executing."""
         await self._request("POST", "/interrupt", json={"prompt_id": prompt_id})
 
+    async def system_stats(self) -> dict[str, Any]:
+        return await self._json("GET", "/system_stats")
+
+    async def node_info(self, node: str) -> dict[str, Any]:
+        """ComfyUI's description of node class `node`: its inputs, with the files each loader can choose from."""
+        return (await self._json("GET", f"/object_info/{quote(node, safe='')}")).get(node) or {}
+
+    async def upload_image(self, data: bytes, name: str, subfolder: str) -> str:
+        """Put `data` in ComfyUI's input folder as `<subfolder>/<name>` (replacing an older one), for LoadImage."""
+        files = {"image": (name, data, "image/jpeg")}
+        form = {"subfolder": subfolder, "overwrite": "true", "type": "input"}
+        response = await self._request("POST", "/upload/image", files=files, data=form)
+        if response.status_code != 200:
+            raise ComfyRejected(f"ComfyUI refused the image upload ({response.status_code})")
+        body = response.json()
+        return f"{body.get('subfolder')}/{body['name']}" if body.get("subfolder") else body["name"]
+
     async def open_workflow(self, folder: str, name: str, graph: dict[str, Any]) -> None:
         """Make `workflows/<folder>/` hold just this graph, which ComfyUI opens from `/?workflows=<folder>`."""
         directory = f"workflows/{folder}"

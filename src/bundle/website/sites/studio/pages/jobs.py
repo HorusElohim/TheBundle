@@ -29,7 +29,7 @@ from starlette.requests import HTTPConnection
 
 from bundle.core.data import Data, Field
 from bundle.studio.jobs import FINAL_STATES, TRANSITIONS, Provider
-from bundle.studio.service import JobService
+from bundle.studio.service import InvalidRequest, JobService
 from bundle.website.core.templating import PageModule, base_context
 
 from .origin import refuse_cross_site, same_origin
@@ -102,6 +102,8 @@ async def submit_job(request: Request, body: SubmitRequest):
         job = await service.quote(body.model, body.values)
     elif body.provider == "download":
         job = await service.install(body.model)
+    elif body.provider == "analysis":
+        raise InvalidRequest("An analysis starts from its Montage project.")
     else:
         job = await service.submit(body.workflow, body.values, body.prompt)
     return detail(service, job.id)

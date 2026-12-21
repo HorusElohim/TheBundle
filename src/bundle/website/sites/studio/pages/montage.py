@@ -95,6 +95,24 @@ async def import_project(request: Request, project_id: str):
     return service.view(service.request_import(project_id))
 
 
+@page.router.post("/api/montage/projects/{project_id}/analyze", dependencies=guarded)
+async def analyze_project(request: Request, project_id: str):
+    """Analyse every verified picture and sound file of the project, as jobs; files already analysed are kept."""
+    service = montage(request)
+    return service.view(await service.analyze(project_id))
+
+
+@page.router.get("/api/montage/projects/{project_id}/analysis", dependencies=guarded)
+async def project_analysis(request: Request, project_id: str):
+    """The project's versioned analysis manifest: its sources by media id, each scene a range of source time."""
+    return montage(request).analysis_manifest(project_id)
+
+
+@page.router.get("/api/montage/media/{media_id}/keyframes/{index}", dependencies=guarded)
+async def media_keyframe(request: Request, media_id: str, index: int) -> FileResponse:
+    return FileResponse(montage(request).keyframe(media_id, index), media_type="image/jpeg")
+
+
 @page.router.get("/api/montage/media/{media_id}", dependencies=guarded)
 async def media_file(request: Request, media_id: str, download: bool = False) -> FileResponse:
     """A verified original where the receiver put it, with range requests for seeking; `download` asks to save it."""

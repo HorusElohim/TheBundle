@@ -1,0 +1,350 @@
+# Copyright 2026 HorusElohim
+#
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+
+"""Media analysis through the shipped site: Montage imports labeled originals (made here with FFmpeg, nothing
+external), Analyze runs them as jobs in Studio's job runtime with the real FFmpeg and NumPy stages, and a stand-in for
+ComfyUI's HTTP API answers the description prompts the real describer sends. The real model runs in the Atlas check.
+"""
+
+import hashlib
+import json
+import socket
+import struct
+import subprocess
+import sys
+import uuid
+from pathlib import Path
+from threading import Thread
+
+import numpy as np
+import pytest
+import uvicorn
+from fastapi.testclient import TestClient
+from starlette.applications import Starlette
+from starlette.requests import Request
+from starlette.responses import JSONResponse, Response
+from starlette.routing import Route
+from test_montage import FakeReceiver, ffmpeg, project, ready, until
+
+from bundle.studio import StudioSettings, montage
+from bundle.studio.analysis import read_cuts, scene_ranges
+from bundle.website.core import create_app
+from bundle.website.sites.studio import site_manifest
+
+LINK = "https://portalis.live/c#analysis-fixtures"
+KEY = "f" * 40
+CUTS = (2.0, 3.5, 4.5)  # the labeled shot boundaries of the fixture, in seconds
+FRAME = 1 / 30
+MODEL = "qwen3vl_8b_int8_convrot.safetensors"
+DIMS = 8
+
+
+def fixtures(folder: Path) -> dict[str, bytes]:
+    """Four shots cut at CUTS (moving test pattern, zooming fractal, noisy bars, a still color card), as a landscape
+    file, as the same pixels displayed portrait by rotation metadata, without sound, with silence; a still; a file no
+    tool reads; and a truncated video."""
+    folder.mkdir(parents=True, exist_ok=True)
+    run = ["ffmpeg", "-nostdin", "-v", "error", "-y"]
+    shots = [
+        "testsrc2=size=320x180:rate=30",
+        "mandelbrot=size=320x180:rate=30",
+        "smptebars=size=320x180:rate=30",
+        "color=c=0x305080:size=320x180:rate=30",
+    ]
+    lengths = [CUTS[0], CUTS[1] - CUTS[0], CUTS[2] - CUTS[1], 1.5]
+    inputs = [arg for shot in shots for arg in ("-f", "lavfi", "-i", shot)]
+    chains = ";".join(f"[{i}:v]trim=0:{length},setpts=PTS-STARTPTS[s{i}]" for i, length in enumerate(lengths))
+    graph = f"{chains};{''.join(f'[s{i}]' for i in range(4))}concat=n=4:v=1:a=0,format=yuv420p[v]"
+    total = str(sum(lengths))
+    landscape = folder / "landscape.mp4"
+    sound = ["-f", "lavfi", "-i", "sine=f=440:r=48000"]
+    encode = ["-t", total, "-c:v", "libx264", "-preset", "veryfast", "-c:a", "aac", str(landscape)]
+    subprocess.run([*run, *inputs, *sound, "-filter_complex", graph, "-map", "[v]", "-map", "4:a", *encode], check=True)
+    subprocess.run(
+        [*run, "-display_rotation", "90", "-i", str(landscape), "-c", "copy", str(folder / "portrait.mp4")], check=True
+    )
+    subprocess.run([*run, "-i", str(landscape), "-an", "-c", "copy", str(folder / "mute.mp4")], check=True)
+    quiet = ["-f", "lavfi", "-i", "anullsrc=r=48000:cl=mono", "-map", "0:v", "-map", "1:a", "-t", total]
+    subprocess.run([*run, "-i", str(landscape), *quiet, "-c:v", "copy", "-c:a", "aac", str(folder / "silent.mp4")], check=True)
+    subprocess.run(
+        [*run, "-f", "lavfi", "-i", "color=c=orange:size=200x120", "-frames:v", "1", str(folder / "card.png")], check=True
+    )
+    names = ["landscape.mp4", "portrait.mp4", "mute.mp4", "silent.mp4", "card.png"]
+    files = {name: (folder / name).read_bytes() for name in names}
+    files["notes.bin"] = b"\x00\x01 not media"
+    files["broken.mp4"] = files["landscape.mp4"][: len(files["landscape.mp4"]) // 3]
+    return files
+
+
+class FakeComfy:
+    """ComfyUI's HTTP API as the describer uses it: the loader's model list, image upload, prompts that end at once
+    with a description (and, like SaveConditioning, a conditioning file in the output folder), queue and history."""
+
+    def __init__(self, output: Path, models: list[str]) -> None:
+        self.output, self.models = output, models
+        self.uploads: dict[str, bytes] = {}
+        self.prompts: list[dict] = []
+        self.history: dict[str, dict] = {}
+        listener = socket.socket()
+        listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        listener.bind(("127.0.0.1", 0))
+        self.port = listener.getsockname()[1]
+        routes = [
+            Route("/system_stats", lambda request: JSONResponse({"system": {"comfyui_version": "fake-1"}})),
+            Route("/object_info/CLIPLoader", self._loader),
+            Route("/upload/image", self._upload, methods=["POST"]),
+            Route("/prompt", self._prompt, methods=["POST"]),
+            Route("/history/{prompt_id}", self._history),
+            Route("/queue", lambda request: JSONResponse({"queue_running": [], "queue_pending": []})),
+            Route("/api/jobs", lambda request: JSONResponse({"jobs": []})),
+        ]
+        self.server = uvicorn.Server(uvicorn.Config(Starlette(routes=routes), log_level="warning"))
+        self.thread = Thread(target=self.server.run, kwargs={"sockets": [listener]}, daemon=True)
+        self.thread.start()
+        while not self.server.started:
+            self.thread.join(0.01)
+
+    def stop(self) -> None:
+        self.server.should_exit = True
+        self.thread.join(10)
+
+    async def _loader(self, request: Request) -> Response:
+        return JSONResponse({"CLIPLoader": {"input": {"required": {"clip_name": [self.models], "type": [["qwen_image"]]}}}})
+
+    async def _upload(self, request: Request) -> Response:
+        boundary = request.headers["content-type"].split("boundary=", 1)[1].encode()
+        fields, filename = {}, None
+        for part in (await request.body()).split(b"--" + boundary)[1:-1]:
+            head, _, value = part[2:-2].partition(b"\r\n\r\n")  # each part sits between CRLFs
+            disposition = head.decode().split("\r\n")[0]
+            field = disposition.split('name="', 1)[1].split('"', 1)[0]
+            if 'filename="' in disposition:
+                filename = disposition.split('filename="', 1)[1].split('"', 1)[0]
+            fields[field] = value
+        self.uploads[f"{fields['subfolder'].decode()}/{filename}"] = fields["image"]
+        return JSONResponse({"name": filename, "subfolder": fields["subfolder"].decode(), "type": "input"})
+
+    async def _prompt(self, request: Request) -> Response:
+        prompt = (await request.json())["prompt"]
+        self.prompts.append(prompt)
+        prompt_id = str(uuid.uuid4())
+        image = self.uploads[prompt["keyframe"]["inputs"]["image"]]
+        text = f"A keyframe numbered {hashlib.sha256(image).hexdigest()[:8]}."
+        prefix = self.output / prompt["save"]["inputs"]["filename_prefix"]
+        prefix.parent.mkdir(parents=True, exist_ok=True)
+        tensor = np.arange(3 * DIMS, dtype=np.float32).reshape(1, 3, DIMS) + len(self.prompts)
+        header = json.dumps(
+            {"conditioning": {"dtype": "F32", "shape": [1, 3, DIMS], "data_offsets": [0, tensor.nbytes]}}
+        ).encode()
+        (prefix.parent / f"{prefix.name}_00001_.safetensors").write_bytes(
+            struct.pack("<Q", len(header)) + header + tensor.tobytes()
+        )
+        self.history[prompt_id] = {
+            "status": {"status_str": "success", "completed": True, "messages": []},
+            "outputs": {"words": {"text": [text]}},
+        }
+        return JSONResponse({"prompt_id": prompt_id, "number": len(self.prompts), "node_errors": {}})
+
+    async def _history(self, request: Request) -> Response:
+        prompt_id = request.path_params["prompt_id"]
+        return JSONResponse({prompt_id: self.history[prompt_id]} if prompt_id in self.history else {})
+
+
+def studio(tmp_path: Path, comfy_port: int, receiver: FakeReceiver) -> TestClient:
+    settings = StudioSettings(
+        gpu_command=(sys.executable, "-c", "pass"),
+        comfy_port=comfy_port,
+        data_dir=tmp_path / "studio",
+        workflow_seeds=None,
+        portalis_root=receiver.output.parent,
+        comfy_output=tmp_path / "comfy-output",
+    )
+    return TestClient(create_app(site_manifest(settings)))
+
+
+@pytest.fixture
+def receiver(tmp_path, monkeypatch) -> FakeReceiver:
+    fake = FakeReceiver(tmp_path / "receiver")
+    monkeypatch.setattr(montage, "open_receiver", lambda root: fake)
+    return fake
+
+
+def imported(app: TestClient, receiver: FakeReceiver, files: dict[str, bytes]) -> str:
+    """The fixtures imported through Montage, each verified and described."""
+    ready(app)
+    project_id = app.post("/api/montage/links", json={"link": LINK, "name": "Fixtures"}).json()["id"]
+    receiver.reveal(KEY)
+    project(app, project_id, lambda view: view["state"] == "ready")
+    app.post(f"/api/montage/projects/{project_id}/import")
+    project(app, project_id, lambda view: view["phase"] == "download_requested")
+    for entry in range(len(files)):
+        receiver.complete(KEY, entry)
+    project(app, project_id, lambda view: all(item["preview"] is not None for item in view["media"]), 30)
+    return project_id
+
+
+def analysed(app: TestClient, project_id: str) -> dict:
+    app.post(f"/api/montage/projects/{project_id}/analyze")
+    finished = {"succeeded", "failed", "unsupported"}
+    return project(
+        app,
+        project_id,
+        lambda view: all((item["analysis"] or {}).get("state") in finished for item in view["media"]),
+        120,
+    )
+
+
+def stage_files(root: Path) -> dict[str, int]:
+    return {str(path.relative_to(root)): path.stat().st_mtime_ns for path in root.rglob("*") if path.is_file()}
+
+
+@ffmpeg
+def test_analysis_finds_the_labeled_cuts_upright_and_reuses_every_stage_after_a_restart(tmp_path, receiver):
+    files = fixtures(tmp_path / "originals")
+    receiver.offer(KEY, files, LINK)
+    comfy = FakeComfy(tmp_path / "comfy-output", [MODEL])
+    try:
+        with studio(tmp_path, comfy.port, receiver) as app:
+            project_id = imported(app, receiver, files)
+            view = analysed(app, project_id)
+            manifest = app.get(f"/api/montage/projects/{project_id}/analysis").json()
+            items = {item["name"]: item for item in view["media"]}
+            landscape = items["landscape.mp4"]["analysis"]
+            keyframe = app.get(landscape["scenes"][1]["keyframe"])
+            proxy = app.get(landscape["proxy"])
+            job = app.get(f"/api/jobs/{landscape['job']}").json()
+        prompts = len(comfy.prompts)
+        analysis_root = tmp_path / "studio" / "analysis"
+        before = stage_files(analysis_root)
+        old_jobs = {source["analysis_job"] for source in manifest["sources"] if source["analysis_job"]}
+        with studio(tmp_path, comfy.port, receiver) as app:  # Studio restarted: every stage is found on disk
+            receiver.restart()
+            ready(app)
+            for job_id in old_jobs:  # Re-run, as from the job page: a new job for the same file
+                app.post(f"/api/jobs/{job_id}/rerun")
+            rerun = until(
+                lambda: app.get(f"/api/montage/projects/{project_id}/analysis").json(),
+                lambda m: all(
+                    s["analysis_job"] not in old_jobs and s["state"] in ("succeeded", "failed")
+                    for s in m["sources"]
+                    if s["analysis_job"]
+                ),
+                120,
+            )
+    finally:
+        comfy.stop()
+
+    sources = {source["name"]: source for source in manifest["sources"]}
+    assert manifest["version"] == 1 and manifest["time_basis"] == "source seconds"
+    for name in ("landscape.mp4", "portrait.mp4", "mute.mp4", "silent.mp4"):
+        source = sources[name]
+        starts = [scene["start_s"] for scene in source["scenes"]]
+        assert source["state"] == "succeeded" and len(starts) == len(CUTS) + 1, (name, starts)
+        assert all(abs(found - label) <= FRAME for found, label in zip(starts[1:], CUTS, strict=True)), (name, starts)
+        assert source["scenes"][-1]["end_s"] == pytest.approx(6.0, abs=0.1)
+        assert source["sha256"] == hashlib.sha256(files[name]).hexdigest()
+        assert all(scene["description"].startswith("A keyframe numbered ") for scene in source["scenes"])
+        assert [scene["embedding"] for scene in source["scenes"]] == [0, 1, 2, 3]
+        assert source["semantics"]["model"] == MODEL and source["semantics"]["runtime"] == "ComfyUI fake-1"
+        assert source["semantics"]["embedding_dims"] == DIMS and source["embeddings"].endswith(".npy")
+    # Orientation: the rotated file is shown portrait, from the same coded pixels, with the same cuts.
+    assert sources["landscape.mp4"]["orientation"] == "landscape" and sources["landscape.mp4"]["video"]["rotation"] == 0
+    portrait = sources["portrait.mp4"]
+    assert portrait["orientation"] == "portrait" and portrait["video"]["rotation"] == 90
+    assert (portrait["video"]["coded_width"], portrait["video"]["width"], portrait["video"]["height"]) == (320, 180, 320)
+    # Picture metrics follow the content: the still color card neither moves nor shakes; the test pattern moves.
+    moving, card = sources["landscape.mp4"]["scenes"][0]["metrics"], sources["landscape.mp4"]["scenes"][3]["metrics"]
+    assert moving["motion"] > card["motion"] and card["motion"] < 1 and card["stability"] == 1
+    assert 0 < card["exposure"] < 1 and card["sharpness"] < moving["sharpness"]
+    # Sound: a tone, digital silence, none at all.
+    assert (
+        sources["landscape.mp4"]["silent"] is False
+        and sources["landscape.mp4"]["scenes"][0]["metrics"]["audio_rms_db"] > -30  # FFmpeg's sine is at 1/8 of full scale
+    )
+    assert sources["silent.mp4"]["silent"] is True and sources["silent.mp4"]["scenes"][0]["metrics"]["silent"] is True
+    assert (
+        sources["mute.mp4"]["silent"] is None
+        and {"field": "audio", "reason": "no sound stream"} in sources["mute.mp4"]["unavailable"]
+    )
+    # A still is one scene without a duration; a file no tool reads is not analysed; a broken one fails visibly.
+    card_source = sources["card.png"]
+    assert card_source["kind"] == "image" and [(s["start_s"], s["end_s"]) for s in card_source["scenes"]] == [(0.0, None)]
+    assert sources["notes.bin"]["state"] == "unsupported" and sources["notes.bin"]["analysis_job"] is None
+    assert sources["broken.mp4"]["state"] == "failed" and sources["broken.mp4"]["error"].startswith("ffprobe failed: ")
+    # Playable references: the keyframe and the proxy are served; the job is a Studio job with the manifest as output.
+    assert keyframe.status_code == 200 and keyframe.content[:2] == b"\xff\xd8"
+    assert proxy.status_code == 200 and proxy.headers["content-type"] == "video/mp4"
+    assert job["provider"] == "analysis" and job["state"] == "succeeded" and job["assets"][0]["path"].endswith(".json")
+    # Restart: the reruns recompute nothing and ask the model nothing; the manifest is the same.
+    assert len(comfy.prompts) == prompts
+    after = stage_files(analysis_root)
+    assert {name: stamp for name, stamp in after.items() if name in before} == before
+    assert set(after) == set(before)
+
+    def same(m: dict) -> list[dict]:
+        return [{k: v for k, v in s.items() if k != "analysis_job"} for s in m["sources"]]
+
+    assert same(rerun) == same(manifest)
+    # Originals: never changed.
+    for name, data in files.items():
+        assert (receiver.output / KEY / name).read_bytes() == data
+
+
+@ffmpeg
+def test_descriptions_unavailable_without_the_model_are_filled_on_the_next_run(tmp_path, receiver):
+    files = {name: data for name, data in fixtures(tmp_path / "originals").items() if name == "landscape.mp4"}
+    receiver.offer(KEY, files, LINK)
+    comfy = FakeComfy(tmp_path / "comfy-output", [])  # ComfyUI without the model: nothing is downloaded
+    try:
+        with studio(tmp_path, comfy.port, receiver) as app:
+            project_id = imported(app, receiver, files)
+            first = analysed(app, project_id)["media"][0]["analysis"]
+            comfy.models.append(MODEL)  # the owner installed it
+            app.post(f"/api/jobs/{first['job']}/rerun")
+            job_id = until(
+                lambda: app.get(f"/api/montage/projects/{project_id}").json()["media"][0]["analysis"],
+                lambda analysis: analysis["job"] != first["job"] and analysis["state"] == "succeeded",
+                60,
+            )
+            second = app.get(f"/api/montage/projects/{project_id}").json()["media"][0]["analysis"]
+    finally:
+        comfy.stop()
+    assert job_id and first["state"] == "succeeded" and comfy.prompts
+    assert {"field": "description", "reason": f"{MODEL} is not installed in ComfyUI's text encoders"} in first["unavailable"]
+    assert all(scene["description"] is None for scene in first["scenes"])
+    assert all(scene["description"] for scene in second["scenes"]) and second["unavailable"] == []
+    assert [s["start_s"] for s in second["scenes"]] == [s["start_s"] for s in first["scenes"]]
+
+
+def test_cuts_closer_than_the_minimum_scene_do_not_open_scenes():
+    log = "[scdet @ 0x1] lavfi.scd.score: 18.1, lavfi.scd.time: 2\n[scdet @ 0x1] lavfi.scd.score: 12.0, lavfi.scd.time: 2.2\n"
+    log += "[scdet @ 0x1] lavfi.scd.score: 30.5, lavfi.scd.time: 5.9\n"
+    cuts = read_cuts(log)
+    assert cuts == [(2.0, 18.1), (2.2, 12.0), (5.9, 30.5)]
+    assert scene_ranges(cuts, 6.0, 0.5) == [(0.0, 2.0, None), (2.0, 6.0, 18.1)]
+    assert scene_ranges([], 3.0, 0.5) == [(0.0, 3.0, None)]
+
+
+def test_analysis_is_refused_outside_montage(tmp_path):
+    settings = StudioSettings(
+        gpu_command=(sys.executable, "-c", "pass"), comfy_port=9, data_dir=tmp_path / "s", workflow_seeds=None
+    )
+    with TestClient(create_app(site_manifest(settings))) as app:
+        refused = app.post("/api/jobs", json={"provider": "analysis"})
+    assert refused.status_code == 422 and "Montage" in refused.json()["detail"]

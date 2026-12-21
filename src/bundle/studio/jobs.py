@@ -42,7 +42,7 @@ from bundle.core.data import Data, Field
 from .budget import Budget, LedgerEntry
 
 JobState = Literal["awaiting_approval", "queued", "submitted", "running", "succeeded", "failed", "interrupted", "cancelled"]
-Provider = Literal["comfyui", "higgsfield", "download"]
+Provider = Literal["comfyui", "higgsfield", "download", "analysis"]
 Origin = Literal["studio", "comfyui"]  # who queued the job: Studio, or ComfyUI's own page (or a script) on its own
 
 FINAL_STATES: frozenset[str] = frozenset({"succeeded", "failed", "interrupted", "cancelled"})
@@ -110,7 +110,7 @@ class Job(Data):
     workflow: str | None = None
     provider: Provider = "comfyui"
     origin: Origin = "studio"
-    model: str | None = None  # the paid provider's model endpoint, or the catalog entry a download installs
+    model: str | None = None  # the paid model endpoint, the catalog entry a download installs, the media analysed
     shot: str | None = None  # the storyboard shot this job is an attempt of
     provider_job_id: str | None = None
     state: JobState = "queued"

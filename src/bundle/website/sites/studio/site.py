@@ -49,7 +49,7 @@ async def serve_jobs(app: FastAPI) -> AsyncIterator[None]:
     settings = app.state.studio_hub.settings
     async with (
         JobService.from_settings(settings).running() as service,
-        MontageService.from_settings(settings).running() as montage_service,
+        MontageService.from_settings(settings, service).running() as montage_service,
     ):
         app.state.studio_jobs = service
         app.state.studio_montage = montage_service
