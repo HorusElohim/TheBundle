@@ -57,7 +57,7 @@ from bundle.core import logger
 from bundle.core.data import Data, Field
 
 from . import director, media, moments
-from .analysis import MANIFEST_VERSION, AnalysisError, Manifest, Stages
+from .analysis import MANIFEST_VERSION, AnalysisError, Manifest, Stages, probe_key
 from .assets import inside
 from .hub import StudioSettings
 from .jobs import Job, now
@@ -678,10 +678,16 @@ class MontageService:
                     self.store.change_media(item.id, analysis_job=event["id"])
                 self._publish(self.store.project(item.project_id))
 
+    @staticmethod
+    def _needs_picture_reprobe(manifest: Manifest) -> bool:
+        record = manifest.stages.get("probe")
+        return manifest.probe.kind == "video" and (
+            record is None or record.key != probe_key(manifest.tools.get("ffprobe", "missing"))
+        )
+
     async def analyze(self, project_id: str) -> Project:
         """The owner's Analyze: an analysis job for every verified picture or sound file of the project that has
-        none running or finished. A finished one is asked again only after it failed or was stopped; asking again
-        after a success reuses every cached stage and finds the same manifest."""
+        none running or finished, or whose video analysis predates stream bounds."""
         project = self.project(project_id)
         if self.jobs is None:
             raise ReceiverUnavailable(NO_JOBS)
@@ -690,7 +696,9 @@ class MontageService:
                 continue
             current = self.jobs.store.get(item.analysis_job) if item.analysis_job else None
             if current is not None and current.state not in ("failed", "interrupted", "cancelled"):
-                continue
+                manifest = self._manifest(current)
+                if manifest is None or not self._needs_picture_reprobe(manifest):
+                    continue
             job = await self.jobs.analyze(item.id, item.path, item.name)
             self.store.change_media(item.id, analysis_job=job.id)
         self._publish(project)
@@ -712,6 +720,7 @@ class MontageService:
         if (manifest := self._manifest(job)) is not None:
             analysis.update(
                 orientation=manifest.orientation,
+                needs_picture_reprobe=self._needs_picture_reprobe(manifest),
                 duration_s=manifest.probe.duration_s,
                 rotation=manifest.probe.video.rotation if manifest.probe.video else None,
                 silent=manifest.audio.silent if manifest.audio else None,

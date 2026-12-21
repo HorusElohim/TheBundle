@@ -47,6 +47,7 @@ import os
 import uuid
 from collections.abc import Awaitable, Callable
 from datetime import datetime
+from fractions import Fraction
 from pathlib import Path
 from typing import Any, Literal, Protocol
 
@@ -63,8 +64,8 @@ log = logger.get_logger(__name__)
 MANIFEST_VERSION = 1
 # Bumped when what a stage derives changes, so its older files are not reused.
 STAGE_VERSIONS = {
-    "probe": 1,
-    "proxy": 1,
+    "probe": 2,
+    "proxy": 2,
     "scenes": 1,
     "signals": 2,
     "fingerprints": 1,
@@ -131,6 +132,13 @@ def _key(*parts: Any) -> str:
 # What the manifest records
 
 
+class PictureSeconds(Data):
+    """The selected picture stream on the container-relative source clock."""
+
+    start: float
+    end: float
+
+
 class VideoStream(Data):
     codec: str | None = None
     coded_width: int | None = None
@@ -140,6 +148,7 @@ class VideoStream(Data):
     height: int | None = None
     fps: float | None = None
     frames: int | None = None
+    bounds: PictureSeconds | None = None
 
 
 class AudioStream(Data):
@@ -422,6 +431,28 @@ def _rotation(stream: dict[str, Any]) -> int:
     return int(_number(stream.get("tags", {}).get("rotate")) or 0) % 360
 
 
+def probe_key(ffprobe_version: str) -> str:
+    return _key("probe", STAGE_VERSIONS["probe"], ffprobe_version)
+
+
+def _picture_bounds(stream: dict[str, Any], origin: float) -> PictureSeconds | None:
+    # Prefer the demuxer's integer timestamps. ffprobe prints the corresponding seconds to only six places.
+    try:
+        scale = Fraction(stream["time_base"])
+        start = int(stream["start_pts"]) * scale
+        duration = int(stream["duration_ts"]) * scale
+    except (KeyError, TypeError, ValueError, ZeroDivisionError):
+        start_s, duration_s = _number(stream.get("start_time")), _number(stream.get("duration"))
+        if start_s is None or duration_s is None:
+            return None
+        start, duration = Fraction(str(start_s)), Fraction(str(duration_s))
+    start -= Fraction(str(origin))
+    end = start + duration
+    if duration <= 0 or end <= 0:
+        return None
+    return PictureSeconds(start=float(max(start, 0)), end=float(end))
+
+
 def read_probe(probe: dict[str, Any]) -> Probe:
     """ffprobe's JSON answer as a Probe: the first picture stream that is not cover art, the first sound stream."""
     fmt = probe.get("format") if isinstance(probe.get("format"), dict) else {}
@@ -433,6 +464,7 @@ def read_probe(probe: dict[str, Any]) -> Probe:
     format_name = str(fmt.get("format_name", ""))
     still = format_name.endswith("_pipe") or format_name in ("image2", "gif")
     video = audio = None
+    origin = _number(fmt.get("start_time")) or 0.0
     if picture is not None:
         coded = [picture.get(side) if isinstance(picture.get(side), int) else None for side in ("width", "height")]
         rotation = _rotation(picture)
@@ -447,6 +479,7 @@ def read_probe(probe: dict[str, Any]) -> Probe:
             height=shown[1],
             fps=None if still else _rate(picture.get("avg_frame_rate")) or _rate(picture.get("r_frame_rate")),
             frames=int(frames) if isinstance(frames, str) and frames.isdigit() else None,
+            bounds=None if still else _picture_bounds(picture, origin),
         )
     if sound is not None:
         rate = sound.get("sample_rate")
@@ -460,7 +493,7 @@ def read_probe(probe: dict[str, Any]) -> Probe:
         kind=kind,
         format=format_name or None,
         duration_s=None if kind == "image" else _number(fmt.get("duration")),
-        start_s=_number(fmt.get("start_time")) or 0.0,
+        start_s=origin,
         video=video,
         audio=audio,
     )
@@ -479,12 +512,12 @@ def read_cuts(log_text: str) -> list[tuple[float, float]]:
 
 
 def scene_ranges(
-    cuts: list[tuple[float, float]], duration: float, min_scene_s: float
+    cuts: list[tuple[float, float]], duration: float, min_scene_s: float, *, start_s: float = 0.0
 ) -> list[tuple[float, float, float | None]]:
     """Scenes as (start, end, score of the cut that opens it): a cut within `min_scene_s` of the previous scene's
     start, or of the end, does not open a new scene."""
     scenes: list[tuple[float, float, float | None]] = []
-    start, score = 0.0, None
+    start, score = start_s, None
     for time, cut_score in sorted(cuts):
         if time - start < min_scene_s or duration - time < min_scene_s:
             continue
@@ -765,8 +798,7 @@ class Analyzer:
             log.info("analysis %s: %s computed", digest[:12], name_)
             return value
 
-        probe_key = _key("probe", STAGE_VERSIONS["probe"], tools["ffprobe"])
-        probe: Probe = await stage("probe", probe_key, Probe, lambda: self._probe(source))
+        probe: Probe = await stage("probe", probe_key(tools["ffprobe"]), Probe, lambda: self._probe(source))
         manifest = Manifest(
             source=SourceRef(sha256=digest, bytes=size, name=name),
             tools=tools,
@@ -819,10 +851,15 @@ class Analyzer:
         else:
             unavailable.append(Unavailable(field="picture", reason="no picture stream"))
         duration = probe.duration_s or (signals.samples[-1].t + 1 / signals.fps if signals else None)
+        picture = probe.video.bounds if probe.video else None
+        if probe.kind == "video" and picture is None:
+            unavailable.append(Unavailable(field="picture.bounds", reason="FFprobe did not report the picture stream bounds"))
+        start = picture.start if picture else 0.0
+        end = picture.end if picture else duration
         ranges = (
             [(0.0, None, None)]
-            if probe.kind == "image" or duration is None
-            else scene_ranges(scenes.cuts if scenes else [], duration, config.min_scene_s)
+            if probe.kind == "image" or end is None
+            else scene_ranges(scenes.cuts if scenes else [], end, config.min_scene_s, start_s=start)
         )
         if probe.audio is not None and probe.kind != "image":
             scene_edges = [end for _, end, _ in ranges if end is not None]
@@ -908,7 +945,7 @@ class Analyzer:
             argv = [
                 *base,
                 "-map",
-                "0:v:0",
+                "0:V:0",
                 "-vf",
                 f"{scale},fps={fps:.6g},format=yuv420p",
                 "-c:v",

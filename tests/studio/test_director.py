@@ -30,6 +30,7 @@ import itertools
 import json
 import math
 import os
+import sqlite3
 import subprocess
 import sys
 from pathlib import Path
@@ -210,7 +211,7 @@ def test_ten_clips_and_a_soundtrack_make_a_valid_30_s_vertical_timeline_that_reu
         candidate = usable[clip.candidate]
         assert candidate["media_id"] == clip.asset and clip.source_out - clip.source_in == clip.end - clip.start
         assert round(candidate["start_s"] * TICKS) <= clip.source_in and clip.source_out <= min(
-            round(candidate["end_s"] * TICKS), assets[clip.asset].duration
+            round(candidate["end_s"] * TICKS), assets[clip.asset].picture.end
         )
     used = {names[c.asset] for c in plan.video}
     assert len(used) >= 8 and all(a.asset != b.asset for a, b in itertools.pairwise(plan.video))
@@ -252,7 +253,7 @@ def test_ten_clips_and_a_soundtrack_make_a_valid_30_s_vertical_timeline_that_reu
     )
     # Provenance: the director, its inputs and why.
     provenance = plan.provenance
-    assert provenance.director == "director-3" and provenance.ranking["key"] == moments["key"]
+    assert provenance.director == "director-4" and provenance.ranking["key"] == moments["key"]
     assert provenance.soundtrack["sha256"] == hashlib.sha256(files["drums-120.m4a"]).hexdigest()
     assert len(provenance.decisions) == 3 and all(clip.why for clip in plan.video)
     # Another soundtrack, then another target: new revisions, the footage's analyses and ranking only read, the model
@@ -277,6 +278,120 @@ def test_ten_clips_and_a_soundtrack_make_a_valid_30_s_vertical_timeline_that_reu
     # Originals: never changed.
     for name, data_ in files.items():
         assert (receiver.output / KEY / name).read_bytes() == data_
+
+
+@ffmpeg
+@pytest.mark.parametrize(("picture_seconds", "delay"), [(3.2, 0), (1, 0), (3.2, 0.4)])
+def test_studio_cuts_only_decodable_picture_when_original_audio_outlasts_video(tmp_path, receiver, picture_seconds, delay):
+    clip = tmp_path / "unequal.mp4"
+    music = tmp_path / "music.wav"
+    _make(
+        clip,
+        "-itsoffset",
+        str(delay),
+        "-f",
+        "lavfi",
+        "-i",
+        f"testsrc2=s=160x90:r=30:d={picture_seconds}",
+        "-f",
+        "lavfi",
+        "-i",
+        "sine=d=6",
+        "-fps_mode",
+        "passthrough",
+        "-c:v",
+        "libx264",
+        "-c:a",
+        "aac",
+    )
+    _make(music, "-f", "lavfi", "-i", "sine=d=8")
+    files = {path.name: path.read_bytes() for path in (clip, music)}
+    receiver.offer(KEY, files, LINK)
+    comfy = FakeComfy(tmp_path / "comfy-output", [MODEL])
+    try:
+        with studio(tmp_path, comfy.port, receiver) as app:
+            project_id = imported(app, receiver, files)
+            view = analysed(app, project_id)
+            assert all(item["analysis"]["state"] == "succeeded" for item in view["media"]), view
+            ids = {item["name"]: item["id"] for item in view["media"]}
+            url = f"/api/montage/projects/{project_id}/timeline"
+            response = app.post(url, json={"soundtrack": ids[music.name], "target": {"duration_s": 6}})
+            assert response.status_code == 201, response.text
+            saved = app.get(url).json()
+            assert saved == response.json()
+            # This same immutable asset can supply the soundtrack even though picture ends earlier.
+            both = app.post(url, json={"soundtrack": ids[clip.name], "target": {"duration_s": 5}})
+            assert both.status_code == 201, both.text
+            dual = Timeline.model_validate(both.json()["timeline"])
+            assert len(dual.assets) == 1 and dual.soundtrack.asset == dual.video[0].asset
+            assert dual.assets[0].duration >= dual.soundtrack.source_out > dual.assets[0].picture.end
+            assert seconds_decoded(clip, dual.soundtrack.source_in, 5 * TICKS) == pytest.approx(5, abs=1 / 30)
+        plan = Timeline.model_validate(saved["timeline"])
+        assert plan.output.duration == 6 * TICKS
+        for timeline in (plan, dual):
+            for shot in timeline.video:
+                assert frames_rendered(clip, timeline, shot) == (shot.end - shot.start) // timeline.output.frame
+                assert round(delay * TICKS) <= shot.source_in < shot.source_out <= round((delay + picture_seconds) * TICKS)
+    finally:
+        comfy.stop()
+
+
+@ffmpeg
+def test_older_cached_video_needs_an_explicit_analyze_before_directing_again(tmp_path, receiver):
+    clip = tmp_path / "clip.mp4"
+    _make(
+        clip,
+        "-f",
+        "lavfi",
+        "-i",
+        "testsrc2=s=160x90:r=30:d=3",
+        "-f",
+        "lavfi",
+        "-i",
+        "sine=d=8",
+        "-c:v",
+        "libx264",
+        "-c:a",
+        "aac",
+    )
+    files = {clip.name: clip.read_bytes()}
+    receiver.offer(KEY, files, LINK)
+    comfy = FakeComfy(tmp_path / "comfy-output", [MODEL])
+    try:
+        with studio(tmp_path, comfy.port, receiver) as app:
+            project_id = imported(app, receiver, files)
+            item = analysed(app, project_id)["media"][0]
+            base = f"/api/montage/projects/{project_id}"
+
+            def request(duration):
+                return {"soundtrack": item["id"], "target": {"duration_s": duration}}
+
+            made = app.post(f"{base}/timeline", json=request(4))
+            assert made.status_code == 201, made.text
+            source = app.get(f"{base}/analysis").json()["sources"][0]
+        # Simulate the prior on-disk manifest shape, then let a fresh Studio load it.
+        manifest_path = tmp_path / "studio" / "analysis" / source["manifest"]
+        manifest = json.loads(manifest_path.read_bytes())
+        manifest["probe"]["video"].pop("bounds")
+        manifest["stages"]["probe"]["key"] = "legacy-probe"
+        legacy = manifest_path.with_name("manifest-legacy.json")
+        legacy.write_text(json.dumps(manifest), encoding="utf-8")
+        with sqlite3.connect(tmp_path / "studio" / "jobs.sqlite3") as db:
+            db.execute(
+                "UPDATE jobs SET record = json_set(record, '$.assets[0].path', ?) WHERE id = ?",
+                ((Path(source["manifest"]).parent / legacy.name).as_posix(), item["analysis"]["job"]),
+            )
+        with studio(tmp_path, comfy.port, receiver) as app:
+            assert app.get(base).json()["media"][0]["analysis"]["needs_picture_reprobe"]
+            refused = app.post(f"{base}/timeline", json=request(5))
+            assert refused.status_code == 422 and "Run Analyze" in refused.json()["detail"]
+            assert app.get(f"{base}/timeline").json() == made.json()
+            refreshed = analysed(app, project_id)["media"][0]["analysis"]
+            assert refreshed["state"] == "succeeded" and refreshed["job"] != item["analysis"]["job"]
+            replanned = app.post(f"{base}/timeline", json=request(5))
+            assert replanned.status_code == 201 and replanned.json()["revision"] == 2
+    finally:
+        comfy.stop()
 
 
 @ffmpeg
@@ -430,7 +545,7 @@ def test_director_refuses_when_no_segment_can_fill_one_output_frame():
     ranking = rank(shots)
     assert ranking.candidates[0].rejected is None
     # The ranked segment may end after the last presented picture, e.g. when the container outlasts video.
-    shots[0].manifest.probe.duration_s = 0.025
+    shots[0].manifest.probe.video.bounds.end = 0.025
     sound = music(None, 10.0)
     with pytest.raises(DirectorError, match="one output frame"):
         direct(shots, ranking, sound, soundtrack_asset("sound", sound.name, 1000, "audio", sound), Target(duration_s=6))
@@ -462,7 +577,7 @@ def test_a_broken_timeline_is_refused_with_every_rule_it_breaks():
     for rule in (
         f"clip 1 starts at {good['video'][1]['start'] + 1000}",
         "clip 2 plays",
-        "clip 2 ends at",
+        "clip 2 cuts outside",
         "clip 3's crop at 0 leaves",
         "the soundtrack [",
     ):
@@ -475,7 +590,8 @@ def test_a_broken_timeline_is_refused_with_every_rule_it_breaks():
     [
         ("output", "fps", 30_001, "ticks per frame"),
         ("output", "fps", 29, "ticks per frame"),
-        ("picture", "duration", None, "no positive source duration"),
+        ("picture bounds", "end", 1, "cuts outside"),
+        ("picture bounds", "start", 3 * TICKS, "cuts outside"),
         ("picture", "width", None, "no positive display dimensions"),
         ("picture", "height", 0, "no positive display dimensions"),
         ("music asset", "duration", None, "no positive source duration"),
@@ -493,14 +609,12 @@ def test_timeline_load_requires_renderable_source_metadata_and_values(section, f
     sections = {
         "output": plan["output"],
         "picture": by_id[clip["asset"]],
+        "picture bounds": by_id[clip["asset"]]["picture"],
         "music asset": by_id[plan["soundtrack"]["asset"]],
         "soundtrack": plan["soundtrack"],
         "clip": clip,
         "reframe": clip["reframe"],
     }
-    if section == "picture" and field == "duration":
-        clip["source_in"] += 10**9
-        clip["source_out"] += 10**9  # the span length still matches, but the source range is unbounded
     if section == "clip":
         by_id[clip["asset"]]["audio"] = True  # this isolates invalid gain from a missing audio stream
     sections[section][field] = value

@@ -52,6 +52,7 @@ from __future__ import annotations
 import itertools
 import math
 from dataclasses import dataclass
+from fractions import Fraction
 
 import numpy as np
 
@@ -60,9 +61,24 @@ from bundle.core.data import Data, Field, model_validator
 from .analysis import _key
 from .moments import Candidate, Footage, Ranking
 from .soundtrack import SoundtrackAnalysis
-from .timeline import TICKS, Asset, Clip, Crop, Marker, Output, Provenance, Reframe, Soundtrack, Timeline, seconds, ticks
+from .timeline import (
+    TICKS,
+    Asset,
+    Clip,
+    Crop,
+    Marker,
+    Output,
+    PictureAsset,
+    PictureRange,
+    Provenance,
+    Reframe,
+    Soundtrack,
+    Timeline,
+    seconds,
+    ticks,
+)
 
-DIRECTOR_VERSION = 3  # bumped whenever a rule changes, so a plan made under the old rules is not found again
+DIRECTOR_VERSION = 4  # bumped whenever a rule changes, so a plan made under the old rules is not found again
 
 
 class DirectorError(Exception):
@@ -170,9 +186,12 @@ def direct(
     by_id = {item.media_id: item for item in footage}
     decisions: list[str] = []
     music_in = _music_start(music, music_asset, duration, config, decisions)
-    shots = _shots(ranking, by_id)
+    sources = {item.media_id: asset for item in footage if (asset := _asset(item)) is not None}
+    shots = _shots(ranking, by_id, sources)
     if not shots:
-        raise DirectorError("No usable segment with measured source bounds and picture dimensions. Check the footage analysis.")
+        raise DirectorError(
+            "No usable segment with measured picture bounds and dimensions. Run Analyze to refresh older footage analysis."
+        )
     slots = _slots(music, music_in, duration, frame, config, decisions)
     fitted = _fit(slots, max(shot.length for shot in shots), frame)
     if added := len(fitted) - len(slots):
@@ -190,10 +209,11 @@ def direct(
         fade_out=min(ticks(config.fade_out_s), duration),
         tempo_bpm=music.tempo_bpm,
     )
-    assets = [
-        _asset(item) for item in sorted(by_id.values(), key=lambda f: f.media_id) if item.media_id in {c.asset for c in clips}
-    ]
-    if music_asset.id not in {asset.id for asset in assets}:
+    used_ids = {clip.asset for clip in clips}
+    assets = [sources[media_id] for media_id in sorted(used_ids)]
+    if music_asset.id in used_ids:
+        sources[music_asset.id].duration = music_asset.duration
+    else:
         assets.append(music_asset)
     decisions.append(_casting_summary(clips, shots))
     return Timeline(
@@ -207,7 +227,7 @@ def direct(
             key=timeline_key(ranking, music, music_asset.id, target, config),
             config=config.model_dump(mode="json"),
             ranking={"key": ranking.key, "scorer": ranking.scorer},
-            analyses={media_id: ranking.sources[media_id] for media_id in sorted({c.asset for c in clips})},
+            analyses={media_id: ranking.sources[media_id] for media_id in sorted(used_ids)},
             soundtrack={"media_id": music_asset.id, "sha256": music.sha256, "key": music.key},
             decisions=decisions,
         ),
@@ -229,21 +249,32 @@ def soundtrack_asset(media_id: str, name: str, size: int, kind: str, music: Soun
     )
 
 
-def _asset(item: Footage) -> Asset:
+def _asset(item: Footage) -> Asset | None:
     probe = item.manifest.probe
     video = probe.video
-    return Asset(
+    if video is None or min(video.width or 0, video.height or 0) <= 0:
+        return None
+    asset = Asset(
         id=item.media_id,
         name=item.name,
         sha256=item.manifest.source.sha256,
         bytes=item.manifest.source.bytes,
         kind="image" if probe.kind == "image" else "video",
-        duration=None if probe.kind == "image" or not probe.duration_s else int(probe.duration_s * TICKS),
-        width=video.width if video else None,
-        height=video.height if video else None,
-        rotation=video.rotation if video else 0,
-        audio=probe.audio is not None,
+        width=video.width,
+        height=video.height,
+        rotation=video.rotation,
+        audio=probe.audio is not None and probe.kind != "image",
     )
+    if asset.kind == "image":
+        return asset
+    if video.bounds is None:
+        return None
+    # Round inwards, never extending the cuttable interval beyond the probe.
+    low = math.ceil(Fraction(str(video.bounds.start)) * TICKS)
+    high = math.floor(Fraction(str(video.bounds.end)) * TICKS)
+    if high <= low:
+        return None
+    return PictureAsset(**asset.model_dump(), picture=PictureRange(start=low, end=high))
 
 
 # 1. Music
@@ -359,23 +390,23 @@ def _fit(slots: list[Slot], longest: float, frame: int) -> list[Slot]:
 # 3. Story
 
 
-def _shots(ranking: Ranking, footage: dict[str, Footage]) -> list[Shot]:
+def _shots(ranking: Ranking, footage: dict[str, Footage], sources: dict[str, Asset]) -> list[Shot]:
     shots = []
     for preference, candidate in enumerate(ranking.candidates):
-        item = footage.get(candidate.media_id)
-        if candidate.rejected is not None or item is None:
+        asset = sources.get(candidate.media_id)
+        if candidate.rejected is not None or asset is None:
             continue
-        probe = item.manifest.probe
-        picture = probe.video
-        if picture is None or min(picture.width or 0, picture.height or 0) <= 0:
-            continue
-        end = None
-        if probe.kind != "image":
-            if not probe.duration_s or probe.duration_s <= 0 or candidate.end_s is None:
+        item = footage[candidate.media_id]
+        start, end = ticks(candidate.start_s), None
+        if isinstance(asset, PictureAsset):
+            if candidate.end_s is None:
                 continue
-            end = min(ticks(candidate.end_s), int(probe.duration_s * TICKS))
+            start = max(start, asset.picture.start)
+            end = min(ticks(candidate.end_s), asset.picture.end)
+            if end <= start:
+                continue
         action, moment = candidate.components.get("action") or 0.0, candidate.components.get("moment") or 0.0
-        shots.append(Shot(candidate, item, preference, ticks(candidate.start_s), end, round(0.7 * action + 0.3 * moment, 4)))
+        shots.append(Shot(candidate, item, preference, start, end, round(0.7 * action + 0.3 * moment, 4)))
     return shots
 
 

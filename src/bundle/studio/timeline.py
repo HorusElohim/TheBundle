@@ -21,11 +21,13 @@
 
 **Timebase.** Every time is a whole number of ticks, `TICKS` (30 000) to the second. The output frame rate is a
 positive integer divisor of `TICKS`, so cuts land exactly on frames and no rounding builds up.
-Output times run from 0 at the montage's first frame; source times from 0 at the source's first presented frame (the
-analysis' source time; `probe.start_s` maps it to the container's timestamps).
+Output times run from 0 at the montage's first frame; source times from the container start (`probe.start_s` in
+analysis). Use FFmpeg input seeking relative to the container start, the first non-cover picture (`0:V:0`) and the
+first audio stream (`0:a:0`). A delayed picture stream has a positive `picture.start`.
 
 **What it names.** `assets` are the immutable sources, each by its project media id and the SHA-256 of its bytes,
-with the displayed size (after rotation) and duration the plan was made against. `video` is the ordered output: clips
+with the displayed size (after rotation), measured picture bounds and, for the soundtrack, its decoded audio extent.
+`video` is the ordered output: clips
 that tile `[0, output.duration)` exactly, each cutting `[source_in, source_out)` of one asset at normal speed (a still
 holds for its span), with a `reframe` (crop keyframes over the displayed picture, linear between keyframes, held after
 the last) and the source's own sound, under the music or muted. `soundtrack` places a range of the music on the output.
@@ -33,7 +35,8 @@ the last) and the source's own sound, under the music or muted. `soundtrack` pla
 configuration, the ranking, analyses and soundtrack analysis it read, the key over all of them, and each decision.
 
 **Validation.** A `Timeline` refuses to load for an unsupported version or timebase, or when its spans, source
-bounds, reframes or audio placements fail validation. Nothing here renders; FFmpeg rendering reads this contract.
+bounds, reframes or audio placements fail validation. Version 1 remains readable for history; its container duration
+is not proof of picture coverage. Renderers must use v2 (re-direct a v1 revision before rendering).
 """
 
 from __future__ import annotations
@@ -45,7 +48,7 @@ from typing import Literal
 
 from bundle.core.data import Data, Field, model_validator
 
-TIMELINE_VERSION = 1
+TIMELINE_VERSION = 2
 TICKS = 30000  # ticks per second
 ASPECT_TOLERANCE_PX = 1.0  # a crop's size may miss the output's aspect ratio by this many source pixels (rounding)
 SHA256 = re.compile(r"[0-9a-f]{64}")
@@ -78,11 +81,27 @@ class Asset(Data):
     sha256: str
     bytes: int = Field(ge=0)
     kind: Literal["video", "image", "audio"]
-    duration: int | None = None  # ticks of source time; None for a still
+    duration: int | None = None  # v2: decoded soundtrack extent, in source ticks; v1: legacy source duration
     width: int | None = None  # the picture as displayed, after rotation
     height: int | None = None
     rotation: int = 0  # degrees a player turns the coded picture to display it
     audio: bool = False  # has a sound stream
+
+
+class PictureRange(Data):
+    start: int = Field(ge=0)
+    end: int = Field(gt=0)  # exclusive, measured on the container-relative clock
+
+    @model_validator(mode="after")
+    def _nonempty(self) -> PictureRange:
+        if self.end <= self.start:
+            raise ValueError("picture bounds must describe a non-empty range")
+        return self
+
+
+class PictureAsset(Asset):
+    kind: Literal["video"] = "video"
+    picture: PictureRange
 
 
 class Crop(Data):
@@ -152,7 +171,7 @@ class Timeline(Data):
     version: int = TIMELINE_VERSION
     ticks_per_second: int = TICKS
     output: Output
-    assets: list[Asset]
+    assets: list[PictureAsset | Asset]
     video: list[Clip]
     soundtrack: Soundtrack | None = None
     markers: list[Marker] = Field(default_factory=list)
@@ -169,10 +188,8 @@ def problems(timeline: Timeline) -> list[str]:
     """Every rule the timeline breaks; none means a renderer can play it as written."""
     found: list[str] = []
     out = timeline.output
-    if timeline.version != TIMELINE_VERSION or timeline.ticks_per_second != TICKS:
-        return [
-            f"version {timeline.version} at {timeline.ticks_per_second} ticks/s is not version {TIMELINE_VERSION} at {TICKS}"
-        ]
+    if timeline.version not in (1, TIMELINE_VERSION) or timeline.ticks_per_second != TICKS:
+        return [f"unsupported timeline version {timeline.version} at {timeline.ticks_per_second} ticks/s"]
     if TICKS % out.fps:
         return [f"{out.fps} fps is not a whole number of ticks per frame"]
     if out.width % 2 or out.height % 2:
@@ -189,7 +206,7 @@ def problems(timeline: Timeline) -> list[str]:
         found.append("no clips")
     cursor = 0
     for position, clip in enumerate(timeline.video):
-        found += _clip_problems(clip, position, cursor, assets.get(clip.asset), out)
+        found += _clip_problems(clip, position, cursor, assets.get(clip.asset), out, timeline.version)
         cursor = clip.end
     if timeline.video and cursor != out.duration:
         found.append(f"the clips end at {cursor}, not at the duration {out.duration}")
@@ -199,7 +216,7 @@ def problems(timeline: Timeline) -> list[str]:
     return found
 
 
-def _clip_problems(clip: Clip, position: int, cursor: int, asset: Asset | None, out: Output) -> list[str]:
+def _clip_problems(clip: Clip, position: int, cursor: int, asset: Asset | None, out: Output, version: int) -> list[str]:
     name = f"clip {position}"
     found = []
     if clip.index != position:
@@ -218,7 +235,14 @@ def _clip_problems(clip: Clip, position: int, cursor: int, asset: Asset | None, 
     else:
         if clip.source_out - clip.source_in != clip.end - clip.start:
             found.append(f"{name} plays {clip.source_out - clip.source_in} source ticks in {clip.end - clip.start}")
-        found += _source_end_problems(name, clip.source_out, asset)
+        if isinstance(asset, PictureAsset):
+            picture = asset.picture
+            if clip.source_in < picture.start or clip.source_out > picture.end:
+                found.append(f"{name} cuts outside {asset.name}'s picture range [{picture.start}, {picture.end})")
+        elif version == 1:  # inspection of historical revisions only
+            found += _source_end_problems(name, clip.source_out, asset)
+        else:
+            found.append(f"{name} source {asset.name} has no measured picture range")
     if clip.audio_gain_db is not None:
         if not math.isfinite(clip.audio_gain_db):
             found.append(f"{name} must have finite audio gain")

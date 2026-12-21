@@ -454,7 +454,7 @@ function initProject(root) {
     root.querySelector("[data-media-empty]").hidden = project.media.length > 0;
     const analysable = project.media.filter((item) => item.state === "verified" && ANALYSABLE.has(item.info?.kind));
     analyzeButton.hidden = analysable.length === 0;
-    analyzeButton.disabled = analysable.every((item) => item.analysis && !["failed", "interrupted", "cancelled"].includes(item.analysis.state));
+    analyzeButton.disabled = analysable.every((item) => item.analysis && !item.analysis.needs_picture_reprobe && !["failed", "interrupted", "cancelled"].includes(item.analysis.state));
     const analysed = project.media.filter((item) => item.analysis);
     root.querySelector("[data-scenes-card]").hidden = analysed.length === 0;
     analyses.replaceChildren(...keyed(blocks, analysed, (item) => analysisBlock(item, openViewer, mark)));
