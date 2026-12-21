@@ -15,6 +15,7 @@ bundle website site start studio --host 127.0.0.1 --port 8100
 ```
 
 Every page is reached from Studio's navigation bar: **Dashboard** (`/`: telemetry and the recent jobs),
+**Montage** (`/montage`: Portalis share links imported to this host, each a project with its media library),
 **Workflows** (`/workflows`: choose the provider, ComfyUI's library with upload and a run page per workflow, or the
 curated Higgsfield models with a run page each), **Models** (`/models`: the catalog with each model's state, license
 and workflows, **Install**, and the model files on disk the catalog does not know), **Jobs** (`/jobs`: every job, live, filterable by state; each opens its
@@ -34,6 +35,7 @@ which every source has answered, for scripts.
 | `HF_API_KEY_ID`, `HF_API_KEY_SECRET` | none | The Higgsfield API key; without both, Higgsfield is "not configured" and its models are disabled |
 | `BUNDLE_STUDIO_MODELS` | none | ComfyUI's models folder on this host (the pod's `data/models`); without it Studio shows the catalog but cannot check or install models, and runs workflows unchecked |
 | `HF_TOKEN`, `CIVITAI_TOKEN` | none | Optional download tokens for gated or rate-limited files; each is sent only to its own host (`huggingface.co`, `civitai.com`) |
+| `BUNDLE_STUDIO_PORTALIS` | none | The Portalis receiver's private folder (created mode `0700`); without it Montage is off. Needs the `portalis-peer` binding (see [Montage](#montage)) |
 
 ## Workflow library
 
@@ -185,6 +187,67 @@ the same shot. Removing a shot takes it off the board; its jobs stay on the Jobs
 | `PUT /api/storyboards/{id}/order` | `{"shots": [ids]}`: every shot once, in the new order; `409` otherwise |
 | `POST /api/storyboards/{id}/shots/{shot}/jobs` | Submit the saved shot: `201` with its new job; `409` without a workflow, and the job API's refusals |
 
+## Montage
+
+The **Montage** page imports media shared with [Portalis](https://portalis.live) into a project on this host. Paste a
+Portalis share link: Studio's Portalis receiver opens it and lists the collection's files, and nothing is downloaded
+until **Import** on the project page. Each file joins the project's library once the receiver reports every piece of it
+verified; until then its tile shows the verified bytes, and the project its transfer rate. A library tile shows the
+file's preview and facts (size, media type, displayed size, duration) and opens the original in a player.
+
+**Portalis owns the transfer.** The receiver is the `portalis-peer` Python binding over the Portalis app's own Rust
+backend: it admits the invitation, fetches the file list from the senders the invitation names (it never listens,
+announces or uses the DHT), downloads, verifies every piece and, after a restart, re-checks what is on disk and resumes
+on its own. It keeps the invitation, its engine state and the received files in `BUNDLE_STUDIO_PORTALIS`
+(`state/`, `output/`, mode `0700`). Studio never stores, logs or returns a share link: the link travels only in the
+body of `POST /api/montage/links`, and a refusal quotes only the receiver's reason. Studio reads the receiver only
+from worker threads, so the web server never waits on it, and asks it to download once per collection.
+
+**One project per collection.** A project is keyed by the identity the receiver gives the collection, the same for
+every invitation to it, and unique in `montage.sqlite3`; each file of it is one media record, unique within its
+project. So the same link pasted again, a fresh link to the same collection, or several at once open the same project
+and its files, with no second record and no second download, while two collections with the same file names stay two
+projects. Projects and their verified media survive a reload and a Studio restart; the receiver's handles do not, so
+Studio finds each project's collection again by its identity when it starts. A project whose collection the receiver
+no longer holds asks for its link again.
+
+**Originals stay where the receiver verified them.** Studio serves a file only by its media id, only once verified,
+only inside the receiver's output folder and only while it has the verified length; it never copies or changes it.
+Facts and previews are derived from the verified file (`media.py`): `ffprobe` for the kind, media type (by name, or by
+content when the name says nothing), displayed size (rotation applied) and duration, and `ffmpeg` for a JPEG preview of
+at most 320 px a side in `<data>/montage/thumbnails/`. HEIF/HEIC stills are previewed with libheif's
+`heif-thumbnailer` when the host has it; their size is left unknown, because this FFmpeg reads their coded tiles, not
+the picture. A file nothing can preview stays in the library, with its facts and a "No preview" tile. An empty file
+has nothing to transfer: it is listed, never downloaded.
+
+**Installing the receiver.** `portalis-peer` is not on PyPI and is not a dependency of `thebundle`: install the
+pinned wheel into Studio's environment and check its digest first. The current pin is Portalis
+[PR #58](https://github.com/HorusElohim/PortalisApp/pull/58) at `75c2ce0cc27262c50ce7822dbb6c08a722624b06` (backend
+3.0.0), wheel `portalis_peer-0.1.0-cp310-abi3-linux_x86_64.whl` with SHA-256
+`c9c81fb2c58aed443859176e71eea825ff025773ee90a1ff9756b5be6e5e8355`, built in that checkout's `portalis/rust/backend` with
+`uvx --from maturin==1.16.0 maturin build --generate-stubs -m crates/python/Cargo.toml -i python3.12 -o dist`:
+
+```sh
+W=~/.local/share/thebundle-studio/wheels/portalis_peer-0.1.0-cp310-abi3-linux_x86_64.whl
+echo "c9c81fb2c58aed443859176e71eea825ff025773ee90a1ff9756b5be6e5e8355  $W" | sha256sum -c
+uv pip install -p ~/.local/share/thebundle-studio/venv/bin/python "$W"
+```
+
+Reinstalling `thebundle` keeps it. Set `BUNDLE_STUDIO_PORTALIS` (for example `%h/.local/share/thebundle-studio/portalis`)
+in the unit; `GET /api/montage` reports the receiver's backend version once it is open. The receiver is one per process:
+run one Studio per folder. `tests/studio/test_montage_portalis.py` runs Studio from its CLI against real Portalis
+senders (the backend's `python_test_seeder` fixture) when `PORTALIS_TEST_SEEDER` names it.
+
+| Route | Answer |
+|---|---|
+| `GET /api/montage` | Whether the receiver is open (and why not), its backend version, and every project, newest first |
+| `POST /api/montage/links` | `{"link": ..., "name": ...}`: `201` with a new project, `200` with the collection's existing one (it keeps its name); `422` a text the receiver refuses, `503` without a receiver |
+| `GET /api/montage/projects/{id}` | The project: its collection's phase, verified and total bytes, rate, and each file with its state, facts and preview |
+| `POST /api/montage/projects/{id}/import` | Import every non-empty file; a repeat changes nothing; `409` when the receiver no longer holds the collection |
+| `GET /api/montage/media/{id}` | A verified original (range requests for seeking; `?download=1` to save): `404` unknown, `409` not verified yet, `410` no longer where it was verified |
+| `GET /api/montage/media/{id}/thumbnail` | Its JPEG preview; `404` when it has none |
+| `WS /ws/montage` | Every project change, as the project view above |
+
 ## Paid generation (Higgsfield)
 
 Studio runs [Higgsfield API](https://docs.higgsfield.ai) models as ordinary jobs next to ComfyUI, from this host only.
@@ -271,7 +334,8 @@ Bind to loopback, or to a private address that only trusted peers reach (for exa
 host firewall that admits only them). Every peer that reaches Studio, on the LAN or through WireGuard, can submit
 and cancel jobs, edit storyboards and submit their shots, add workflows to the library, install catalogued models (only those, and never over an existing file), read
 every job and its outputs, and use ComfyUI through `/comfy/`;
-scripts use the same job API without a login. The same peers can change the budget and approve paid jobs: anyone who reaches Studio can spend up to the caps.
+scripts use the same job API without a login. They also import Portalis share links into this host and read every
+imported file. The same peers can change the budget and approve paid jobs: anyone who reaches Studio can spend up to the caps.
 Telemetry, the workflow and job APIs, ComfyUI requests and every
 WebSocket refuse other origins (`Origin` or `Sec-Fetch-Site: cross-site`), so a page on another site cannot read
 them or queue a workflow from a peer's browser; request bodies are capped at 32 MiB. ComfyUI's own guard covers loopback hosts only, so this check is what protects it behind
