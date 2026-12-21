@@ -376,6 +376,61 @@ def test_an_unexpected_error_fails_the_analysis_visibly_and_an_unreadable_comfyu
     assert (receiver.output / KEY / "landscape.mp4").read_bytes() == files["landscape.mp4"]
 
 
+@ffmpeg
+@pytest.mark.parametrize("bad_history", ["html", "array", "invalid-entry"])
+def test_unreadable_history_keeps_scene_metrics_and_descriptions_can_be_retried(tmp_path, receiver, bad_history):
+    class UnreliableHistory(FakeComfy):
+        broken = True
+        polled: set[str]
+
+        async def _history(self, request: Request) -> Response:
+            prompt_id = request.path_params["prompt_id"]
+            if self.broken:
+                if bad_history == "html":
+                    return Response(b"<html>Bad gateway</html>", media_type="text/html")
+                if bad_history == "array":
+                    return JSONResponse([])
+                return JSONResponse({prompt_id: None})
+            if prompt_id not in self.polled:
+                self.polled.add(prompt_id)
+                return JSONResponse({})  # A prompt can still be pending on the first poll.
+            return await super()._history(request)
+
+    files = {name: data for name, data in fixtures(tmp_path / "originals").items() if name == "landscape.mp4"}
+    receiver.offer(KEY, files, LINK)
+    comfy = UnreliableHistory(tmp_path / "comfy-output", [MODEL])
+    comfy.polled = set()
+    try:
+        with studio(tmp_path, comfy.port, receiver) as app:
+            project_id = imported(app, receiver, files)
+            view_url = f"/api/montage/projects/{project_id}"
+            first = analysed(app, project_id)["media"][0]["analysis"]
+            assert first["state"] == "succeeded", first.get("error")
+            scenes = first["scenes"]
+            assert [scene["start_s"] for scene in scenes] == pytest.approx([0.0, *CUTS], abs=FRAME)
+            assert scenes[0]["metrics"]["motion"] > 0 and scenes[0]["metrics"]["audio_rms_db"] > -30
+            assert all(scene["description"] is None for scene in scenes)
+            assert {"field": "description", "reason": "ComfyUI returned unreadable prompt history"} in first["unavailable"]
+            assert len(comfy.prompts) == len(scenes)
+
+            comfy.broken = False
+            assert app.post(f"/api/jobs/{first['job']}/rerun").status_code == 201
+            retried = until(
+                lambda: app.get(view_url).json()["media"][0]["analysis"],
+                lambda view: view["job"] != first["job"] and view["state"] in ("succeeded", "failed"),
+                60,
+            )
+            assert retried["state"] == "succeeded", retried.get("error")
+            assert retried["unavailable"] == []
+            for previous, current in zip(scenes, retried["scenes"], strict=True):
+                assert current["description"].startswith("A keyframe numbered ")
+                assert current["start_s"] == previous["start_s"] and current["end_s"] == previous["end_s"]
+                assert current["metrics"] == previous["metrics"]
+            assert len(comfy.polled) == len(scenes)
+    finally:
+        comfy.stop()
+
+
 def test_a_comfyui_history_entry_studio_cannot_read_leaves_the_description_unavailable():
     ok = {"status": {"status_str": "success", "messages": []}, "outputs": {"words": {"text": [" A dog runs. "]}}}
     assert described(ok) == "A dog runs."

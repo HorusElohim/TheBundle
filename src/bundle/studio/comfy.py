@@ -153,8 +153,17 @@ class ComfyProvider:
 
     async def history(self, prompt_id: str) -> dict[str, Any] | None:
         """The prompt's history entry, or None: ComfyUI writes one when a prompt ends and forgets all on restart."""
-        entry = (await self._json("GET", f"/history/{quote(prompt_id, safe='')}")).get(prompt_id)
-        return entry if isinstance(entry, dict) else None
+        try:
+            body = await self._json("GET", f"/history/{quote(prompt_id, safe='')}")
+        except ValueError:
+            body = None
+        if isinstance(body, dict):
+            if not body:
+                return None
+            entry = body.get(prompt_id)
+            if isinstance(entry, dict) and entry:
+                return entry
+        raise ComfyUnavailable("ComfyUI returned unreadable prompt history")
 
     async def finished(self, limit: int) -> list[tuple[str, int | None]]:
         """The `limit` most recently created prompts ComfyUI has finished, as (prompt_id, create time in ms), newest
