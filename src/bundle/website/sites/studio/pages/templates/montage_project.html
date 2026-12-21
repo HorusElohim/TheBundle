@@ -61,6 +61,24 @@
       <p class="notice" data-reference-status role="status"></p>
     </section>
 
+    <section class="card" aria-labelledby="timeline-title" data-timeline-card hidden>
+      <div class="card-head">
+        <div><p class="eyebrow">Edit</p><h2 id="timeline-title">Timeline</h2><small class="hint" data-timeline-summary></small></div>
+        <a class="open" data-timeline-json href="/api/montage/projects/{{ project_id }}/timeline">Timeline JSON</a>
+      </div>
+      <p class="hint">The director cuts the ranked moments to a sound file's beats: the opening calm, the drop the liveliest, each shot reframed to the output's shape around its subject, or centred when the subject is uncertain. Nothing is rendered or changed here; the timeline names each source's exact range.</p>
+      <form class="reference-form" data-direct-form>
+        <label>Soundtrack <select name="soundtrack" required></select></label>
+        <label>Shape <select name="shape"><option value="1080x1920">9:16 · 1080×1920</option><option value="1080x1080">1:1 · 1080×1080</option><option value="1920x1080">16:9 · 1920×1080</option></select></label>
+        <label>Length (s) <input name="duration_s" type="number" min="1" max="600" step="0.5" value="30" required></label>
+        <button type="submit" class="primary">Direct</button>
+      </form>
+      <p class="notice" data-timeline-status role="status"></p>
+      <div class="timeline-track" data-timeline-track hidden></div>
+      <ul class="findings" data-timeline-decisions></ul>
+      <ol class="scene-list" data-timeline-clips></ol>
+    </section>
+
     <dialog class="viewer" data-viewer aria-labelledby="viewer-title">
       <div class="card-head">
         <h2 id="viewer-title" data-viewer-title>—</h2>

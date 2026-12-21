@@ -329,6 +329,64 @@ function findingList(findings, names) {
   }));
 }
 
+// Timeline: the director's plan, every time a whole number of ticks (`ticks_per_second` of them to the second).
+const MODE_LABEL = { tracked: "Follows the subject", centered: "Centred", full: "Full frame" };
+
+function timelineTrack(timeline, names) {
+  const tick = timeline.ticks_per_second;
+  const total = timeline.output.duration;
+  const at = (t) => `${((t / total) * 100).toFixed(3)}%`;
+  const clips = timeline.video.map((clip) => {
+    const block = element("span", { className: "tl-clip", title: `${clip.index + 1} · ${names.get(clip.asset) ?? clip.asset} · ${clock(clip.start / tick)} – ${clock(clip.end / tick)}`, textContent: String(clip.index + 1) });
+    block.style.left = at(clip.start);
+    block.style.width = at(clip.end - clip.start);
+    block.dataset.mode = clip.reframe.mode;
+    return block;
+  });
+  const marks = timeline.markers.filter((marker) => marker.kind !== "cut").map((marker) => {
+    const mark = element("span", { className: "tl-marker", title: `${marker.kind} · ${clock(marker.t / tick)}` });
+    mark.style.left = at(marker.t);
+    mark.dataset.kind = marker.kind;
+    return mark;
+  });
+  const sound = timeline.soundtrack;
+  const music = element("span", { className: "tl-music", textContent: sound ? `${names.get(sound.asset) ?? sound.asset} · from ${clock(sound.source_in / tick)}${sound.tempo_bpm ? ` · ${sound.tempo_bpm.toFixed(1)} BPM` : ""}` : "No soundtrack" });
+  return [element("div", { className: "tl-row" }, clips), element("div", { className: "tl-row tl-beats" }, marks), music];
+}
+
+function clipRow(clip, timeline, item, play) {
+  const tick = timeline.ticks_per_second;
+  const crop = clip.reframe.keyframes[0];
+  const frame = element("span", { className: "crop-frame" });
+  frame.style.left = `${crop.x * 100}%`;
+  frame.style.top = `${crop.y * 100}%`;
+  frame.style.width = `${crop.w * 100}%`;
+  frame.style.height = `${crop.h * 100}%`;
+  const picture = item?.thumbnail ? element("img", { src: item.thumbnail, alt: "" }) : element("span", { className: "empty", textContent: DASH });
+  const still = element("span", { className: "crop-preview" }, [picture, frame]);
+  const source = clip.source_out === clip.source_in ? "still" : `${clock(clip.source_in / tick)} – ${clock(clip.source_out / tick)}`;
+  const facts = [
+    ["Output", `${clock(clip.start / tick)} – ${clock(clip.end / tick)}`],
+    ["Source", source],
+    ["Reframe", `${MODE_LABEL[clip.reframe.mode] ?? clip.reframe.mode}${clip.reframe.keyframes.length > 1 ? ` · ${clip.reframe.keyframes.length} keyframes` : ""}`],
+    ["Own sound", clip.audio_gain_db == null ? "muted" : `${clip.audio_gain_db} dB`],
+  ];
+  const button = element("button", { type: "button", textContent: "Play", disabled: !item || clip.source_out === clip.source_in });
+  button.addEventListener("click", () => play(item, { index: clip.index, start_s: clip.source_in / tick, end_s: clip.source_out / tick }));
+  const row = element("li", { className: "scene" }, [
+    still,
+    element("div", { className: "scene-main" }, [
+      element("strong", { textContent: `${clip.index + 1} · ${item?.name ?? clip.asset}` }),
+      element("div", { className: "scene-facts" }, facts.map(([name, value]) => element("span", {}, [element("small", { textContent: name }), element("b", { textContent: value })]))),
+      element("p", { className: "scene-text", textContent: `${clip.why} · ${clip.reframe.reason}` }),
+    ]),
+    element("div", { className: "scene-actions" }, [button]),
+  ]);
+  row.dataset.index = String(clip.index);
+  row.dataset.mode = clip.reframe.mode;
+  return row;
+}
+
 function mediaTile(item, open) {
   const fraction = item.bytes && item.verified_bytes != null ? item.verified_bytes / item.bytes : null;
   const children = [
@@ -357,6 +415,10 @@ function initProject(root) {
   const blocks = new Map();
   const momentsCard = root.querySelector("[data-moments-card]");
   const referenceForm = root.querySelector("[data-reference-form]");
+  const timelineCard = root.querySelector("[data-timeline-card]");
+  const directForm = root.querySelector("[data-direct-form]");
+  let timeline = null;
+  let directing = false;
   let media = new Map();
   let reference = null;
   let saving = false;
@@ -398,6 +460,7 @@ function initProject(root) {
     analyses.replaceChildren(...keyed(blocks, analysed, (item) => analysisBlock(item, openViewer, mark)));
     media = new Map(project.media.map((item) => [item.id, item]));
     syncMarks();
+    syncDirect();
     // Rank again whenever an analysis finished or changed; nothing ranks while one is still running.
     settled = analysed.every((item) => !["queued", "submitted", "running"].includes(item.analysis.state));
     const signature = JSON.stringify(analysed.map((item) => [item.id, item.analysis.job, item.analysis.state]));
@@ -423,6 +486,44 @@ function initProject(root) {
     );
     root.querySelector("[data-moments]").replaceChildren(...ranking.candidates.map((candidate) => momentRow(candidate, media.get(candidate.media_id), openViewer)));
     if (reference != null) renderReference();
+    timelineCard.hidden = false;
+    syncDirect();
+  }
+
+  // The soundtrack choices are the project's verified sound files; Direct waits for the ranking and for a choice.
+  function syncDirect() {
+    const select = directForm.elements.soundtrack;
+    const chosen = select.value || timeline?.timeline.soundtrack?.asset;
+    const sounds = [...media.values()].filter((item) => item.state === "verified" && item.info?.kind === "audio");
+    select.replaceChildren(...sounds.map((item) => element("option", { value: item.id, textContent: item.name })));
+    if (chosen && sounds.some((item) => item.id === chosen)) select.value = chosen;
+    directForm.querySelector("button").disabled = directing || !sounds.length || rankedFor == null;
+    if (!sounds.length) root.querySelector("[data-timeline-status]").textContent = "Import a sound file with the footage to cut the montage to.";
+  }
+
+  function renderTimeline(saved) {
+    timeline = saved;
+    const plan = saved.timeline;
+    const names = new Map([...media.values()].map((item) => [item.id, item.name]));
+    const out = plan.output;
+    timelineCard.hidden = false;
+    root.querySelector("[data-timeline-summary]").textContent = `Revision ${saved.revision} · ${out.width}×${out.height} · ${out.fps} fps · ${clock(out.duration / plan.ticks_per_second)} · ${plan.video.length} shots · ${plan.provenance.director}`;
+    root.querySelector("[data-timeline-json]").href = `/api/montage/projects/${projectId}/timelines/${saved.revision}`;
+    const track = root.querySelector("[data-timeline-track]");
+    track.hidden = false;
+    track.replaceChildren(...timelineTrack(plan, names));
+    root.querySelector("[data-timeline-decisions]").replaceChildren(...plan.provenance.decisions.map((text) => element("li", { textContent: text })));
+    root.querySelector("[data-timeline-clips]").replaceChildren(...plan.video.map((clip) => clipRow(clip, plan, media.get(clip.asset), openViewer)));
+    syncDirect();
+  }
+
+  async function loadTimeline() {
+    try {
+      const revisions = await api(`/api/montage/projects/${projectId}/timelines`);
+      if (revisions.length) renderTimeline(await api(`/api/montage/projects/${projectId}/timelines/${revisions.at(-1).revision}`));
+    } catch (error) {
+      root.querySelector("[data-timeline-status]").textContent = error.message;
+    }
   }
 
   // The reference is loaded on its own, before and apart from any ranking; until it has loaded nothing can edit it,
@@ -491,6 +592,26 @@ function initProject(root) {
     if (reference != null) saveReference([...reference.annotations, annotation]);
   }
 
+  directForm.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const form = directForm.elements;
+    const [width, height] = form.shape.value.split("x").map(Number);
+    const status = root.querySelector("[data-timeline-status]");
+    directing = true;
+    syncDirect();
+    status.textContent = "Directing…";
+    try {
+      const body = { soundtrack: form.soundtrack.value, target: { width, height, duration_s: Number(form.duration_s.value) } };
+      renderTimeline(await api(`/api/montage/projects/${projectId}/timeline`, { method: "POST", body: JSON.stringify(body) }));
+      status.textContent = "";
+    } catch (error) {
+      status.textContent = error.message;
+    } finally {
+      directing = false;
+      syncDirect();
+    }
+  });
+
   referenceForm.addEventListener("submit", (event) => {
     event.preventDefault();
     const form = referenceForm.elements;
@@ -502,6 +623,7 @@ function initProject(root) {
     try {
       render(await api(`/api/montage/projects/${projectId}`));
       await loadReference();
+      if (timeline == null) await loadTimeline();
     } catch (error) {
       field("message").hidden = false;
       field("message").textContent = error.message;

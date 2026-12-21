@@ -344,6 +344,20 @@ img.media-preview { padding: 0; }
 .reference-list li { display: flex; justify-content: space-between; gap: .7rem; align-items: center; }
 .reference-form { display: flex; flex-wrap: wrap; gap: .5rem .8rem; align-items: end; }
 .reference-form label { display: grid; gap: .2rem; font-size: .8rem; color: var(--muted); }
+.timeline-track { display: grid; gap: .3rem; margin: 1rem 0; }
+.tl-row { position: relative; height: 2.2rem; border-radius: 8px; background: var(--faint); overflow: hidden; }
+.tl-beats { height: .9rem; background: transparent; }
+.tl-clip { position: absolute; top: 0; bottom: 0; display: grid; place-items: center; font-size: .7rem; color: var(--text); background: color-mix(in srgb, var(--util) 35%, var(--panel)); border-right: 2px solid var(--bg); overflow: hidden; }
+.tl-clip[data-mode="tracked"] { background: color-mix(in srgb, var(--vram) 35%, var(--panel)); }
+.tl-clip[data-mode="full"] { background: color-mix(in srgb, var(--cpu) 35%, var(--panel)); }
+.tl-marker { position: absolute; top: .45rem; bottom: 0; width: 1px; background: var(--muted); }
+.tl-marker[data-kind="downbeat"] { top: 0; background: var(--text); }
+.tl-marker[data-kind="drop"] { top: 0; width: 3px; background: var(--bad); }
+.tl-music { font-size: .8rem; color: var(--muted); overflow-wrap: anywhere; }
+.crop-preview { position: relative; display: block; width: 100%; border-radius: 8px; overflow: hidden; background: var(--faint); }
+.crop-preview img { display: block; width: 100%; }
+.crop-preview .empty { display: grid; place-items: center; aspect-ratio: 16 / 9; color: var(--muted); }
+.crop-frame { position: absolute; box-sizing: border-box; border: 2px solid var(--warn); box-shadow: 0 0 0 999px rgb(0 0 0 / 45%); }
 .viewer h2 { overflow-wrap: anywhere; font-size: 1rem; }
 
 @media (max-width: 1000px) {
