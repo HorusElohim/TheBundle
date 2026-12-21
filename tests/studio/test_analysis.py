@@ -113,7 +113,7 @@ class FakeComfy:
             Route("/upload/image", self._upload, methods=["POST"]),
             Route("/prompt", self._prompt, methods=["POST"]),
             Route("/history/{prompt_id}", self._history),
-            Route("/queue", lambda request: JSONResponse({"queue_running": [], "queue_pending": []})),
+            Route("/queue", self._queue, methods=["GET", "POST"]),
             Route("/api/jobs", lambda request: JSONResponse({"jobs": []})),
         ]
         self.server = uvicorn.Server(uvicorn.Config(Starlette(routes=routes), log_level="warning"))
@@ -125,6 +125,9 @@ class FakeComfy:
     def stop(self) -> None:
         self.server.should_exit = True
         self.thread.join(10)
+
+    async def _queue(self, request: Request) -> Response:
+        return JSONResponse({"queue_running": [], "queue_pending": []})
 
     async def _loader(self, request: Request) -> Response:
         return JSONResponse({"CLIPLoader": {"input": {"required": {"clip_name": [self.models], "type": [["qwen_image"]]}}}})

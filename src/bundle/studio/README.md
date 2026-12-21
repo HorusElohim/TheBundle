@@ -463,7 +463,9 @@ against every visual defect. `render.json` explains acceptance or fallback and r
 endpoint hashes, the workflow hash, model hashes, runtime, seed and job id. The accepted asset is checked by digest
 before reuse; endpoints and the verdict are kept under the render cache's `bridges/` folder. This is an opt-in render
 setting (`"generated": {}`); ordinary cut and dip renders still work as before. At most one bounded 25-frame
-attempt runs at a time through the render worker, with a two-minute wait for the local generation job.
+attempt runs at a time through the render worker, with a two-minute wait for the local generation job. While the
+job is pending, the render worker waits at least half a second between history polls. Unreadable history fails only
+the generation job; the montage publishes the conventional cut with the reason, and a later render can try again.
 
 ## Paid generation (Higgsfield)
 

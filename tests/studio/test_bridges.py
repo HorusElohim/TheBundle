@@ -21,12 +21,16 @@
 
 import json
 import subprocess
+import time
 import uuid
+from itertools import pairwise
 from pathlib import Path
+from threading import Event
 
 import numpy as np
+import pytest
 from fastapi.testclient import TestClient
-from starlette.responses import JSONResponse
+from starlette.responses import JSONResponse, Response
 from test_analysis import KEY, LINK, MODEL, FakeComfy
 from test_montage import ffmpeg
 from test_render import _finished, _project, _render_record, _sources
@@ -194,6 +198,149 @@ def test_render_uses_a_checked_local_bridge_reuses_it_and_falls_back_to_the_exac
         assert sorted((p.name, p.read_bytes()) for p in receiver.output.rglob("*") if p.is_file()) == sorted(files.items())
     finally:
         comfy.stop()
+
+
+@pytest.fixture
+def bridge_project(tmp_path, receiver):
+    def start(peer_class):
+        files = _sources(tmp_path / "originals")
+        receiver.offer(KEY, files, LINK)
+        peer = peer_class(tmp_path / "comfy-output", [MODEL])
+        peers.append(peer)
+        settings = _settings(tmp_path, receiver, peer.port)
+        return TestClient(create_app(site_manifest(settings))), files, peer
+
+    peers = []
+    yield start
+    for peer in peers:
+        peer.stop()
+
+
+@ffmpeg
+@pytest.mark.parametrize("bad_history", ["html", "wrong-entry", "null-messages", "list-message-name", "list-outputs"])
+def test_unreadable_history_publishes_the_conventional_cut_and_allows_a_fresh_attempt(bridge_project, receiver, bad_history):
+    class BadBridgeHistory(BridgeComfy):
+        garble_bridge_history = True
+
+        async def _history(self, request):
+            job = request.path_params["prompt_id"]
+            entry = self.history.get(job)
+            if not self.garble_bridge_history or not entry or "save" not in entry["outputs"]:
+                return await super()._history(request)
+            if bad_history == "html":
+                return Response("<html>bad gateway</html>", media_type="text/html")
+            if bad_history == "wrong-entry":
+                return JSONResponse({job: []})
+            status = entry["status"]
+            if bad_history == "null-messages":
+                entry = {**entry, "status": {**status, "messages": None}}
+            elif bad_history == "list-message-name":
+                entry = {**entry, "status": {**status, "messages": [[[], {}]]}}
+            else:
+                entry = {**entry, "outputs": ["not node outputs"]}
+            return JSONResponse({job: entry})
+
+    client, files, peer = bridge_project(BadBridgeHistory)
+    with client as app:
+        _, url = _project(app, receiver, files, 3)
+        _, plain_mp4 = _render(app, url)
+        record, mp4 = _render(app, url, {})
+        fallback = record["generated_transition"]
+        assert fallback["status"] == "fallback" and mp4 == plain_mp4
+        reason = fallback["reason"]
+        assert "unreadable prompt history" in reason and record["fallbacks"][-1]["reason"] == reason
+        child = app.get(f"/api/jobs/{fallback['job']}").json()
+        assert child["state"] == "failed" and child["error"] == reason
+
+        peer.garble_bridge_history = False
+        record, mp4 = _render(app, url, {})
+        accepted = record["generated_transition"]
+        assert accepted["status"] == "accepted" and mp4 != plain_mp4
+        assert accepted["key"] == fallback["key"] and accepted["job"] != fallback["job"]
+
+
+@ffmpeg
+def test_bridge_paces_pending_history_until_success(bridge_project, receiver):
+    polls = []
+
+    class PendingBridgeHistory(BridgeComfy):
+        async def _history(self, request):
+            job = request.path_params["prompt_id"]
+            if job in self.history and "save" in self.history[job]["outputs"]:
+                polls.append(time.monotonic())
+                if len(polls) <= 3:
+                    return JSONResponse({job: {"status": {"completed": False}}})
+            return await super()._history(request)
+
+    client, files, _ = bridge_project(PendingBridgeHistory)
+    with client as app:
+        _, url = _project(app, receiver, files, 3)
+        record, _ = _render(app, url, {})
+        assert record["generated_transition"]["status"] == "accepted"
+        assert len(polls) == 4
+        assert min(later - earlier for earlier, later in pairwise(polls)) >= 0.45, polls
+
+
+class QueuedBridgeComfy(BridgeComfy):
+    pending = None
+    deleted = None
+
+    def __init__(self, *args):
+        self.first_poll = Event()
+        super().__init__(*args)
+
+    async def _prompt(self, request):
+        reply = await super()._prompt(request)
+        if "guide_first" in self.prompts[-1]:
+            self.pending = json.loads(reply.body)["prompt_id"]
+        return reply
+
+    async def _history(self, request):
+        job = request.path_params["prompt_id"]
+        if job == self.pending:
+            self.first_poll.set()
+            return JSONResponse({job: {"status": {"completed": False}}})
+        return await super()._history(request)
+
+    async def _queue(self, request):
+        if request.method == "POST":
+            body = await request.json()
+            assert self.pending and body == {"delete": [self.pending]}
+            self.deleted, self.pending = self.pending, None
+            return JSONResponse({})
+        return JSONResponse({"queue_running": [], "queue_pending": [[0, self.pending]] if self.pending else []})
+
+
+@ffmpeg
+def test_bridge_deadline_cancels_the_queued_child_and_keeps_the_cut(bridge_project, receiver, monkeypatch):
+    monkeypatch.setattr(bridges, "TIMEOUT_S", 1.2)
+    client, files, peer = bridge_project(QueuedBridgeComfy)
+    with client as app:
+        _, url = _project(app, receiver, files, 3)
+        _, plain = _render(app, url)
+        record, mp4 = _render(app, url, {})
+        fallback = record["generated_transition"]
+        assert fallback["status"] == "fallback" and "time limit" in fallback["reason"] and mp4 == plain
+        child = app.get(f"/api/jobs/{fallback['job']}").json()
+        assert child["state"] == "cancelled" and child["provider_job_id"] == peer.deleted
+
+
+@ffmpeg
+def test_cancelling_render_during_pending_history_cancels_the_parent_and_child(bridge_project, receiver):
+    client, files, peer = bridge_project(QueuedBridgeComfy)
+    with client as app:
+        _, url = _project(app, receiver, files, 3)
+        response = app.post(
+            f"{url}/renders", json={"revision": 1, "profile": "preview", "acceleration": "cpu", "generated": {}}
+        )
+        assert response.status_code == 202
+        parent_id = response.json()["id"]
+        assert peer.first_poll.wait(20)
+        cancelled = app.post(f"/api/jobs/{parent_id}/cancel")
+        assert cancelled.status_code == 200 and cancelled.json()["state"] == "cancelled"
+        assert peer.deleted
+        child = next(job for job in app.get("/api/jobs").json() if job["provider_job_id"] == peer.deleted)
+        assert child["state"] == "cancelled" and cancelled.json()["assets"] == []
 
 
 def test_bundled_graph_consumes_both_endpoint_guides_in_the_sampler():

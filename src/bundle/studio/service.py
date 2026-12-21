@@ -52,7 +52,15 @@ from . import bridges, budget
 from .analysis import AnalysisError, Analyzer, Manifest
 from .assets import inside, reference, reference_outputs, sha256
 from .catalog import Catalog, CatalogEntry, ModelFile, load_catalog
-from .comfy import ComfyProvider, ComfyQueue, ComfyRejected, ComfyUnavailable, QueuedPrompt, queued_by_another
+from .comfy import (
+    ComfyProvider,
+    ComfyQueue,
+    ComfyRejected,
+    ComfyUnavailable,
+    QueuedPrompt,
+    UnreadableHistory,
+    queued_by_another,
+)
 from .describer import ComfyDescriber
 from .downloads import TIMEOUT as DOWNLOAD_TIMEOUT
 from .downloads import DownloadRejected, DownloadUnavailable, credentials, fetch, partial_path
@@ -386,27 +394,24 @@ class JobService:
                 return
             await asyncio.sleep(HISTORY_RETRY_S)
 
-    async def _apply_history(self, job: Job, entry: dict[str, Any]) -> None:
-        status = entry.get("status") if isinstance(entry.get("status"), dict) else {}
-        messages = {
-            item[0]: item[1] if isinstance(item[1], dict) else {}
-            for item in status.get("messages", [])
-            if isinstance(item, list) and len(item) == 2
-        }
+    async def _apply_history(self, job: Job, entry: dict[str, Any]) -> Job:
+        status = entry.get("status", {})
+        messages = dict(status.get("messages", []))
         times = {"started_at": _from_ms(messages.get("execution_start", {}).get("timestamp")) or job.started_at}
         if "execution_interrupted" in messages:
             finished = _from_ms(messages["execution_interrupted"].get("timestamp"))
             state: JobState = "cancelled" if job.cancel_requested else "interrupted"
             error = None if job.cancel_requested else "Interrupted in ComfyUI."
-            await self._move(job, state, finished_at=finished, error=error, **times)
-        elif status.get("status_str") == "error":
+            return await self._move(job, state, finished_at=finished, error=error, **times)
+        if status.get("status_str") == "error":
             failure = messages.get("execution_error", {})
             finished = _from_ms(failure.get("timestamp"))
-            await self._move(job, "failed", finished_at=finished, error=_error_text(failure), **times)
-        elif status.get("completed"):
+            return await self._move(job, "failed", finished_at=finished, error=_error_text(failure), **times)
+        if status.get("completed"):
             finished = _from_ms(messages.get("execution_success", {}).get("timestamp"))
-            assets = await asyncio.to_thread(reference_outputs, self.output_root, entry.get("outputs") or {})
-            await self._move(job, "succeeded", finished_at=finished, assets=assets, **times)
+            assets = await asyncio.to_thread(reference_outputs, self.output_root, entry.get("outputs", {}))
+            return await self._move(job, "succeeded", finished_at=finished, assets=assets, **times)
+        return job
 
     async def _on_message(self, message: dict[str, Any]) -> None:
         kind, data = message.get("type"), message.get("data")
@@ -913,11 +918,13 @@ class JobService:
         """The existing monitor settles children. A loopback check also reconciles if its socket was disconnected."""
         while not (child := self.get(job_id)).finished:
             if child.provider_job_id:
-                entry = await self.comfy.history(child.provider_job_id)
-                if entry:
-                    await self._apply_history(child, entry)
-                    continue
-            await asyncio.sleep(0.5)
+                try:
+                    entry = await self.comfy.history(child.provider_job_id)
+                except UnreadableHistory as error:
+                    return await self._move(child, "failed", error=str(error))
+                if entry and (updated := await self._apply_history(child, entry)).finished:
+                    return updated
+            await asyncio.sleep(HISTORY_RETRY_S)
         return child
 
     # Paid jobs (Higgsfield): estimate, approval inside the budget, then the request followed to its end

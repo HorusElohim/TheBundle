@@ -41,6 +41,10 @@ class ComfyUnavailable(Exception):
     """ComfyUI did not answer on its loopback port."""
 
 
+class UnreadableHistory(ComfyUnavailable):
+    """ComfyUI answered, but its history cannot be used to settle the job."""
+
+
 class ComfyRejected(Exception):
     """ComfyUI answered and refused the prompt; the message is its own explanation."""
 
@@ -115,6 +119,23 @@ class ComfyEvents:
             raise ComfyUnavailable(f"ComfyUI closed its WebSocket ({error})") from None
 
 
+def _readable_history(entry: dict[str, Any]) -> bool:
+    """Check the fields Studio consumes; a nonterminal reply may omit outputs or events."""
+    status = entry.get("status")
+    if not isinstance(status, dict) or not isinstance(entry.get("outputs", {}), dict):
+        return False
+    messages = status.get("messages", [])
+    return (
+        isinstance(status.get("completed", False), bool)
+        and isinstance(status.get("status_str", ""), str)
+        and isinstance(messages, list)
+        and all(
+            isinstance(item, list) and len(item) == 2 and isinstance(item[0], str) and isinstance(item[1], dict)
+            for item in messages
+        )
+    )
+
+
 class ComfyProvider:
     def __init__(self, port: int, client_id: str = CLIENT_ID) -> None:
         self.port, self.client_id = port, client_id
@@ -161,9 +182,9 @@ class ComfyProvider:
             if not body:
                 return None
             entry = body.get(prompt_id)
-            if isinstance(entry, dict) and entry:
+            if isinstance(entry, dict) and entry and _readable_history(entry):
                 return entry
-        raise ComfyUnavailable("ComfyUI returned unreadable prompt history")
+        raise UnreadableHistory("ComfyUI returned unreadable prompt history")
 
     async def finished(self, limit: int) -> list[tuple[str, int | None]]:
         """The `limit` most recently created prompts ComfyUI has finished, as (prompt_id, create time in ms), newest
