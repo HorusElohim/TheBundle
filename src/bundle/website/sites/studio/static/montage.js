@@ -477,7 +477,7 @@ function initProject(root) {
       reference = await api(`/api/montage/projects/${projectId}/reference`, { method: "PUT", body: JSON.stringify({ annotations, author: "owner", revision: reference.revision }) });
       if (settled && rankedFor != null) loadMoments();  // the comparison follows the saved reference
     } catch (error) {
-      status.textContent = `${error.message}. Reloaded the saved reference: nothing was changed.`;
+      status.textContent = `Not saved: ${error.message}. Showing the saved reference.`;
       reference = null;
       await loadReference();
     } finally {
