@@ -318,8 +318,10 @@ button.media-tile:hover, button.media-tile:focus-visible { border-color: var(--u
 .media-tile .job-bar { min-width: 0; }
 .media-preview { width: 100%; aspect-ratio: 1; object-fit: cover; border-radius: 8px; background: var(--faint); display: grid; place-items: center; text-align: center; padding: .4rem; color: var(--muted); font-size: .75rem; }
 img.media-preview { padding: 0; }
-.analysis { display: grid; gap: .5rem; padding: .7rem 0; border-top: 1px solid var(--panel-edge); }
-.analysis .card-head small { display: block; }
+.analysis { display: grid; grid-template-columns: minmax(0, 1fr); gap: .5rem; padding: .7rem 0; border-top: 1px solid var(--panel-edge); }
+.analysis .card-head { min-width: 0; }
+.analysis .card-head > div { min-width: 0; }
+.analysis .card-head small { display: block; overflow-wrap: anywhere; }
 .scene-list { list-style: none; margin: 0; padding: 0; display: grid; gap: .5rem; }
 .scene { display: grid; grid-template-columns: 9rem minmax(0, 1fr) auto; gap: .7rem; align-items: start; }
 .scene-still { width: 100%; aspect-ratio: 16 / 9; object-fit: contain; border-radius: 8px; background: var(--faint); display: grid; place-items: center; color: var(--muted); }

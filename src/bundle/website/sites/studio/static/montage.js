@@ -191,14 +191,16 @@ function initMontage(root) {
   }, load);
 }
 
-// `scene` opens the original on that scene: a media fragment plays its range of the file's own time.
+// `scene` plays that scene: a media fragment plays its range of the file's own time. A video scene plays from the
+// analysis proxy (H.264, upright, on the original's clock), which every browser decodes; an HEVC original may not.
 function viewerBody(item, scene = null) {
   const kind = item.info?.kind;
   const original = element("a", { className: "open", href: `${item.url}?download=1`, textContent: "Save original" });
-  const range = scene && scene.end_s != null ? `Scene ${scene.index + 1} · ${clock(scene.start_s)} – ${clock(scene.end_s)} of the original` : null;
+  const proxy = scene && kind === "video" ? item.analysis?.proxy : null;
+  const range = scene && scene.end_s != null ? `Scene ${scene.index + 1} · ${clock(scene.start_s)} – ${clock(scene.end_s)}${proxy ? " · proxy on the original's clock" : ""}` : null;
   const caption = element("figcaption", {}, [element("span", { textContent: range ?? facts(item) }), original]);
   const fragment = scene && scene.end_s != null ? `#t=${scene.start_s},${scene.end_s}` : "";
-  if (kind === "video") return [element("video", { src: `${item.url}${fragment}`, controls: true, autoplay: Boolean(fragment), playsInline: true, preload: "metadata" }), caption];
+  if (kind === "video") return [element("video", { src: `${proxy ?? item.url}${fragment}`, controls: true, autoplay: Boolean(fragment), playsInline: true, preload: "metadata" }), caption];
   if (kind === "image") return [element("img", { src: item.url, alt: item.name }), caption];
   if (kind === "audio") return [element("audio", { src: `${item.url}${fragment}`, controls: true, autoplay: Boolean(fragment), preload: "metadata" }), caption];
   return [element("p", { className: "hint", textContent: "Studio cannot show this file; save the original to open it." }), caption];

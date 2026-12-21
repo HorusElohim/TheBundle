@@ -256,8 +256,8 @@ senders (the backend's `python_test_seeder` fixture) when `PORTALIS_TEST_SEEDER`
 **Analyze** on a project page runs one `analysis` job per verified video, still or sound file, in Studio's job runtime
 (the Jobs page shows each, with its stage, its manifest and proxy as outputs, Cancel and Re-run), one at a time and with
 FFmpeg at a lower CPU priority and `threads` threads. The project page then lists each file's scenes: its keyframe, the
-range of the file's own time it covers, its measurements and its description; **Play** opens the original on exactly
-that range. Times are seconds from the start of the source as a player presents it; `start_s` maps them back to the
+range of the file's own time it covers, its measurements and its description; **Play** plays exactly that range, from
+the video's proxy (H.264, upright, on the original's clock, so an HEVC original plays in any browser). Times are seconds from the start of the source as a player presents it; `start_s` maps them back to the
 container's timestamps.
 
 | Stage | What it derives (`analysis.py`) |
