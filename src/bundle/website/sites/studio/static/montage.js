@@ -219,8 +219,8 @@ const ANALYSABLE = new Set(["video", "image", "audio"]);
 
 function clock(seconds) {
   if (seconds == null) return DASH;
-  const minutes = Math.floor(seconds / 60);
-  return `${minutes}:${(seconds - minutes * 60).toFixed(1).padStart(4, "0")}`;
+  const tenths = Math.round(seconds * 10);  // 59.97 s is 1:00.0, not 0:60.0
+  return `${Math.floor(tenths / 600)}:${((tenths % 600) / 10).toFixed(1).padStart(4, "0")}`;
 }
 
 const fixed = (value, digits, suffix = "") => (value == null ? DASH : `${value.toFixed(digits)}${suffix}`);
