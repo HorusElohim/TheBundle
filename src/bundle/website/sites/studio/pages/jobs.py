@@ -102,8 +102,8 @@ async def submit_job(request: Request, body: SubmitRequest):
         job = await service.quote(body.model, body.values)
     elif body.provider == "download":
         job = await service.install(body.model)
-    elif body.provider == "analysis":
-        raise InvalidRequest("An analysis starts from its Montage project.")
+    elif body.provider in ("analysis", "render"):
+        raise InvalidRequest("Analyses and renders start from their Montage project.")
     else:
         job = await service.submit(body.workflow, body.values, body.prompt)
     return detail(service, job.id)

@@ -381,6 +381,43 @@ two bars before.
 Only the soundtrack is ever analysed for a plan: a new soundtrack or target reads the footage's analyses and ranking as
 they are, so no stage, job or model prompt runs again.
 
+### Render
+
+**Render preview** and **Render final** on a project page (`POST /api/montage/projects/{id}/renders` with `{"revision":
+<n>, "profile": "preview" | "final", "acceleration": "auto" | "cpu", "grade": {...}, "transition": {...}}`) make one
+saved v2 revision into an MP4 as a `render` job in Studio's job runtime (`202` with the job; the same request while it
+is unfinished is that job). `GET …/renders` lists the project's renders; the job's assets are the MP4 and its
+`render.json`, served with range requests, and the card plays the newest one. A v1 revision is refused (direct it
+again), and so is one whose sources are no longer where the receiver verified them.
+
+| Parameter | Values |
+|---|---|
+| `profile` | `preview`: a third of the timeline's frame (360×640 for 9:16), fast encode; `final`: the timeline's frame, high quality |
+| `acceleration` | `auto`: NVENC encoding and CUDA decoding when a real probe encode and decode succeeded on this host, else libx264; `cpu`: libx264, software decoding |
+| `grade` | FFmpeg `eq`: `brightness` −0.3–0.3, `contrast` 0.5–1.5, `saturation` 0–2, `gamma` 0.5–2; default contrast 1.05, saturation 1.1 |
+| `transition` | `{"kind": "cut", "frames": 0}` (default) or `{"kind": "dip", "frames": 1–15}`: picture and the clips' own sound dip through black that many frames each side of every cut; no cut moves and the soundtrack plays through |
+
+`render.py` (`renderer-1`) cuts each clip from its original with input seeking on the container clock, the first
+non-cover picture (`0:V:0`) and first audio stream (`0:a:0`): exactly its frames at the output rate, cropped along its
+keyframes (pans; a crop that changes size is refused), scaled, graded and faded, with its own sound at its gain (or
+silence) cut to exactly its samples, into a **render unit** (H.264 and 48 kHz PCM) under `<data>/renders/units/`. A unit
+is named by the SHA-256 of the source's digest, the clip, the output size, grade, fades, encoder and FFmpeg build, and
+is published only once FFprobe counted its frames and samples; every later render that names it reuses it (a damaged
+one is encoded again). The montage joins the units without encoding the picture again, mixes the soundtrack (its
+range, gain and fades) over the clips' sound, encodes AAC and is published as `<data>/renders/<job>/montage-<profile>.mp4`
+only once FFprobe confirmed H.264 at the profile's size, the timeline's frame count, AAC at 48 kHz and the duration.
+Its `render.json` records those measurements, the revision and timeline key, every parameter, the probed acceleration
+and its checks, the sources by path, size and digest, and which units were reused.
+
+Progress is FFmpeg's own `-progress` time: one step per clip and one for the montage. **Cancel** kills FFmpeg at once;
+the partial file is removed and finished units stay. Studio stopping does the same and leaves the job running, to
+resume on the next start from its verified units; an interrupted unit starts over (nothing resumes inside an encode).
+Originals are only read.
+
+**A representative flow**, with the production entry points only: paste a Portalis share link on the Montage page,
+**Import**, **Analyze**, **Direct** a soundtrack at 9:16 for 30 s, then **Render preview** and **Render final**; or
+`POST /api/montage/links`, `…/import`, `…/analyze`, `…/timeline`, then `…/renders` for each profile.
+
 ## Paid generation (Higgsfield)
 
 Studio runs [Higgsfield API](https://docs.higgsfield.ai) models as ordinary jobs next to ComfyUI, from this host only.

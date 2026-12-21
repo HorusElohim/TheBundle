@@ -42,7 +42,7 @@ from bundle.core.data import Data, Field
 from .budget import Budget, LedgerEntry
 
 JobState = Literal["awaiting_approval", "queued", "submitted", "running", "succeeded", "failed", "interrupted", "cancelled"]
-Provider = Literal["comfyui", "higgsfield", "download", "analysis"]
+Provider = Literal["comfyui", "higgsfield", "download", "analysis", "render"]
 Origin = Literal["studio", "comfyui"]  # who queued the job: Studio, or ComfyUI's own page (or a script) on its own
 
 FINAL_STATES: frozenset[str] = frozenset({"succeeded", "failed", "interrupted", "cancelled"})
@@ -110,7 +110,8 @@ class Job(Data):
     workflow: str | None = None
     provider: Provider = "comfyui"
     origin: Origin = "studio"
-    model: str | None = None  # the paid model endpoint, the catalog entry a download installs, the media analysed
+    model: str | None = None  # the paid model endpoint, the catalog entry a download installs, the media analysed,
+    # the montage rendered
     shot: str | None = None  # the storyboard shot this job is an attempt of
     provider_job_id: str | None = None
     state: JobState = "queued"
@@ -227,6 +228,14 @@ class JobStore:
         """The jobs submitted for storyboard shot `shot_id`, oldest first."""
         query = "SELECT record FROM jobs WHERE json_extract(record, '$.shot') = ? ORDER BY created_at"
         return [Job.model_validate_json(row[0]) for row in self._db.execute(query, (shot_id,)).fetchall()]
+
+    def renders(self, project_id: str) -> list[Job]:
+        """The render jobs of Montage project `project_id`, newest first."""
+        query = (
+            "SELECT record FROM jobs WHERE json_extract(record, '$.provider') = 'render'"
+            " AND json_extract(record, '$.parameters.project') = ? ORDER BY created_at DESC"
+        )
+        return [Job.model_validate_json(row[0]) for row in self._db.execute(query, (project_id,)).fetchall()]
 
     def unfinished(self) -> list[Job]:
         return self.recent(set(TRANSITIONS), limit=-1)

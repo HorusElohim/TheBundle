@@ -17,12 +17,12 @@
 # specific language governing permissions and limitations
 # under the License.
 
-"""Studio's jobs: generation, model installs and media analysis; submission, approval, the provider monitors,
+"""Studio's jobs: generation, model installs, media analysis and montage renders; submission, approval, the provider monitors,
 reconciliation and assets, in one owner.
 
 Every state change is decided here, written to the store, then published. The provider is the authority on what
 happened: ComfyUI's WebSocket says when and its history how it ended; Higgsfield's request status says both; a model
-download and a media analysis are Studio's own work, so each is resumed where it stopped. A prompt queued in ComfyUI
+download, a media analysis and a montage render are Studio's own work, so each is resumed where it stopped. A prompt queued in ComfyUI
 by another client (its own page, a script) is taken in as a Studio job too, so every run on the host shows in Studio.
 Nothing is resubmitted on Studio's own initiative, no paid request leaves the host before the owner approved it and
 its estimate was reserved inside the budget, and no workflow is sent to ComfyUI while a model it loads is missing.
@@ -69,6 +69,7 @@ from .higgsfield import (
 from .hub import StudioSettings
 from .inventory import Inventory, Requirement, model_references
 from .jobs import Asset, Job, JobState, JobStore, Progress, Quote, now
+from .render import Renderer, RenderError
 from .workflows import RANDOM_SEED, WorkflowError, WorkflowLibrary, apply_values, detect_controls, parse_api, resolve_seeds
 
 log = logger.get_logger(__name__)
@@ -94,6 +95,7 @@ EARLY_PROMPTS, EARLY_MESSAGES = 8, 512  # relayed messages kept for prompts not 
 RECENT_FINISHED = 8  # finished prompts looked at on each queue change, for those that never showed queued
 NO_MODELS_ROOT = "Studio has no models folder configured: set BUNDLE_STUDIO_MODELS to ComfyUI's models folder."
 NO_ANALYSIS = "Media analysis is off: Montage has no receiver folder (BUNDLE_STUDIO_PORTALIS)."
+NO_RENDER = "Rendering is off: Montage has no receiver folder (BUNDLE_STUDIO_PORTALIS)."
 
 
 class JobError(Exception):
@@ -196,6 +198,7 @@ class JobService:
         tokens: dict[str, Any],
         analyzer: Analyzer | None = None,
         analysis_sources: Path | None = None,
+        renderer: Renderer | None = None,
     ) -> None:
         self.store, self.library, self.comfy, self.higgsfield = store, library, comfy, higgsfield
         self.output_root, self.poll_s = output_root, poll_s
@@ -205,6 +208,8 @@ class JobService:
         self._download_turn = asyncio.Lock()  # one download at a time; the others wait queued
         self.analyzer, self.analysis_sources = analyzer, analysis_sources  # the analysis reads originals from there
         self._analysis_turn = asyncio.Lock()  # one analysis at a time, so it never takes the host from the others
+        self.renderer = renderer  # renders read the same verified originals as the analysis
+        self._render_turn = asyncio.Lock()  # one render at a time, for the same reason
         self._verification: asyncio.Task[int] | None = None
         self._progress: dict[str, Progress] = {}
         self._ran: dict[str, set[str]] = {}  # job id -> the prompt nodes ComfyUI finished or took from its cache
@@ -235,6 +240,7 @@ class JobService:
             {"huggingface": settings.hf_token, "civitai": settings.civitai_token},
             Analyzer(settings.data_dir / "analysis", describer),
             settings.portalis_root / "output" if settings.portalis_root else None,
+            Renderer(settings.data_dir / "renders"),
         )
 
     # Lifecycle
@@ -247,7 +253,7 @@ class JobService:
         A paid job still awaiting approval keeps waiting for the owner; an approved one is followed by its request id,
         or, if Studio stopped before Higgsfield answered the submit, by asking again under the same idempotency key,
         which returns the original request instead of starting another. An unfinished download resumes from its
-        `.part` file. Catalogued model files not yet verified are hashed once, in the background."""
+        `.part` file, an analysis from its finished stages and a render from its verified units. Catalogued model files not yet verified are hashed once, in the background."""
         for job in self.store.unfinished():
             if job.provider == "higgsfield":
                 if job.state != "awaiting_approval":
@@ -256,6 +262,8 @@ class JobService:
                 self._follow(job.id, self._install)
             elif job.provider == "analysis":
                 self._follow(job.id, self._analyse)
+            elif job.provider == "render":
+                self._follow(job.id, self._render)
             elif job.provider_job_id is None:
                 await self._move(job, "interrupted", error=LOST_BY_STUDIO)
             else:
@@ -545,6 +553,8 @@ class JobService:
             return await self.install(job.model)
         if job.provider == "analysis":
             return await self.analyze(job.prompt["media"], job.prompt["path"], job.prompt["name"])
+        if job.provider == "render":
+            return await self.render(job.prompt, job.model)
         requested = copy.deepcopy(job.prompt)
         for key, value in job.parameters.items():
             node, _, name = key.rpartition("/")
@@ -582,7 +592,7 @@ class JobService:
             raise JobConflict(f"Job {job_id} already ended: {job.state}")
         if job.provider == "higgsfield":
             return await self._cancel_paid(job)
-        if job.provider in ("download", "analysis"):
+        if job.provider in ("download", "analysis", "render"):
             return await self._cancel_follower(job)
         if job.provider_job_id is None:
             return await self._move(job, "cancelled")
@@ -630,9 +640,12 @@ class JobService:
         return path, asset
 
     def _asset_root(self, job: Job) -> Path | None:
-        """Where a job's outputs are: an analysis' in its own folder, every other job's in ComfyUI's output folder."""
+        """Where a job's outputs are: an analysis' and a render's in their own folders, every other job's in ComfyUI's
+        output folder."""
         if job.provider == "analysis":
             return self.analyzer.root if self.analyzer else None
+        if job.provider == "render":
+            return self.renderer.root if self.renderer else None
         return self.output_root
 
     # Media analysis: one verified original's analysis, run as a job, stage by stage
@@ -704,6 +717,54 @@ class JobService:
         if path is None or not path.is_file():
             return None
         return Manifest.model_validate_json(path.read_text())
+
+    # Montage renders: one saved timeline revision made into a published MP4, unit by unit
+
+    async def render(self, request: dict[str, Any], name: str) -> Job:
+        """A render job for `request` (the timeline revision, its verified sources and every render parameter, as
+        Montage built it); while one for the same request is unfinished, that one."""
+        if self.renderer is None or self.analysis_sources is None:
+            raise ProviderDisabled(NO_RENDER)
+        for job in self.store.unfinished():
+            if job.provider == "render" and job.prompt == request:
+                return job
+        parameters = {name: request[name] for name in ("project", "revision", "profile", "acceleration")}
+        job = Job(provider="render", model=name, prompt=request, parameters=parameters)
+        self._publish(self.store.put(job))
+        self._follow(job.id, self._render)
+        return job
+
+    async def _render(self, job_id: str) -> None:
+        """Render after the renders ahead. Studio stopping kills FFmpeg and leaves the job as it is, to resume from its
+        verified units on the next start; a source gone or an output that fails its checks ends it failed, and so does
+        any other error (a Studio defect): a render never stays running with nobody following it."""
+        async with self._render_turn:
+            if (job := self._job(job_id)) is None or job.finished:
+                return
+            try:
+                if job.state == "queued":
+                    job = await self._move(job, "submitted", submitted_at=now())
+                if job.state == "submitted":
+                    job = await self._move(job, "running", started_at=now())
+
+                def report(label: str, done: int, total: int, value: int | None, maximum: int | None) -> None:
+                    self._progress[job_id] = Progress(
+                        node="render", label=label, value=value, max=maximum, done=done, total=total
+                    )
+                    self._publish(job)
+
+                files = await self.renderer.render(job_id, job.prompt, self.analysis_sources, report)
+                root = self.renderer.root
+                assets = [await asyncio.to_thread(reference, root, file.relative_to(root).as_posix()) for file in files]
+            except (RenderError, OSError) as error:
+                log.warning("render %s of %s failed: %s", job_id, job.model, error)
+                await self._move(job, "failed", error=str(error))
+                return
+            except Exception as error:  # not cancellation (a BaseException): Studio stopping still leaves it to resume
+                log.exception("render %s of %s failed unexpectedly", job_id, job.model)
+                await self._move(job, "failed", error=f"Studio could not render this montage ({type(error).__name__}: {error})")
+                return
+            await self._move(job, "succeeded", assets=[asset for asset in assets if asset is not None])
 
     # Paid jobs (Higgsfield): estimate, approval inside the budget, then the request followed to its end
 
@@ -1015,8 +1076,8 @@ class JobService:
             self._publish(job)
 
     async def _cancel_follower(self, job: Job) -> Job:
-        """Stop the download or the analysis at once. What it finished stays (a download's `.part` file, an analysis'
-        stage files), so the next attempt resumes from there."""
+        """Stop the download, the analysis or the render at once. What it finished stays (a download's `.part` file, an
+        analysis' stage files, a render's verified units), so the next attempt resumes from there."""
         await stop_tasks(self._followers.get(job.id))
         return await self._move(job, "cancelled")
 

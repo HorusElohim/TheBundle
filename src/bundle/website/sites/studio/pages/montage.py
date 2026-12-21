@@ -32,6 +32,7 @@ from starlette.requests import HTTPConnection
 from bundle.core.data import Data
 from bundle.studio.moments import Reference
 from bundle.studio.montage import DirectRequest, MontageService
+from bundle.studio.render import RenderRequest
 from bundle.website.core.templating import PageModule, base_context
 
 from .origin import refuse_cross_site, same_origin
@@ -152,6 +153,20 @@ async def timeline_revisions(request: Request, project_id: str):
 @page.router.get("/api/montage/projects/{project_id}/timelines/{revision}", dependencies=guarded)
 async def timeline_revision(request: Request, project_id: str, revision: int):
     return montage(request).timeline(project_id, revision)
+
+
+@page.router.post("/api/montage/projects/{project_id}/renders", dependencies=guarded)
+async def render(request: Request, project_id: str, body: RenderRequest) -> JSONResponse:
+    """Render timeline revision `revision` as a job: `profile` `preview` (a third of the frame, fast) or `final` (the
+    timeline's frame), on the acceleration this host proved (`auto`) or the `cpu`, with a `grade` and a `transition`.
+    `202` with the job (an unfinished job of the same request is that job); its assets are the MP4 and `render.json`."""
+    job = await montage(request).render(project_id, body)
+    return JSONResponse(montage(request).jobs.view(job), status_code=202)
+
+
+@page.router.get("/api/montage/projects/{project_id}/renders", dependencies=guarded)
+async def renders(request: Request, project_id: str):
+    return montage(request).renders(project_id)
 
 
 @page.router.get("/api/montage/media/{media_id}/keyframes/{index}", dependencies=guarded)

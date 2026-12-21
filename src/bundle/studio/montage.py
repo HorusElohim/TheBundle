@@ -38,6 +38,9 @@ kept in its own table and never reaches the ranker.
 Timelines: the director's edit plan of the ranked moments cut to one of the project's sound files, for a target frame
 and duration (`director.direct`). The soundtrack is analysed on its own (`soundtrack.Soundtracks`), and every plan is
 kept as a numbered revision; the same inputs find the revision they made before.
+
+Renders: a saved revision made into a montage by a render job in Studio's job runtime (`JobService.render`), which
+reads the revision's verified originals where the receiver put them and publishes the MP4 with its provenance.
 """
 
 from __future__ import annotations
@@ -61,9 +64,10 @@ from .analysis import MANIFEST_VERSION, AnalysisError, Manifest, Stages, probe_k
 from .assets import inside
 from .hub import StudioSettings
 from .jobs import Job, now
+from .render import RENDERER, RenderRequest
 from .service import JobService, Meter, stop_tasks
 from .soundtrack import Soundtracks
-from .timeline import Timeline
+from .timeline import TIMELINE_VERSION, Timeline
 
 log = logger.get_logger(__name__)
 
@@ -926,6 +930,43 @@ class MontageService:
     def timeline_revisions(self, project_id: str) -> list[dict[str, Any]]:
         self.project(project_id)
         return self.store.timeline_revisions(project_id)
+
+    # Renders
+
+    async def render(self, project_id: str, request: RenderRequest) -> Job:
+        """A render job of timeline revision `request.revision`, naming exactly what it renders: the revision, every
+        source by its verified path, size and digest, and each render parameter. Refused for a v1 revision (direct it
+        again) and while a source it plays is not where the receiver verified it."""
+        project = self.project(project_id)
+        if self.jobs is None:
+            raise ReceiverUnavailable(NO_JOBS)
+        saved = self.timeline(project_id, request.revision)
+        timeline = saved.timeline
+        if timeline.version != TIMELINE_VERSION:
+            raise TimelineRefused(f"Revision {saved.revision} is a version {timeline.version} plan: direct it again to render")
+        sources = {}
+        for asset in timeline.assets:
+            _, item = self.media_file(asset.id)
+            if item.project_id != project_id:
+                raise TimelineRefused(f"{item.name} is not a file of this project")
+            sources[asset.id] = {"name": item.name, "path": item.path, "bytes": item.bytes, "sha256": asset.sha256}
+        prompt = {
+            "renderer": RENDERER,
+            "project": project_id,
+            "revision": saved.revision,
+            "timeline": timeline.model_dump(mode="json"),
+            **request.model_dump(mode="json", exclude={"revision"}),
+            "sources": sources,
+        }
+        name = f"{project.name or 'Montage'} · revision {saved.revision} · {request.profile}"
+        return await self.jobs.render(prompt, name)
+
+    def renders(self, project_id: str) -> list[dict[str, Any]]:
+        """The project's render jobs, newest first, as the job API shows them."""
+        self.project(project_id)
+        if self.jobs is None:
+            return []
+        return [self.jobs.view(job) for job in self.jobs.store.renders(project_id)]
 
     # Watchers
 
