@@ -17,7 +17,7 @@
 # specific language governing permissions and limitations
 # under the License.
 
-"""Montage rendering: a saved v2 timeline made into a playable MP4 by FFmpeg, run as a Studio job.
+"""Montage rendering: a saved timeline made into a playable MP4 by FFmpeg, run as a Studio job.
 
 **Units.** Each clip is encoded on its own into a render unit (H.264 and 48 kHz PCM in QuickTime) under `units/`,
 named by the SHA-256 of everything that decides its frames and samples: the source's digest, the clip's range, reframe
@@ -51,7 +51,7 @@ import json
 import re
 import tempfile
 from collections import deque
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from contextlib import suppress
 from pathlib import Path
 from typing import Any, Literal
@@ -59,12 +59,14 @@ from typing import Any, Literal
 from bundle.core import logger
 from bundle.core.data import Data, Field, model_validator
 
+from . import bridges
 from .assets import inside
 from .timeline import RENDERABLE_VERSIONS, TICKS, Asset, Clip, Flash, Output, Parallax, Speed, Timeline, Title, Zoom
 
 log = logger.get_logger(__name__)
 
-RENDERER = "renderer-3"  # 2: the sound is mixed on its own pass (renderer-1 ended it ~0.1 s early); 3: effects
+RENDERER = "renderer-4"  # optional local bridges over conventional render units
+UNIT_RENDERER = "renderer-3"  # ordinary shot encodes have not changed
 SAMPLE_RATE = 48000
 AUDIO_BITRATE = "192k"
 DURATION_TOLERANCE_S = 0.05  # AAC frames round the container's duration up by a few milliseconds
@@ -73,6 +75,7 @@ TITLE_FONT = "DejaVu Sans:bold"  # fontconfig's pattern for the title's font
 FONT_PATH = re.compile(r"[\w./+-]+")  # a font path safe to write into a filter graph
 
 Report = Callable[[str, int, int, int | None, int | None], None]  # label, steps done, steps, frames done, frames
+GenerateBridge = Callable[[str, bridges.GeneratedTransition, tuple[int, int], bytes, bytes, bool, dict], Awaitable[Path | None]]
 
 
 class RenderError(Exception):
@@ -138,6 +141,13 @@ class RenderRequest(Data):
     acceleration: Literal["auto", "cpu"] = "auto"
     grade: Grade = Field(default_factory=lambda: DEFAULT_GRADE)
     transition: Transition = Field(default_factory=Transition)
+    generated: bridges.GeneratedTransition | None = None
+
+    @model_validator(mode="after")
+    def _conventional_fallback(self) -> RenderRequest:
+        if self.generated is not None and self.transition.kind != "cut":
+            raise ValueError("a local generated transition falls back to the original cut")
+        return self
 
 
 class Acceleration(Data):
@@ -316,7 +326,7 @@ def plan_units(
         frames = (clip.end - clip.start) // out.frame
         asset = assets[clip.asset]
         spec = {
-            "renderer": RENDERER,
+            "renderer": UNIT_RENDERER,
             "ffmpeg": acceleration.ffmpeg,
             "encoder": acceleration.encoder,
             "profile": profile.model_dump(mode="json"),
@@ -517,7 +527,9 @@ class Renderer:
                 log.info("render title font: %s", self._font[1])
             return self._font
 
-    async def render(self, job_id: str, prompt: dict[str, Any], sources: Path, report: Report) -> list[Path]:
+    async def render(
+        self, job_id: str, prompt: dict[str, Any], sources: Path, report: Report, generate: GenerateBridge | None = None
+    ) -> list[Path]:
         """Render the job's request into `<root>/<job_id>/`: the montage, then its `render.json`."""
         timeline = Timeline.model_validate(prompt["timeline"])
         if timeline.version not in RENDERABLE_VERSIONS:
@@ -537,7 +549,8 @@ class Renderer:
             if font is None:
                 fallbacks.append({"effect": "title", "clip": None, "reason": found})
         units = plan_units(timeline, profile, grade, transition, acceleration, font)
-        steps, reused = len(units) + 1, 0
+        generated = bridges.GeneratedTransition.model_validate(prompt["generated"]) if prompt.get("generated") else None
+        steps, reused = len(units) + 1 + int(generated is not None), 0
         self.units.mkdir(parents=True, exist_ok=True)
         for position, (unit, clip) in enumerate(zip(units, timeline.video, strict=True)):
             if self._published(unit):
@@ -553,6 +566,19 @@ class Renderer:
                     lambda value, label=label, done=position, unit=unit: report(label, done, steps, value, unit.frames),
                 )
             report(f"Clip {position + 1} of {len(units)}", position + 1, steps, None, None)
+        bridge_record = None
+        if generated is not None:
+            report("Local transition", len(units), steps, None, None)
+            units, bridge_record = await self._bridge(job_id, timeline, units, profile, acceleration, generated, generate)
+            if bridge_record["status"] == "fallback":
+                fallbacks.append(
+                    {
+                        "effect": "local transition",
+                        "clip": bridge_record.get("choice", {}).get("clip"),
+                        "reason": bridge_record["reason"],
+                    }
+                )
+
         folder = self.root / job_id
         folder.mkdir(parents=True, exist_ok=True)
         video = folder / f"montage-{profile.name}.mp4"
@@ -580,6 +606,7 @@ class Renderer:
             "units": {"total": len(units), "reused": reused, "rendered": len(units) - reused, "keys": [u.key for u in units]},
             "effects": [effect.model_dump(mode="json") for effect in timeline.effects if font or not isinstance(effect, Title)],
             "fallbacks": fallbacks,
+            "generated_transition": bridge_record,
             "output": facts,
         }
         partial = folder / "render.part.json"
@@ -587,6 +614,121 @@ class Renderer:
         partial.replace(record)
         log.info("render %s: %s, %d units (%d reused), %s", job_id, video.name, len(units), reused, acceleration.encoder)
         return [video, record]
+
+    async def _bridge(
+        self,
+        job_id: str,
+        timeline: Timeline,
+        units: list[Unit],
+        profile: Profile,
+        acceleration: Acceleration,
+        request: bridges.GeneratedTransition,
+        generate: GenerateBridge | None,
+    ) -> tuple[list[Unit], dict]:
+        """Overlay only the chosen span, using the checked transition in two normal-length render units."""
+        record = {"status": "fallback", "request": request.model_dump(mode="json")}
+        try:
+            if generate is None:
+                raise bridges.BridgeError("the local generation runtime is not configured")
+            cut = bridges.choose(timeline)
+            before, after = units[cut.clip - 1 : cut.clip + 1]
+            out = timeline.output
+            size = bridges.generated_size(out.width, out.height)
+            left_frame, right_frame = before.frames - cut.head, cut.tail - 1
+            first = await bridges.endpoint(self._unit_path(before), left_frame, size)
+            last = await bridges.endpoint(self._unit_path(after), right_frame, size)
+            left, right = timeline.video[cut.clip - 1 : cut.clip + 1]
+            record.update(
+                choice=cut.model_dump(mode="json"),
+                endpoints=[
+                    {"clip": left.index, "asset": left.asset, "frame": left_frame, "tick": cut.at - cut.head * out.frame},
+                    {"clip": right.index, "asset": right.asset, "frame": right_frame, "tick": cut.at + right_frame * out.frame},
+                ],
+            )
+            record["prior_decisions"] = [
+                {
+                    "clip": clip.index,
+                    "range": [clip.source_in, clip.source_out],
+                    "selection": clip.why,
+                    "reframe": clip.reframe.reason,
+                    "unit": unit.key,
+                }
+                for clip, unit in ((left, before), (right, after))
+            ]
+            assets = {asset.id: asset.sha256 for asset in timeline.assets}
+            video = await generate(job_id, request, size, first, last, assets[left.asset] == assets[right.asset], record)
+            if video is not None:
+                a = await self._bridge_unit(
+                    before, video, record["video"]["sha256"], profile, acceleration, left_frame, 0, cut.head
+                )
+                b = await self._bridge_unit(
+                    after, video, record["video"]["sha256"], profile, acceleration, 0, cut.head, cut.tail
+                )
+                return [*units[: cut.clip - 1], a, b, *units[cut.clip + 1 :]], record
+        except (bridges.BridgeError, RenderError, OSError, asyncio.TimeoutError) as error:
+            record.update(status="fallback", reason=str(error) or "the local transition exceeded its time limit")
+        return units, record
+
+    async def _bridge_unit(
+        self,
+        unit: Unit,
+        video: Path,
+        digest: str,
+        profile: Profile,
+        acceleration: Acceleration,
+        offset: int,
+        start: int,
+        count: int,
+    ) -> Unit:
+        """Replace a leading or trailing strip of video only; copy that unit's entire PCM stream unchanged."""
+        key = bridges.identity({"base": unit.key, "video": digest, "offset": offset, "start": start, "count": count})
+        derived = unit.model_copy(update={"key": key, "spec": {**unit.spec, "bridge": digest}})
+        if self._published(derived):
+            return derived
+        width, height = unit.spec["size"]
+        fps = unit.spec["fps"]
+        kept = f"end_frame={offset}" if offset else f"start_frame={count}"
+        order = "[source][extra]" if offset else "[extra][source]"
+        graph = (
+            f"[0:v]trim={kept},setpts=PTS-STARTPTS[source];"
+            f"[1:v]trim=start_frame={start}:end_frame={start + count},setpts=PTS-STARTPTS,"
+            f"scale={width}:{height}:flags=lanczos,setsar=1,format=yuv420p[extra];"
+            f"{order}concat=n=2:v=1:a=0[v]"
+        )
+        cmd = [
+            "ffmpeg",
+            "-nostdin",
+            "-v",
+            "error",
+            "-y",
+            "-progress",
+            "pipe:1",
+            "-nostats",
+            "-filter_complex_threads",
+            "2",
+            "-i",
+            str(self._unit_path(unit)),
+            "-i",
+            str(video),
+            "-filter_complex",
+            graph,
+            "-map",
+            "[v]",
+            "-map",
+            "0:a:0",
+            "-r",
+            str(fps),
+            *_encoder_args(acceleration.encoder, profile, fps),
+            "-c:a",
+            "copy",
+            "-video_track_timescale",
+            str(TICKS),
+            "-f",
+            "mov",
+            str(self._part(derived)),
+        ]
+        await self._encode_unit(derived, cmd, lambda _: None)
+        return derived
 
     def _sources(self, sources: dict[str, dict[str, Any]], root: Path) -> dict[str, Path]:
         """Each source where the receiver verified it, still of its verified size; never a path outside the root."""

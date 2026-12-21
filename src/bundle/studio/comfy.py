@@ -181,7 +181,12 @@ class ComfyProvider:
         ]
 
     async def queue(self) -> ComfyQueue:
-        queue = await self._json("GET", "/queue")
+        try:
+            queue = await self._json("GET", "/queue")
+        except ValueError:
+            queue = None
+        if not isinstance(queue, dict) or any(not isinstance(queue.get(k), list) for k in ("queue_running", "queue_pending")):
+            raise ComfyUnavailable("ComfyUI returned an unreadable queue")
 
         def ids(items: Any) -> frozenset[str]:
             return frozenset(item[1] for item in items or () if isinstance(item, list) and len(item) > 1)
@@ -209,7 +214,8 @@ class ComfyProvider:
 
     async def upload_image(self, data: bytes, name: str, subfolder: str) -> str:
         """Put `data` in ComfyUI's input folder as `<subfolder>/<name>` (replacing an older one), for LoadImage."""
-        files = {"image": (name, data, "image/jpeg")}
+        media_type = "image/png" if name.endswith(".png") else "image/jpeg"
+        files = {"image": (name, data, media_type)}
         form = {"subfolder": subfolder, "overwrite": "true", "type": "input"}
         response = await self._request("POST", "/upload/image", files=files, data=form)
         try:

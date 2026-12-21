@@ -237,6 +237,17 @@ class JobStore:
         )
         return [Job.model_validate_json(row[0]) for row in self._db.execute(query, (project_id,)).fetchall()]
 
+    def bridge_attempt(self, key: str) -> Job | None:
+        row = self._db.execute(
+            "SELECT record FROM jobs WHERE json_extract(record, '$.parameters.bridge_key') = ?"
+            " ORDER BY created_at DESC LIMIT 1",
+            (key,),
+        ).fetchone()
+        return Job.model_validate_json(row[0]) if row else None
+
+    def render_children(self, job_id: str) -> list[Job]:
+        return [job for job in self.unfinished() if job.parameters.get("bridge_render") == job_id]
+
     def unfinished(self) -> list[Job]:
         return self.recent(set(TRANSITIONS), limit=-1)
 

@@ -1,0 +1,215 @@
+# Copyright 2026 HorusElohim
+#
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+
+"""Bridge generation through the shipped render and job routes, with a loopback ComfyUI stand-in and real FFmpeg."""
+
+import copy
+import json
+import subprocess
+import uuid
+from pathlib import Path
+
+import numpy as np
+import pytest
+from fastapi.testclient import TestClient
+from starlette.responses import JSONResponse
+from test_analysis import KEY, LINK, MODEL, FakeComfy
+from test_montage import ffmpeg
+from test_render import _finished, _project, _render_record, _sources
+
+from bundle.studio import bridges
+from bundle.studio.catalog import CATALOG
+from bundle.studio.hub import SEED_WORKFLOWS, StudioSettings
+from bundle.website.core import create_app
+from bundle.website.sites.studio.site import site_manifest
+
+
+def _image(path, w, h):
+    rgb = subprocess.check_output(
+        [
+            "ffmpeg",
+            "-v",
+            "error",
+            "-i",
+            str(path),
+            "-pix_fmt",
+            "rgb24",
+            "-f",
+            "rawvideo",
+            "-threads:v",
+            "1",
+            "-",
+        ]
+    )
+    return np.frombuffer(rgb, np.uint8).reshape(h, w, 3).astype(float)
+
+
+class BridgeComfy(FakeComfy):
+    """Produce a generated asset with known properties and report it via the ordinary image-upload and job APIs."""
+
+    async def _prompt(self, request):
+        prompt = (await request.json())["prompt"]
+        if "guide_first" not in prompt:
+            return await super()._prompt(request)
+        self.prompts.append(prompt)
+        self.output.mkdir(exist_ok=True, parents=True)
+        paths = []
+        for side in ("first", "last"):
+            path = self.output / f"{side}.png"
+            path.write_bytes(self.uploads[prompt[f"{side}_frame"]["inputs"]["image"]])
+            paths.append(path)
+        width, height = (prompt[axis]["inputs"]["value"] for axis in ("width", "height"))
+        a, b = [_image(p, width, height) for p in paths]
+        ok = prompt["middle"]["inputs"]["strength"] > 0
+        frames = bridges.FRAMES - int(prompt["noise"]["inputs"]["noise_seed"] == 5)
+        share = np.linspace(0, 1, frames) if ok else np.array([0] * (frames // 2) + [1] * (frames - frames // 2))
+        rgb = [(a * (1 - mix) + b * mix).astype(np.uint8).tobytes() for mix in share]
+        file = Path(prompt["save"]["inputs"]["filename_prefix"] + "_00001_.mp4")
+        path = self.output / file
+        path.parent.mkdir(exist_ok=True)
+        subprocess.run(
+            [
+                "ffmpeg",
+                "-v",
+                "error",
+                "-y",
+                "-f",
+                "rawvideo",
+                "-pix_fmt",
+                "rgb24",
+                "-s",
+                f"{width}x{height}",
+                "-r",
+                "30",
+                "-i",
+                "-",
+                "-c:v",
+                "libx264",
+                "-threads:v",
+                "2",
+                "-pix_fmt",
+                "yuv420p",
+                str(path),
+            ],
+            input=b"".join(rgb),
+            check=True,
+        )
+        prompt_id = uuid.uuid4().hex
+        self.history[prompt_id] = {
+            "status": {"status_str": "success", "completed": True},
+            "outputs": {"save": {"images": [{"filename": file.name, "subfolder": file.parent.as_posix(), "type": "output"}]}},
+        }
+        return JSONResponse({"prompt_id": prompt_id})
+
+
+def _settings(tmp_path, receiver, port):
+    models, data = tmp_path / "models", tmp_path / "studio"
+    catalog = json.loads(CATALOG.read_text())
+    for entry in catalog["models"]:
+        for file in entry["files"]:
+            path = models / file["folder"] / file["name"]
+            path.parent.mkdir(parents=True, exist_ok=True)
+            blob = file["name"].encode()
+            path.write_bytes(blob)
+            file.update(size=len(blob), sha256=bridges.digest(blob))
+    catalog_file = tmp_path / "catalog.json"
+    catalog_file.write_text(json.dumps(catalog))
+    return StudioSettings(
+        comfy_port=port,
+        data_dir=data,
+        models_catalog=catalog_file,
+        models_root=models,
+        comfy_output=tmp_path / "comfy-output",
+        portalis_root=receiver.output.parent,
+    )
+
+
+def _render(app, url, generated=None):
+    body = {"revision": 1, "profile": "preview", "acceleration": "cpu"}
+    if generated is not None:
+        body["generated"] = generated
+    response = app.post(f"{url}/renders", json=body)
+    assert response.status_code == 202, response.text
+    job = _finished(app, response.json()["id"])
+    assert job["state"] == "succeeded", job
+    mp4 = app.get(f"/api/jobs/{job['id']}/assets/0")
+    assert mp4.status_code == 200 and mp4.headers["content-type"] == "video/mp4"
+    return _render_record(app, job), mp4.content
+
+
+@ffmpeg
+def test_render_uses_a_checked_local_bridge_reuses_it_and_falls_back_to_the_exact_cut(tmp_path, receiver):
+    files = _sources(tmp_path / "originals")
+    receiver.offer(KEY, files, LINK)
+    comfy = BridgeComfy(tmp_path / "comfy-output", [MODEL])
+    settings = _settings(tmp_path, receiver, comfy.port)
+    try:
+        with TestClient(create_app(site_manifest(settings))) as app:
+            _, url = _project(app, receiver, files, 3)
+            saved = app.get(f"{url}/timeline").json()
+            plain, plain_mp4 = _render(app, url)
+            guided, guided_mp4 = _render(app, url, {})
+            accepted = guided["generated_transition"]
+            assert accepted["status"] == "accepted", accepted
+            assert accepted["seeds"] == {"noise/noise_seed": 1} and len(accepted["models"]) == 3
+            assert len(accepted["endpoints"]) == 2 and accepted["endpoints"][0]["asset"] != accepted["endpoints"][1]["asset"]
+            child = app.get(f"/api/jobs/{accepted['job']}").json()
+            assert child["provider"] == "comfyui" and child["state"] == "succeeded"
+            reused, reused_mp4 = _render(app, url, {})
+            assert reused["generated_transition"]["reused"] and reused["generated_transition"]["job"] == child["id"]
+            assert reused_mp4 == guided_mp4 and guided_mp4 != plain_mp4
+            refused, fallback = _render(app, url, {"guidance": 0})
+            assert refused["generated_transition"]["status"] == "fallback", refused["generated_transition"]
+            assert "hard cut" in refused["fallbacks"][-1]["reason"] and fallback == plain_mp4
+            short, fallback = _render(app, url, {"seed": 5})
+            assert "not 25 silent H.264 frames" in short["fallbacks"][-1]["reason"] and fallback == plain_mp4
+            assert guided["output"]["frames"] == plain["output"]["frames"] == refused["output"]["frames"] == 90
+            assert guided["output"]["audio"] == plain["output"]["audio"]
+            assert app.get(f"{url}/timeline").json() == saved
+            calls = len(comfy.prompts)
+            graph = settings.data_dir / "workflows" / f"{bridges.WORKFLOW}.api.json"
+            moved = graph.with_suffix(".disabled")
+            graph.rename(moved)
+            unavailable, fallback = _render(app, url, {})
+            assert "missing local workflow" in unavailable["fallbacks"][-1]["reason"] and fallback == plain_mp4
+            moved.rename(graph)
+            (settings.models_root / "checkpoints/ltx-2.3-22b-dev-fp8.safetensors").unlink()
+            unavailable, fallback = _render(app, url, {})
+            assert "Missing models: ltx-2.3-22b-dev-fp8.safetensors" in unavailable["fallbacks"][-1]["reason"]
+            assert fallback == plain_mp4 and len(comfy.prompts) == calls
+        assert sorted((p.name, p.read_bytes()) for p in receiver.output.rglob("*") if p.is_file()) == sorted(files.items())
+    finally:
+        comfy.stop()
+
+
+def test_only_the_bundled_dual_endpoint_workflow_is_allowed_to_receive_media():
+    def read(name):
+        return json.loads((SEED_WORKFLOWS / f"{name}.api.json").read_text())
+
+    api = read(bridges.WORKFLOW)
+    trusted = bridges.prompt_for(api, bridges.GeneratedTransition(seed=7), (384, 672))
+    assert trusted["guide_first"]["inputs"]["image"] == ["first_prepared", 0]
+    assert trusted["guide_last"]["inputs"]["image"] == ["last_prepared", 0]
+    assert trusted["noise"]["inputs"]["noise_seed"] == 7
+    with pytest.raises(ValueError, match="differs from the bundled"):
+        bridges.prompt_for(read("video_ltx2_3_t2v"), bridges.GeneratedTransition(), (384, 672))
+    altered = copy.deepcopy(api)
+    altered["guide_last"]["inputs"]["image"] = ["first_prepared", 0]
+    with pytest.raises(ValueError, match="differs from the bundled"):
+        bridges.prompt_for(altered, bridges.GeneratedTransition(), (384, 672))

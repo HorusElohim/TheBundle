@@ -416,7 +416,7 @@ again), and so is one whose sources are no longer where the receiver verified th
 | `grade` | FFmpeg `eq`: `brightness` −0.3–0.3, `contrast` 0.5–1.5, `saturation` 0–2, `gamma` 0.5–2; default contrast 1.05, saturation 1.1 |
 | `transition` | `{"kind": "cut", "frames": 0}` (default) or `{"kind": "dip", "frames": 1–15}`: picture and the clips' own sound dip through black that many frames each side of every cut; no cut moves and the soundtrack plays through |
 
-`render.py` (`renderer-3`) cuts each clip from its original with input seeking on the container clock, the first
+`render.py` (`renderer-4`) cuts each clip from its original with input seeking on the container clock, the first
 non-cover picture (`0:V:0`) and first audio stream (`0:a:0`): exactly its frames at the output rate (remapped first by
 its speed effect: `setpts`, then `fps`), cropped along its keyframes (pans; a crop that changes size is refused) or,
 when zoomed, framed to sub-pixel precision about the crop's centre (`perspective`, eased per frame), or laid out in
@@ -441,6 +441,29 @@ Originals are only read.
 **A representative flow**, with the production entry points only: paste a Portalis share link on the Montage page,
 **Import**, **Analyze**, **Direct** a soundtrack at 9:16 for 30 s (with a title, if wanted), then **Render preview** and **Render final**; or
 `POST /api/montage/links`, `…/import`, `…/analyze`, `…/timeline`, then `…/renders` for each profile.
+
+### Local generated transition
+
+In **Render → Transition → Local AI**, Studio may replace 25 picture frames around **one** cut at 30 fps. It chooses
+an eligible pair of video shots from the saved timeline (different sources first, then a downbeat, then room for
+both shots). It works from the exact reframed and graded endpoint frames of the conventional render. The plan,
+originals, cut timestamps and audio never change. The normal cut is the fallback.
+
+The deployed Qwen/SeedVR2 image and Wan text-to-video templates do not take two endpoint frames. The existing LTX
+text-to-video template has only a single image-conditioning branch. Studio seeds a separate *local* API workflow,
+`video_ltx2_3_bridge`, using the same installed LTX-2.3 FP8 checkpoint, distilled LoRA and Gemma text encoder. It
+uses first and last frame guides plus a weak blended midpoint guide, one 8-step pass, no upscaler and no prompt
+enhancer. There is no model download, off-host media transfer or paid-provider path. Studio only sends frames to
+the exact bundled graph; a missing or edited workflow, missing/unverified model or busy provider falls back.
+
+The generated clip is a normal Studio ComfyUI job. Studio checks its H.264 stream, exact frame timestamps and full
+decode, the RGB gaps at its ends, exposure and sudden motion. For a likely persistent subject, it also compares
+colour appearance in the centre of the frame. This is a conservative proxy, not person recognition or a guarantee
+against every visual defect. `render.json` explains acceptance or fallback and records the selected interval, both
+endpoint hashes, the workflow hash, model hashes, runtime, seed and job id. The accepted asset is checked by digest
+before reuse; endpoints and the verdict are kept under the render cache's `bridges/` folder. This is an opt-in render
+setting (`"generated": {}`); ordinary cut and dip renders still work as before. At most one bounded 25-frame
+attempt runs at a time through the render worker, with a two-minute wait for the local generation job.
 
 ## Paid generation (Higgsfield)
 

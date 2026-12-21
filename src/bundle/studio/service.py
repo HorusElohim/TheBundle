@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import json
 import random
 import shutil
 import time
@@ -47,9 +48,9 @@ import httpx
 
 from bundle.core import logger
 
-from . import budget
+from . import bridges, budget
 from .analysis import AnalysisError, Analyzer, Manifest
-from .assets import inside, reference, reference_outputs
+from .assets import inside, reference, reference_outputs, sha256
 from .catalog import Catalog, CatalogEntry, ModelFile, load_catalog
 from .comfy import ComfyProvider, ComfyQueue, ComfyRejected, ComfyUnavailable, QueuedPrompt, queued_by_another
 from .describer import ComfyDescriber
@@ -555,6 +556,8 @@ class JobService:
             return await self.analyze(job.prompt["media"], job.prompt["path"], job.prompt["name"])
         if job.provider == "render":
             return await self.render(job.prompt, job.model)
+        if job.parameters.get("bridge_key"):
+            raise JobConflict("Re-run the montage render to reuse or regenerate this transition.")
         requested = copy.deepcopy(job.prompt)
         for key, value in job.parameters.items():
             node, _, name = key.rpartition("/")
@@ -563,7 +566,14 @@ class JobService:
         return await self._submit(job.workflow, requested, job.graph, job.prompt, job.shot)
 
     async def _submit(
-        self, workflow: str | None, requested: dict, graph: dict | None, graph_base: dict, shot: str | None
+        self,
+        workflow: str | None,
+        requested: dict,
+        graph: dict | None,
+        graph_base: dict,
+        shot: str | None,
+        *,
+        bridge: dict[str, str] | None = None,
     ) -> Job:
         if (requirements := self.requirements(requested, graph)) and (refused := missing_text(requirements)):
             raise ModelsMissing(refused)
@@ -572,7 +582,7 @@ class JobService:
             workflow=workflow,
             prompt=prompt,
             graph=graph_for(graph, graph_base, prompt),
-            parameters=_parameters(requested),
+            parameters={**_parameters(requested), **(bridge or {})},
             seeds=seeds,
             shot=shot,
         )
@@ -753,7 +763,7 @@ class JobService:
                     )
                     self._publish(job)
 
-                files = await self.renderer.render(job_id, job.prompt, self.analysis_sources, report)
+                files = await self.renderer.render(job_id, job.prompt, self.analysis_sources, report, self._generate_bridge)
                 root = self.renderer.root
                 assets = [await asyncio.to_thread(reference, root, file.relative_to(root).as_posix()) for file in files]
             except (RenderError, OSError) as error:
@@ -765,6 +775,156 @@ class JobService:
                 await self._move(job, "failed", error=f"Studio could not render this montage ({type(error).__name__}: {error})")
                 return
             await self._move(job, "succeeded", assets=[asset for asset in assets if asset is not None])
+
+    async def _generate_bridge(
+        self,
+        render_id: str,
+        request: bridges.GeneratedTransition,
+        size: tuple[int, int],
+        first: bytes,
+        last: bytes,
+        same_source: bool,
+        record: dict[str, Any],
+    ) -> Path | None:
+        """Use a genuine local generation job; only a verified child asset may be spliced by the renderer."""
+        try:
+            return await self._local_bridge(render_id, request, size, first, last, same_source, record)
+        except (
+            JobError,
+            WorkflowError,
+            ComfyUnavailable,
+            ComfyRejected,
+            bridges.BridgeError,
+            OSError,
+            asyncio.TimeoutError,
+        ) as error:
+            record.update(status="fallback", reason=str(error) or "the local transition exceeded its time limit")
+            return None
+
+    async def _local_bridge(
+        self,
+        render_id: str,
+        request: bridges.GeneratedTransition,
+        size: tuple[int, int],
+        first: bytes,
+        last: bytes,
+        same_source: bool,
+        record: dict[str, Any],
+    ) -> Path | None:
+        workflow = bridges.WORKFLOW
+        try:
+            api = self.library.get(workflow).api
+        except KeyError:
+            raise bridges.BridgeError(f"missing local workflow {workflow}; no model or workflow downloaded") from None
+        except (ValueError, OSError):
+            raise bridges.BridgeError(f"local workflow {workflow} could not be read") from None
+        prompt = bridges.prompt_for(api, request, size)
+        if self.output_root is None or self.inventory is None:
+            raise bridges.BridgeError("local generation needs the configured ComfyUI output and model folders")
+        if refused := missing_text(self.requirements(prompt, None)):
+            raise ModelsMissing(refused)
+        models = {}
+        for _, name in model_references(prompt):
+            digest, state = model_state(self.catalog, self.inventory, name)
+            if digest is None or state != "verified":
+                raise bridges.BridgeError(f"local model {name} has not been verified by the Studio inventory")
+            models[name] = digest
+        try:
+            stats = await self.comfy.system_stats()
+        except ValueError:
+            raise bridges.BridgeError("ComfyUI returned unreadable runtime information") from None
+        system = stats.get("system") if isinstance(stats, dict) else None
+        runtime = system.get("comfyui_version") if isinstance(system, dict) else None
+        if not isinstance(runtime, str):
+            raise bridges.BridgeError("ComfyUI did not identify its runtime")
+        material = {
+            "version": bridges.VERSION,
+            "workflow": workflow,
+            "workflow_sha256": bridges.identity(api),
+            "models": models,
+            "runtime": runtime,
+            "request": request.model_dump(mode="json"),
+            "size": list(size),
+            "first_sha256": bridges.digest(first),
+            "last_sha256": bridges.digest(last),
+            "same_source": same_source,
+        }
+        key = bridges.identity(material)
+        record.update(material, key=key)
+        folder = self.renderer.root / "bridges" / key
+        folder.mkdir(parents=True, exist_ok=True)
+        for name, data in (("first.png", first), ("last.png", last)):
+            path = folder / name
+            if not path.is_file() or path.read_bytes() != data:
+                path.write_bytes(data)
+        child = self.store.bridge_attempt(key)
+        if child is None or (
+            child.finished and child.state != "succeeded" and child.parameters.get("bridge_render") != render_id
+        ):
+            queue = await self.comfy.queue()
+            if queue.pending or queue.running:
+                raise bridges.BridgeError("local ComfyUI is busy; left the conventional transition in place")
+            for node, data in (("first_frame", first), ("last_frame", last)):
+                prompt[node]["inputs"]["image"] = await self.comfy.upload_image(data, f"{key}-{node}.png", bridges.FOLDER)
+            prompt["save"]["inputs"]["filename_prefix"] = f"{bridges.FOLDER}/{key[:24]}"
+            child = await self._submit(
+                workflow, prompt, None, prompt, None, bridge={"bridge_key": key, "bridge_render": render_id}
+            )
+        record.update(job=child.id, prompt_id=child.provider_job_id, seeds=child.seeds)
+        try:
+            child = await asyncio.wait_for(self._bridge_finished(child.id), timeout=bridges.TIMEOUT_S)
+        except asyncio.TimeoutError:
+            try:
+                await self.cancel(child.id)
+            except JobError as error:
+                log.warning("transition job %s not cancelled after timeout: %s", child.id, error)
+            raise
+        if child.state != "succeeded" or len(child.assets) != 1:
+            raise bridges.BridgeError(child.error or f"local generation ended {child.state}, with {len(child.assets)} assets")
+        video, asset = self.asset(child.id, 0)
+        if (
+            asset.media_type != "video/mp4"
+            or video.parent != self.output_root.resolve() / bridges.FOLDER
+            or not video.name.startswith(key[:24] + "_")
+            or not asset.sha256
+            or not asset.size
+            or not 0 < video.stat().st_size <= bridges.MAX_BYTES
+            or await asyncio.to_thread(sha256, video) != asset.sha256
+        ):
+            raise bridges.BridgeError("the generated video is missing, oversized, or changed")
+        provenance = folder / "verdict.json"
+        verdict = bridges.read_verdict(provenance, asset.sha256)
+        reused = verdict is not None
+        if verdict is None:
+            try:
+                await bridges.check_timing(video, size)
+                verdict = await bridges.evaluate(video, first, last, same_source)
+            except bridges.BridgeError as error:
+                verdict = bridges.Verdict(passed=False, reason=str(error))
+            partial = provenance.with_suffix(".part")
+            partial.write_text(
+                json.dumps({"video_sha256": asset.sha256, "verdict": verdict.model_dump(mode="json")}), encoding="utf-8"
+            )
+            partial.replace(provenance)
+        record.update(
+            status="accepted" if verdict.passed else "fallback",
+            reused=reused,
+            video=asset.model_dump(mode="json"),
+            reason=verdict.reason,
+            checks=verdict.checks,
+        )
+        return video if verdict.passed else None
+
+    async def _bridge_finished(self, job_id: str) -> Job:
+        """The existing monitor settles children. A loopback check also reconciles if its socket was disconnected."""
+        while not (child := self.get(job_id)).finished:
+            if child.provider_job_id:
+                entry = await self.comfy.history(child.provider_job_id)
+                if entry:
+                    await self._apply_history(child, entry)
+                    continue
+            await asyncio.sleep(0.5)
+        return child
 
     # Paid jobs (Higgsfield): estimate, approval inside the budget, then the request followed to its end
 
@@ -1079,6 +1239,12 @@ class JobService:
         """Stop the download, the analysis or the render at once. What it finished stays (a download's `.part` file, an
         analysis' stage files, a render's verified units), so the next attempt resumes from there."""
         await stop_tasks(self._followers.get(job.id))
+        if job.provider == "render":
+            for child in self.store.render_children(job.id):
+                try:
+                    await self.cancel(child.id)
+                except JobError as error:
+                    log.warning("render %s: could not stop its ComfyUI job %s: %s", job.id, child.id, error)
         return await self._move(job, "cancelled")
 
     # Budget

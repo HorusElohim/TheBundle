@@ -587,7 +587,13 @@ function initProject(root) {
     renderPlayer.querySelector("video").src = assetUrl(newest, 0);
     renderPlayer.hidden = false;
     try {
-      root.querySelector("[data-render-facts]").textContent = renderFacts(await api(assetUrl(newest, 1)));
+      const record = await api(assetUrl(newest, 1));
+      if (playing !== newest.id) return;
+      root.querySelector("[data-render-facts]").textContent = renderFacts(record);
+      const transition = root.querySelector("[data-render-transition]");
+      const result = record.generated_transition;
+      transition.hidden = !result;
+      transition.textContent = result ? `Local AI · ${result.status === "accepted" ? (result.reused ? "reused" : "accepted") : "original cut kept"} · ${result.reason}` : "";
     } catch (error) {
       root.querySelector("[data-render-facts]").textContent = error.message;
     }
@@ -605,8 +611,10 @@ function initProject(root) {
   renderForm.addEventListener("submit", async (event) => {
     event.preventDefault();
     const status = root.querySelector("[data-render-status]");
-    const dip = renderForm.elements.transition.value === "dip";
+    const mode = renderForm.elements.transition.value;
+    const dip = mode === "dip";
     const body = { revision: timeline.revision, profile: event.submitter.dataset.profile, transition: dip ? { kind: "dip", frames: 3 } : { kind: "cut", frames: 0 } };
+    if (mode === "local") body.generated = {};
     status.textContent = "";
     try {
       const job = await api(`/api/montage/projects/${projectId}/renders`, { method: "POST", body: JSON.stringify(body) });
