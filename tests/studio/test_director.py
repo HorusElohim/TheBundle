@@ -255,7 +255,7 @@ def test_ten_clips_and_a_soundtrack_make_a_valid_30_s_vertical_timeline_that_reu
     )
     # Provenance: the director, its inputs and why.
     provenance = plan.provenance
-    assert provenance.director == "director-5" and provenance.ranking["key"] == moments["key"]
+    assert provenance.director == "director-6" and provenance.ranking["key"] == moments["key"]
     assert provenance.soundtrack["sha256"] == hashlib.sha256(files["drums-120.m4a"]).hexdigest()
     assert len(provenance.decisions) == 4 and all(clip.why for clip in plan.video)
     assert remapped and any(f.effect == "speed" and "30 fps" in f.reason for f in plan.fallbacks)

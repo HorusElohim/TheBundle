@@ -358,7 +358,7 @@ timeline that breaks a rule does not load: clips must tile whole frames, picture
 dimensions, cuts must stay inside measured picture bounds, soundtrack placements must stay inside decoded audio,
 crops must stay inside the picture at the target aspect ratio, and gains must be finite. Source zero is the container
 start, as for FFmpeg input seeking. Read the first non-cover picture (`0:V:0`) and first audio stream (`0:a:0`).
-Director-5 will not use video without measured bounds. **Analyze** refreshes older probes explicitly; changing only
+Director-6 will not use video without measured bounds. **Analyze** refreshes older probes explicitly; changing only
 the target or soundtrack never refreshes footage. Historical v1 revisions still load for inspection, but must be
 re-directed for rendering: their generic duration can outlast the picture. Version 2 plans (no effects) still render.
 
@@ -369,7 +369,7 @@ each beat's loudness and its energy, 0–1 between the track's 10th and 95th per
 beat on the strongest phase (an estimate); and drops, beats after which the next bar is 6 dB or more louder than the
 two bars before.
 
-**The director** (`director.py`, `director-5`) decides, by local rules over those facts, each written into the plan:
+**The director** (`director.py`, `director-6`) decides, by local rules over those facts, each written into the plan:
 
 | Decision | Rule |
 |---|---|

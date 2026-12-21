@@ -86,7 +86,7 @@ from .timeline import (
     ticks,
 )
 
-DIRECTOR_VERSION = 5  # bumped whenever a rule changes, so a plan made under the old rules is not found again
+DIRECTOR_VERSION = 6  # bumped whenever a rule changes, so a plan made under the old rules is not found again
 
 
 class DirectorError(Exception):
