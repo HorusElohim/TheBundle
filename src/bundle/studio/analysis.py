@@ -28,7 +28,8 @@ stopped resumes at the first stage without one.
 The stages: `identity` (the digest), `probe` (ffprobe: streams, display size after rotation, duration), `proxy` (a
 small H.264 file, already turned upright, on the source's own clock), `scenes` (FFmpeg's scdet on the proxy),
 `signals` (sampled frames: exposure, clipping, sharpness, residual motion, camera motion and shake), `fingerprints`
-(tiny colour thumbnails of the proxy, sampled, to tell whether two ranges show the same picture), `audio` (the
+(tiny colour thumbnails of the proxy, sampled, to tell whether two ranges show the same picture), `attention` (where
+detail and motion gather in each sampled frame, and how surely: what a reframe keeps in view), `audio` (the
 original's sound: loudness, peaks, spectral centroid), `keyframes` (one still per scene) and `semantics` (each
 keyframe described, and that description embedded, by a local model through ComfyUI). Every time is in seconds from
 the start of the source as a player presents it; `probe.start_s` maps it back to the container's timestamps. Nothing
@@ -67,6 +68,7 @@ STAGE_VERSIONS = {
     "scenes": 1,
     "signals": 2,
     "fingerprints": 1,
+    "attention": 1,
     "audio": 2,
     "keyframes": 1,
     "semantics": 1,
@@ -77,6 +79,8 @@ FINGERPRINT_SIZE = (16, 9)  # a fingerprint's width and height, in pixels (RGB);
 DARK, BRIGHT = 16, 235  # luma at or below / at or above: crushed shadows, clipped highlights
 SHAKE_FULL = 0.02  # camera jitter, as a fraction of the frame per sample, at which stability reaches 0
 MIN_PEAK = 0.1  # phase correlation below this finds no camera move: flat frames, flashing light, a new picture
+EVEN_SPREAD = math.sqrt(1 / 12)  # the spread of mass laid evenly across a frame, as a fraction of its width
+MOTION_FLOOR = 0.5  # mean luma change (0-255) under which a frame's change is noise, not motion
 PROBE_TIMEOUT_S = 60.0
 Kind = Literal["video", "image", "audio", "file"]
 Report = Callable[[str, int | None, int | None], None]
@@ -189,6 +193,22 @@ class Fingerprints(Data):
     count: int
 
 
+class Glance(Data):
+    """Where one sampled frame's attention is: the centre of the detail and motion that stand out from the rest of
+    the picture, as fractions of its width and height (0 the left or top edge), and how gathered it is."""
+
+    t: float
+    x: float
+    y: float
+    spread: float  # the weighted spread of that mass across the width, as a fraction of it (0.29 is even everywhere)
+    confidence: float  # 1 gathered on one spot, 0 nothing stands out (a flat, uniform or noisy picture)
+
+
+class Attention(Data):
+    fps: float
+    samples: list[Glance]
+
+
 class AudioWindow(Data):
     t: float
     end_s: float | None = None  # absent in manifests made before audio respected scene edges
@@ -279,6 +299,7 @@ class Manifest(Data):
     scenes: list[Scene] = Field(default_factory=list)
     signals: Signals | None = None
     fingerprints: Fingerprints | None = None
+    attention: Attention | None = None
     audio: AudioSignals | None = None
     semantics: Semantics | None = None
     stages: dict[str, StageRecord] = Field(default_factory=dict)
@@ -534,6 +555,34 @@ class FrameMeter:
         self._previous = frame
 
 
+def _gathered(profile: np.ndarray) -> tuple[float, float, float]:
+    """Where the part of a column (or row) profile that stands out above its median lies: its centre and spread, as
+    fractions of the frame, and its share of the whole profile. An even profile has nothing standing out."""
+    excess = np.clip(profile - np.median(profile), 0, None)
+    total, whole = float(excess.sum()), float(profile.sum())
+    if whole <= 1e-9 or total <= 1e-6 * whole:
+        return 0.5, EVEN_SPREAD, 0.0
+    positions = (np.arange(len(profile)) + 0.5) / len(profile)
+    centre = float((excess * positions).sum() / total)
+    return centre, math.sqrt(float((excess * (positions - centre) ** 2).sum() / total)), total / whole
+
+
+def glance(frame: np.ndarray, previous: np.ndarray | None, t: float) -> Glance:
+    """Where a frame's attention is: its detail (gradient magnitude) and, with a previous frame that changed enough,
+    its change since then (weighted more: what moves draws the eye), each as a share of its own total. Confidence is
+    high only when much of that mass stands out from the median column, gathered on one spot; a flat, evenly textured
+    or noisy frame, or a camera move that changes everything, scores near 0."""
+    detail = np.abs(np.diff(frame, axis=1))[:-1, :] + np.abs(np.diff(frame, axis=0))[:, :-1]
+    mass = detail / max(float(detail.sum()), 1e-9)
+    if previous is not None and float(np.abs(frame - previous).mean()) >= MOTION_FLOOR:
+        change = np.abs(frame - previous)[:-1, :-1]
+        mass = 0.35 * mass + 0.65 * change / float(change.sum())
+    x, spread, share = _gathered(mass.sum(axis=0))
+    y, _, _ = _gathered(mass.sum(axis=1))
+    confidence = max(0.0, 1 - spread / EVEN_SPREAD) * min(1.0, 2 * share)
+    return Glance(t=round(t, 4), x=round(x, 4), y=round(y, 4), spread=round(spread, 4), confidence=round(confidence, 4))
+
+
 def _db(value: float) -> float:
     return round(20 * math.log10(value), 2) if value > 1e-10 else -200.0
 
@@ -754,6 +803,10 @@ class Analyzer:
             records["fingerprints"] = StageRecord(key=prints_key, file=prints.name, computed_at=_mtime(prints))
             fps = config.fingerprint_fps if probe.kind == "video" else 1.0
             manifest.fingerprints = Fingerprints(file=prints.name, fps=fps, count=len(np.load(prints, mmap_mode="r")))
+            attention_key = _key(
+                "attention", STAGE_VERSIONS["attention"], tools["ffmpeg"], tools["numpy"], proxy_key, config.sample_fps
+            )
+            manifest.attention = await stage("attention", attention_key, Attention, lambda: self._attention(proxy, probe))
             if probe.kind == "video":
                 scenes_key = _key(
                     "scenes", STAGE_VERSIONS["scenes"], tools["ffmpeg"], proxy_key, config.scene_threshold, config.min_scene_s
@@ -885,6 +938,27 @@ class Analyzer:
         if not meter.samples:
             raise AnalysisError("FFmpeg decoded no frame of the proxy")
         return Signals(width=width, height=height, fps=fps, samples=meter.samples)
+
+    async def _attention(self, proxy: Path, probe: Probe) -> Attention:
+        """Where each sampled frame's attention is (`glance`), on the signals' clock and frames."""
+        config = self.config
+        width, height = self._proxy_size(probe, SAMPLE_EDGE)
+        fps = config.sample_fps if probe.kind == "video" else 1.0
+        samples: list[Glance] = []
+        previous: list[np.ndarray] = []
+
+        def each(raw: np.ndarray) -> None:
+            frame = raw.astype(np.float32)
+            samples.append(glance(frame, previous[0] if previous else None, len(samples) / fps))
+            previous[:] = [frame]
+
+        sampled = "" if probe.kind == "image" else f"fps={fps:.6g}:round=down,"
+        argv = ["ffmpeg", "-nostdin", "-v", "error", "-threads", str(config.threads), "-i", str(proxy)]
+        argv += ["-vf", f"{sampled}scale={width}:{height}:flags=area,format=gray", "-f", "rawvideo", "-pix_fmt", "gray", "-"]
+        await _frames(argv, width * height, self._timeout(probe), each, (height, width))
+        if not samples:
+            raise AnalysisError("FFmpeg decoded no frame of the proxy")
+        return Attention(fps=fps, samples=samples)
 
     async def _fingerprints(self, proxy: Path, probe: Probe, target: Path) -> None:
         """The proxy as RGB thumbnails of FINGERPRINT_SIZE, sampled on the signals' clock; written whole, via rename."""

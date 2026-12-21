@@ -268,6 +268,7 @@ container's timestamps.
 | scenes | FFmpeg's `scdet` on the proxy (threshold 10); a cut within 0.5 s of the last one does not open a scene |
 | signals | Frames sampled at 4 fps, 320 px gray: mean luma, crushed and clipped fractions, Laplacian variance (sharpness), the camera's move by phase correlation (unknown, not still, when the correlation peak is below 0.1), the residual change once that move is undone (motion), and its jitter (shake, stability) |
 | fingerprints | The proxy at 2 fps as 16×9 RGB thumbnails (`.npy`, uint8), to tell whether two ranges show the same picture |
+| attention | Per sampled frame (4 fps, 320 px gray): where the detail (gradient magnitude) and, past a 0.5 luma change, the motion (weighted 0.65) that stand out above the median column and row gather, as the centre `x`, `y`, the spread across the width, and a confidence (0 for a flat, evenly textured or noisy frame, or a camera move that changes everything). It is what a reframe keeps in view; it is not face detection |
 | audio | The original's sound, mono 16 kHz, aligned to source timestamps. Windows are up to 0.5 s, split at scene boundaries, and carry RMS and peak dBFS and spectral centroid. A delayed start or internal gap is silence; a scene beyond the decoded audio has no audio measurement. |
 | keyframes | One still per scene, at its middle |
 | semantics | Each keyframe described by `qwen3vl_8b_int8_convrot.safetensors` through ComfyUI's `TextGenerate` (greedy), and the description embedded: the mean of that model's `CLIPTextEncode` hidden states, L2-normalized (4096 dims) |
@@ -276,6 +277,8 @@ Each stage's file lands in `<data>/analysis/<sha256>/` under a key over its vers
 FFmpeg/NumPy versions, the keys of the stages it reads and, for semantics, the model, its catalog digest and the
 ComfyUI version. A stage whose file exists is never run again, so Re-run after a restart recomputes nothing, a
 stopped job resumes at its first missing stage, and changing a project, a profile or a soundtrack reuses everything.
+A source analysed before a stage existed gains only that stage's file (and a new manifest) when its analysis is run
+again.
 Originals are only read; keyframes are uploaded to ComfyUI's input folder under `studio-analysis/`, and the
 conditioning ComfyUI saves for an embedding is read and removed. No model is downloaded: without the model in ComfyUI,
 or with ComfyUI down or answering in a form Studio cannot read, the manifest lists descriptions as unavailable with the
