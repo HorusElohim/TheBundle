@@ -19,14 +19,12 @@
 
 """Bridge generation through the shipped render and job routes, with a loopback ComfyUI stand-in and real FFmpeg."""
 
-import copy
 import json
 import subprocess
 import uuid
 from pathlib import Path
 
 import numpy as np
-import pytest
 from fastapi.testclient import TestClient
 from starlette.responses import JSONResponse
 from test_analysis import KEY, LINK, MODEL, FakeComfy
@@ -35,7 +33,7 @@ from test_render import _finished, _project, _render_record, _sources
 
 from bundle.studio import bridges
 from bundle.studio.catalog import CATALOG
-from bundle.studio.hub import SEED_WORKFLOWS, StudioSettings
+from bundle.studio.hub import StudioSettings
 from bundle.website.core import create_app
 from bundle.website.sites.studio.site import site_manifest
 
@@ -154,7 +152,7 @@ def _render(app, url, generated=None):
 
 
 @ffmpeg
-def test_render_uses_a_checked_local_bridge_reuses_it_and_falls_back_to_the_exact_cut(tmp_path, receiver):
+def test_render_uses_a_checked_local_bridge_reuses_it_and_falls_back_to_the_exact_cut(tmp_path, receiver, monkeypatch):
     files = _sources(tmp_path / "originals")
     receiver.offer(KEY, files, LINK)
     comfy = BridgeComfy(tmp_path / "comfy-output", [MODEL])
@@ -164,6 +162,8 @@ def test_render_uses_a_checked_local_bridge_reuses_it_and_falls_back_to_the_exac
             _, url = _project(app, receiver, files, 3)
             saved = app.get(f"{url}/timeline").json()
             plain, plain_mp4 = _render(app, url)
+            # Even a same-name library upload cannot substitute for the bundled workflow.
+            (settings.data_dir / "workflows" / f"{bridges.WORKFLOW}.api.json").write_text("{}")
             guided, guided_mp4 = _render(app, url, {})
             accepted = guided["generated_transition"]
             assert accepted["status"] == "accepted", accepted
@@ -183,12 +183,10 @@ def test_render_uses_a_checked_local_bridge_reuses_it_and_falls_back_to_the_exac
             assert guided["output"]["audio"] == plain["output"]["audio"]
             assert app.get(f"{url}/timeline").json() == saved
             calls = len(comfy.prompts)
-            graph = settings.data_dir / "workflows" / f"{bridges.WORKFLOW}.api.json"
-            moved = graph.with_suffix(".disabled")
-            graph.rename(moved)
-            unavailable, fallback = _render(app, url, {})
+            with monkeypatch.context() as missing:
+                missing.setattr(bridges, "WORKFLOW_FILE", tmp_path / "missing.api.json")
+                unavailable, fallback = _render(app, url, {})
             assert "missing local workflow" in unavailable["fallbacks"][-1]["reason"] and fallback == plain_mp4
-            moved.rename(graph)
             (settings.models_root / "checkpoints/ltx-2.3-22b-dev-fp8.safetensors").unlink()
             unavailable, fallback = _render(app, url, {})
             assert "Missing models: ltx-2.3-22b-dev-fp8.safetensors" in unavailable["fallbacks"][-1]["reason"]
@@ -198,18 +196,13 @@ def test_render_uses_a_checked_local_bridge_reuses_it_and_falls_back_to_the_exac
         comfy.stop()
 
 
-def test_only_the_bundled_dual_endpoint_workflow_is_allowed_to_receive_media():
-    def read(name):
-        return json.loads((SEED_WORKFLOWS / f"{name}.api.json").read_text())
-
-    api = read(bridges.WORKFLOW)
-    trusted = bridges.prompt_for(api, bridges.GeneratedTransition(seed=7), (384, 672))
-    assert trusted["guide_first"]["inputs"]["image"] == ["first_prepared", 0]
-    assert trusted["guide_last"]["inputs"]["image"] == ["last_prepared", 0]
-    assert trusted["noise"]["inputs"]["noise_seed"] == 7
-    with pytest.raises(ValueError, match="differs from the bundled"):
-        bridges.prompt_for(read("video_ltx2_3_t2v"), bridges.GeneratedTransition(), (384, 672))
-    altered = copy.deepcopy(api)
-    altered["guide_last"]["inputs"]["image"] = ["first_prepared", 0]
-    with pytest.raises(ValueError, match="differs from the bundled"):
-        bridges.prompt_for(altered, bridges.GeneratedTransition(), (384, 672))
+def test_bundled_graph_consumes_both_endpoint_guides_in_the_sampler():
+    api, workflow_hash = bridges.workflow_prompt(bridges.GeneratedTransition(seed=7), (384, 672))
+    assert api["guide_first"]["inputs"]["image"] == ["first_prepared", 0]
+    assert api["guide_last"]["inputs"]["image"] == ["last_prepared", 0]
+    assert api["guide_first"]["inputs"]["frame_idx"] == 0 and api["guide_last"]["inputs"]["frame_idx"] == -1
+    assert api["guide_last"]["inputs"]["latent"] == ["guide_first", 2]
+    assert api["middle"]["inputs"]["latent"] == ["guide_last", 2]
+    assert api["av_latent"]["inputs"]["video_latent"] == ["middle", 2]
+    assert api["noise"]["inputs"]["noise_seed"] == 7
+    assert workflow_hash == bridges.identity(json.loads(bridges.WORKFLOW_FILE.read_text()))

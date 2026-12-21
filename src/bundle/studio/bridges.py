@@ -33,12 +33,12 @@ import numpy as np
 
 from bundle.core.data import Data, Field
 
-from .hub import SEED_WORKFLOWS
 from .timeline import Flash, Speed, Timeline, Title, Zoom
-from .workflows import WorkflowError
+from .workflows import parse_api
 
 VERSION = "bridge-2"
 WORKFLOW = "video_ltx2_3_bridge"
+WORKFLOW_FILE = Path(__file__).with_name(f"{WORKFLOW}.api.json")
 FOLDER = "studio-bridges"
 FRAMES = 25  # 8n+1; fixed 30 fps (~0.83 s)
 FPS = 30
@@ -78,17 +78,21 @@ class BridgeError(Exception):
     """Generation cannot replace the conventional edit."""
 
 
-def prompt_for(api: dict, request: GeneratedTransition, size: tuple[int, int]) -> dict:
-    """Only the audited bundled local graph may receive media automatically. Never trust a library upload by name."""
-    trusted = json.loads((SEED_WORKFLOWS / f"{WORKFLOW}.api.json").read_text(encoding="utf-8"))
-    if api != trusted:
-        raise WorkflowError(f"{WORKFLOW} differs from the bundled local endpoint workflow")
-    trusted["width"]["inputs"]["value"], trusted["height"]["inputs"]["value"] = size
-    trusted["frames"]["inputs"]["value"] = FRAMES
-    trusted["fps_value"]["inputs"]["value"] = FPS
-    trusted["noise"]["inputs"]["noise_seed"] = request.seed
-    trusted["middle"]["inputs"]["strength"] = request.guidance
-    return trusted
+def workflow_prompt(request: GeneratedTransition, size: tuple[int, int]) -> tuple[dict, str]:
+    """Use only the private, bundled graph; a library upload of the same name is never executed for a render."""
+    try:
+        prompt = parse_api(json.loads(WORKFLOW_FILE.read_text(encoding="utf-8")))
+        workflow_hash = identity(prompt)
+        prompt["width"]["inputs"]["value"], prompt["height"]["inputs"]["value"] = size
+        prompt["frames"]["inputs"]["value"] = FRAMES
+        prompt["fps_value"]["inputs"]["value"] = FPS
+        prompt["noise"]["inputs"]["noise_seed"] = request.seed
+        prompt["middle"]["inputs"]["strength"] = request.guidance
+    except FileNotFoundError:
+        raise BridgeError(f"missing local workflow {WORKFLOW}; no model or workflow downloaded") from None
+    except (OSError, ValueError, TypeError, KeyError):
+        raise BridgeError(f"local endpoint workflow {WORKFLOW} could not be read") from None
+    return prompt, workflow_hash
 
 
 def digest(data: bytes) -> str:

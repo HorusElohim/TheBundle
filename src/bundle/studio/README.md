@@ -450,11 +450,11 @@ both shots). It works from the exact reframed and graded endpoint frames of the 
 originals, cut timestamps and audio never change. The normal cut is the fallback.
 
 The deployed Qwen/SeedVR2 image and Wan text-to-video templates do not take two endpoint frames. The existing LTX
-text-to-video template has only a single image-conditioning branch. Studio seeds a separate *local* API workflow,
+text-to-video template has only a single image-conditioning branch. Studio ships a separate *local* API workflow,
 `video_ltx2_3_bridge`, using the same installed LTX-2.3 FP8 checkpoint, distilled LoRA and Gemma text encoder. It
 uses first and last frame guides plus a weak blended midpoint guide, one 8-step pass, no upscaler and no prompt
 enhancer. There is no model download, off-host media transfer or paid-provider path. Studio only sends frames to
-the exact bundled graph; a missing or edited workflow, missing/unverified model or busy provider falls back.
+its bundled graph (never one uploaded to the library); a missing workflow, missing/unverified model or busy provider falls back.
 
 The generated clip is a normal Studio ComfyUI job. Studio checks its H.264 stream, exact frame timestamps and full
 decode, the RGB gaps at its ends, exposure and sudden motion. For a likely persistent subject, it also compares

@@ -812,13 +812,7 @@ class JobService:
         record: dict[str, Any],
     ) -> Path | None:
         workflow = bridges.WORKFLOW
-        try:
-            api = self.library.get(workflow).api
-        except KeyError:
-            raise bridges.BridgeError(f"missing local workflow {workflow}; no model or workflow downloaded") from None
-        except (ValueError, OSError):
-            raise bridges.BridgeError(f"local workflow {workflow} could not be read") from None
-        prompt = bridges.prompt_for(api, request, size)
+        prompt, workflow_hash = bridges.workflow_prompt(request, size)
         if self.output_root is None or self.inventory is None:
             raise bridges.BridgeError("local generation needs the configured ComfyUI output and model folders")
         if refused := missing_text(self.requirements(prompt, None)):
@@ -840,7 +834,7 @@ class JobService:
         material = {
             "version": bridges.VERSION,
             "workflow": workflow,
-            "workflow_sha256": bridges.identity(api),
+            "workflow_sha256": workflow_hash,
             "models": models,
             "runtime": runtime,
             "request": request.model_dump(mode="json"),
