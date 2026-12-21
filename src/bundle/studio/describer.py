@@ -75,6 +75,25 @@ def pooled(conditioning: np.ndarray) -> list[float]:
     return [round(float(value), 6) for value in (vector / norm if norm else vector)]
 
 
+def described(entry: Any) -> str:
+    """The description in a finished prompt's history entry. ComfyUI's own failure, no text, or an entry in a form
+    Studio cannot read leaves the description unavailable, with the reason, rather than failing the analysis."""
+    try:
+        status = entry.get("status") or {}
+        if status.get("status_str") == "error":
+            failure = next((m[1] for m in status.get("messages", []) if m[0] == "execution_error"), {})
+            raise DescriberUnavailable(
+                f"{failure.get('node_type', 'ComfyUI')}: {str(failure.get('exception_message', 'failed')).strip()}"
+            )
+        texts = ((entry.get("outputs") or {}).get("words") or {}).get("text") or []
+        text = str(texts[0]).strip() if texts else ""
+    except (AttributeError, IndexError, KeyError, TypeError) as error:
+        raise DescriberUnavailable(f"ComfyUI's answer could not be read ({type(error).__name__}: {error})") from None
+    if not text:
+        raise DescriberUnavailable("the model returned no description")
+    return text
+
+
 class ComfyDescriber:
     """The `Describer` of the analysis on the host's ComfyUI. `model_state(name)` says whether Studio's inventory
     verified the model file, and its catalogued SHA-256."""
@@ -138,19 +157,9 @@ class ComfyDescriber:
             entry = await self._finished(prompt_id)
         except (ComfyUnavailable, ComfyRejected) as error:
             raise DescriberUnavailable(str(error)) from None
-        status = entry.get("status") or {}
-        if status.get("status_str") == "error":
-            failure = next((m[1] for m in status.get("messages", []) if m[0] == "execution_error"), {})
-            raise DescriberUnavailable(
-                f"{failure.get('node_type', 'ComfyUI')}: {str(failure.get('exception_message', 'failed')).strip()}"
-            )
-        texts = ((entry.get("outputs") or {}).get("words") or {}).get("text") or []
-        if not texts or not str(texts[0]).strip():
-            raise DescriberUnavailable("the model returned no description")
+        text = described(entry)
         embedding = await asyncio.to_thread(self._embedding, prefix)
-        return Description(
-            text=str(texts[0]).strip(), embedding=embedding, embedding_method=EMBEDDING_METHOD if embedding else None
-        )
+        return Description(text=text, embedding=embedding, embedding_method=EMBEDDING_METHOD if embedding else None)
 
     async def _finished(self, prompt_id: str) -> dict[str, Any]:
         """The prompt's history entry once it ended; ComfyUI forgetting it (a restart) is a failure, not a wait."""

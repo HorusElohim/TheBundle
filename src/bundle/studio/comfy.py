@@ -203,10 +203,13 @@ class ComfyProvider:
         files = {"image": (name, data, "image/jpeg")}
         form = {"subfolder": subfolder, "overwrite": "true", "type": "input"}
         response = await self._request("POST", "/upload/image", files=files, data=form)
-        if response.status_code != 200:
+        try:
+            body = response.json()
+        except ValueError:
+            body = None
+        if response.status_code != 200 or not isinstance(body, dict) or not isinstance(body.get("name"), str):
             raise ComfyRejected(f"ComfyUI refused the image upload ({response.status_code})")
-        body = response.json()
-        return f"{body.get('subfolder')}/{body['name']}" if body.get("subfolder") else body["name"]
+        return f"{body['subfolder']}/{body['name']}" if body.get("subfolder") else body["name"]
 
     async def open_workflow(self, folder: str, name: str, graph: dict[str, Any]) -> None:
         """Make `workflows/<folder>/` hold just this graph, which ComfyUI opens from `/?workflows=<folder>`."""

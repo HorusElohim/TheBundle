@@ -655,7 +655,8 @@ class JobService:
 
     async def _analyse(self, job_id: str) -> None:
         """Run the stages, after the analyses ahead. Studio stopping leaves the job as it is, to resume from its
-        finished stages on the next start; a stage that cannot read the source ends it failed, with the reason."""
+        finished stages on the next start. A stage that cannot read the source ends it failed with the reason, and so
+        does any other error (a Studio defect): an analysis never stays running with nobody following it."""
         async with self._analysis_turn:
             if (job := self._job(job_id)) is None or job.finished:
                 return
@@ -673,18 +674,27 @@ class JobService:
                     self._publish(job)
 
                 manifest, path = await self.analyzer.analyze(source, job.prompt["name"], report)
+                assets = await self._analysis_assets(manifest, path)
             except (AnalysisError, OSError) as error:
                 log.warning("analysis %s of %s failed: %s", job_id, job.prompt.get("name"), error)
                 await self._move(job, "failed", error=str(error))
                 return
-            folder = self.analyzer.folder(manifest.source.sha256)
-            files = [path, *([folder / manifest.proxy] if manifest.proxy else [])]
-            assets = [
-                await asyncio.to_thread(reference, self.analyzer.root, file.relative_to(self.analyzer.root).as_posix())
-                for file in files
-            ]
+            except Exception as error:  # not cancellation (a BaseException): Studio stopping still leaves it to resume
+                log.exception("analysis %s of %s failed unexpectedly", job_id, job.prompt.get("name"))
+                await self._move(job, "failed", error=f"Studio could not analyse this file ({type(error).__name__}: {error})")
+                return
             log.info("analysis %s of %s: %d scenes", job_id, job.prompt["name"], len(manifest.scenes))
-            await self._move(job, "succeeded", assets=[asset for asset in assets if asset is not None])
+            await self._move(job, "succeeded", assets=assets)
+
+    async def _analysis_assets(self, manifest: Manifest, path: Path) -> list[Asset]:
+        """The analysis job's outputs: the source manifest, then the proxy when there is one."""
+        folder = self.analyzer.folder(manifest.source.sha256)
+        files = [path, *([folder / manifest.proxy] if manifest.proxy else [])]
+        assets = [
+            await asyncio.to_thread(reference, self.analyzer.root, file.relative_to(self.analyzer.root).as_posix())
+            for file in files
+        ]
+        return [asset for asset in assets if asset is not None]
 
     def manifest(self, job: Job) -> Manifest | None:
         """The source manifest an analysis job wrote, or None while it has none."""

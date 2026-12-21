@@ -42,8 +42,9 @@ from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 from test_montage import FakeReceiver, ffmpeg, project, ready, until
 
-from bundle.studio import StudioSettings, montage
-from bundle.studio.analysis import read_cuts, scene_ranges
+from bundle.studio import StudioSettings, analysis, montage
+from bundle.studio.analysis import DescriberUnavailable, read_cuts, scene_ranges
+from bundle.studio.describer import described
 from bundle.website.core import create_app
 from bundle.website.sites.studio import site_manifest
 
@@ -99,6 +100,7 @@ class FakeComfy:
     def __init__(self, output: Path, models: list[str]) -> None:
         self.output, self.models = output, models
         self.uploads: dict[str, bytes] = {}
+        self.garbled = False  # answer uploads with a page instead of JSON, as a proxy or a broken ComfyUI might
         self.prompts: list[dict] = []
         self.history: dict[str, dict] = {}
         listener = socket.socket()
@@ -128,6 +130,8 @@ class FakeComfy:
         return JSONResponse({"CLIPLoader": {"input": {"required": {"clip_name": [self.models], "type": [["qwen_image"]]}}}})
 
     async def _upload(self, request: Request) -> Response:
+        if self.garbled:
+            return Response(b"<html>Bad gateway</html>", media_type="text/html")
         boundary = request.headers["content-type"].split("boundary=", 1)[1].encode()
         fields, filename = {}, None
         for part in (await request.body()).split(b"--" + boundary)[1:-1]:
@@ -332,6 +336,64 @@ def test_descriptions_unavailable_without_the_model_are_filled_on_the_next_run(t
     assert all(scene["description"] is None for scene in first["scenes"])
     assert all(scene["description"] for scene in second["scenes"]) and second["unavailable"] == []
     assert [s["start_s"] for s in second["scenes"]] == [s["start_s"] for s in first["scenes"]]
+
+
+@ffmpeg
+def test_an_unexpected_error_fails_the_analysis_visibly_and_an_unreadable_comfyui_answer_only_drops_descriptions(
+    tmp_path, receiver, monkeypatch
+):
+    files = {name: data for name, data in fixtures(tmp_path / "originals").items() if name == "landscape.mp4"}
+    receiver.offer(KEY, files, LINK)
+    comfy = FakeComfy(tmp_path / "comfy-output", [MODEL])
+    comfy.garbled = True
+    measured = analysis.scene_metrics
+
+    def defect(*args, **kwargs):
+        raise RuntimeError("a metric Studio cannot compute")
+
+    monkeypatch.setattr(analysis, "scene_metrics", defect)
+    try:
+        with studio(tmp_path, comfy.port, receiver) as app:
+            project_id = imported(app, receiver, files)
+            failed = analysed(app, project_id)["media"][0]["analysis"]
+            job = app.get(f"/api/jobs/{failed['job']}").json()
+            monkeypatch.setattr(analysis, "scene_metrics", measured)  # the defect fixed: Re-run recovers
+            app.post(f"/api/jobs/{failed['job']}/rerun")
+            until(
+                lambda: app.get(f"/api/montage/projects/{project_id}").json()["media"][0]["analysis"],
+                lambda view: view["job"] != failed["job"] and view["state"] in ("succeeded", "failed"),
+                60,
+            )
+            recovered = app.get(f"/api/montage/projects/{project_id}").json()["media"][0]["analysis"]
+    finally:
+        comfy.stop()
+    error = "Studio could not analyse this file (RuntimeError: a metric Studio cannot compute)"
+    assert failed["state"] == "failed" and failed["error"] == error
+    assert job["state"] == "failed" and job["error"] == error and job["finished_at"]
+    assert recovered["state"] == "succeeded" and len(recovered["scenes"]) == len(CUTS) + 1
+    assert all(scene["description"] is None for scene in recovered["scenes"]) and not comfy.prompts
+    assert {"field": "description", "reason": "ComfyUI refused the image upload (200)"} in recovered["unavailable"]
+    assert (receiver.output / KEY / "landscape.mp4").read_bytes() == files["landscape.mp4"]
+
+
+def test_a_comfyui_history_entry_studio_cannot_read_leaves_the_description_unavailable():
+    ok = {"status": {"status_str": "success", "messages": []}, "outputs": {"words": {"text": [" A dog runs. "]}}}
+    assert described(ok) == "A dog runs."
+    unreadable = [
+        {"status": {"status_str": "error", "messages": [["execution_error"]]}},  # a message without its payload
+        {"status": {"status_str": "error", "messages": 5}},
+        {"status": "done", "outputs": {}},
+        {"outputs": {"words": {"text": {"0": "words"}}}},
+        [],
+    ]
+    for entry in unreadable:
+        with pytest.raises(DescriberUnavailable, match="ComfyUI's answer could not be read"):
+            described(entry)
+    failure = {"node_type": "TextGenerate", "exception_message": "out of memory\n"}
+    with pytest.raises(DescriberUnavailable, match=r"^TextGenerate: out of memory$"):
+        described({"status": {"status_str": "error", "messages": [["execution_error", failure]]}})
+    with pytest.raises(DescriberUnavailable, match="no description"):
+        described({"outputs": {"words": {"text": ["  "]}}})
 
 
 def test_cuts_closer_than_the_minimum_scene_do_not_open_scenes():

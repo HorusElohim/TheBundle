@@ -277,7 +277,9 @@ ComfyUI version. A stage whose file exists is never run again, so Re-run after a
 stopped job resumes at its first missing stage, and changing a project, a profile or a soundtrack reuses everything.
 Originals are only read; keyframes are uploaded to ComfyUI's input folder under `studio-analysis/`, and the
 conditioning ComfyUI saves for an embedding is read and removed. No model is downloaded: without the model in ComfyUI,
-or with ComfyUI down, the manifest lists descriptions as unavailable with the reason, and the next run fills them.
+or with ComfyUI down or answering in a form Studio cannot read, the manifest lists descriptions as unavailable with the
+reason, and the next run fills them. Any other error ends the job `failed` with its type and message (never left
+`running`), and Re-run starts again from the stages already on disk.
 
 The project manifest (`version` 1) lists every verified file by `media_id` and `sha256` with its state (`succeeded`,
 `failed` with the tool's error, or `unsupported` for a file with no picture or sound), probe, orientation, scenes
