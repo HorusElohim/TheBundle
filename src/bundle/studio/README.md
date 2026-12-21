@@ -335,30 +335,32 @@ unusable pick.
 ### Timeline
 
 **Direct** on a project page (`POST /api/montage/projects/{id}/timeline` with `{"soundtrack": <media id>, "target":
-{"width": 1080, "height": 1920, "fps": 30, "duration_s": 30}}`, those being the defaults) plans a montage of the ranked
+{"width": 1080, "height": 1920, "fps": 30, "duration_s": 30}, "title": "Summer Fest"}`, those being the defaults but
+the optional title of one to six words) plans a montage of the ranked
 moments cut to one of the project's sound files, and keeps it as the project's next revision (`201`). The same ranking,
 soundtrack analysis, target and director find the revision they made before (`200`), byte for byte; `GET …/timeline`
 reads the latest, `GET …/timelines` lists them and `GET …/timelines/{revision}` reads one. A refusal (`422`) says why:
 no usable segment that can fill a frame, a target that rounds to zero frames, a soundtrack shorter than the montage,
 or a file without sound. A refusal creates no revision. Nothing is rendered here.
 
-**The contract** (`timeline.py`, `kind` `bundle.studio.timeline`, `version` 2) counts every time in ticks, 30 000 to the
+**The contract** (`timeline.py`, `kind` `bundle.studio.timeline`, `version` 3) counts every time in ticks, 30 000 to the
 second. The `fps` field is a positive integer that divides 30 000 exactly (e.g. 24, 25, 30, 50 and 60). `assets` name the immutable
 sources by media id and SHA-256, with the displayed size, `picture: {start, end}` for used video streams, and
 `duration` for the soundtrack asset’s decoded audio extent. Picture and audio are separate even if the same file
 supplies both. `video` is the ordered clips,
 which tile `[0, duration)` exactly on frame boundaries, each playing `[source_in, source_out)` of one asset at normal
-speed (a still holds), with crop keyframes over the displayed picture (fractions, linear between keyframes), its own
+speed unless a speed effect remaps it (a still holds), with crop keyframes over the displayed picture (fractions, linear between keyframes), its own
 sound's gain under the music (or muted) and why it was chosen; `soundtrack` places `[source_in, source_out)` of the
-music on the output with its fade; `markers` are the beats, downbeats, drop and cuts; `provenance` names the director,
+music on the output with its fade; `markers` are the beats, downbeats, drop and cuts; `effects` and `fallbacks` (v3)
+are the planned effects and the ones left conventional, below; `provenance` names the director,
 its configuration, the ranking, analyses and soundtrack analysis it read, the key over them and each decision. A
 timeline that breaks a rule does not load: clips must tile whole frames, picture sources need positive displayed
 dimensions, cuts must stay inside measured picture bounds, soundtrack placements must stay inside decoded audio,
 crops must stay inside the picture at the target aspect ratio, and gains must be finite. Source zero is the container
 start, as for FFmpeg input seeking. Read the first non-cover picture (`0:V:0`) and first audio stream (`0:a:0`).
-Director-4 will not use video without measured bounds. **Analyze** refreshes older probes explicitly; changing only
+Director-5 will not use video without measured bounds. **Analyze** refreshes older probes explicitly; changing only
 the target or soundtrack never refreshes footage. Historical v1 revisions still load for inspection, but must be
-re-directed for rendering: their generic duration can outlast the picture.
+re-directed for rendering: their generic duration can outlast the picture. Version 2 plans (no effects) still render.
 
 **The soundtrack** is analysed on its own (`soundtrack.py`), into `<data>/montage/soundtracks/<sha256>/` with its own
 identity cache beside them, never touching the footage's analysis: mono 22.05 kHz from FFmpeg; onsets by spectral flux over 24 log-spaced bands; the
@@ -367,7 +369,7 @@ each beat's loudness and its energy, 0–1 between the track's 10th and 95th per
 beat on the strongest phase (an estimate); and drops, beats after which the next bar is 6 dB or more louder than the
 two bars before.
 
-**The director** (`director.py`, `director-4`) decides, by local rules over those facts, each written into the plan:
+**The director** (`director.py`, `director-5`) decides, by local rules over those facts, each written into the plan:
 
 | Decision | Rule |
 |---|---|
@@ -376,7 +378,24 @@ two bars before.
 | Story | The opening shot is the calmest clean one, the drop gets the liveliest, the close the most expressive (description estimate); the rest match their liveliness to the music's energy; each segment is used once before any repeats, a file is not cut to itself, the ranking's selection is preferred and rejected segments are never used |
 | Range | Split a beat slot into whole-frame shots when no available segment is long enough to fill it. A lively shot takes the most eventful stretch of its segment, a calm one the middle, away from ranges of the file already used |
 | Reframe | Crop the displayed picture to the output's aspect ratio, following the attention track when 60 % of the shot's samples are sure of it (confidence ≥ 0.35), smoothed and panning at most a quarter picture per second; otherwise, and for a file analysed before attention was measured, centred |
-| Sound | Each shot's own sound 18 dB under the music; a silent or soundless file is muted |
+| Sound | Each shot's own sound 18 dB under the music; a silent or soundless file is muted, and so is a shot whose speed changes |
+| Motion | Where the last shot ends on a camera move, the next starts on a stretch moving the same way (cosine ≥ 0.7 over 0.5 s of the analysis' pans) when its segment has one: a motion-matched cut, its similarity in the clip's `match` |
+
+**Effects** (`effects.py`, part of the plan and its key, restrained by default) are conventional and local: no model
+and no generated picture. Each is a validated, serializable record timed in output ticks and, where it follows the
+music, cued to the beat, downbeat or drop (snapped to the nearest frame) it lands on. Where an input does not fit, the
+plan names a `fallback` and the plain picture plays:
+
+| Effect | Where | Falls back when |
+|---|---|---|
+| `speed` | The drop's shot opens in slow motion (half speed from a 60 fps source; as slow as its frames allow, down to 0.8×) for up to two beats (at most half the shot) and ramps back to 1× in four steps; the shot before speeds up to 1.5× into the drop. The shot's own sound is muted and its framing held | the source has too few frames per second to slow (e.g. 30 fps for a 30 fps montage), or its segment has too little source to speed up |
+| `zoom` | A slow 1.06× push-in on the opening and closing shots and on stills that fill the frame (photo animation); a seamless 1.25× zoom across up to two lively downbeat cuts (out of the last shot, out of the next one's centre, 6 frames each); a 1.04× pulse on downbeats where the music is loudest | the framing would show more than 4 output pixels per source pixel, or a cut has a still |
+| `parallax` | A still far from the frame's shape (20 %) is shown whole, 90 % of the frame, over its blurred enlarged copy; the copy drifts 3 % of the frame's width and the still twice that, the same way | the still would be enlarged more than 4× |
+| `flash` | The strongest drop's cut lifts the brightness by 0.45, back over 6 frames | the music has no drop |
+| `title` | The owner's words, one per beat from the first beat, each popping in, held four beats and gone before the drop | without a beat the words come every 0.5 s; left out when the words do not fit before the drop |
+
+Effects read only the analyses the director already reads (the footage's pans, frame rate and size; the soundtrack's
+beats, downbeats, energy and drops), so they reuse every cached analysis and give the same plan for the same inputs.
 
 Only the soundtrack is ever analysed for a plan: a new soundtrack or target reads the footage's analyses and ranking as
 they are, so no stage, job or model prompt runs again.
@@ -385,7 +404,7 @@ they are, so no stage, job or model prompt runs again.
 
 **Render preview** and **Render final** on a project page (`POST /api/montage/projects/{id}/renders` with `{"revision":
 <n>, "profile": "preview" | "final", "acceleration": "auto" | "cpu", "grade": {...}, "transition": {...}}`) make one
-saved v2 revision into an MP4 as a `render` job in Studio's job runtime (`202` with the job; the same request while it
+saved v2 or v3 revision into an MP4 as a `render` job in Studio's job runtime (`202` with the job; the same request while it
 is unfinished is that job). `GET …/renders` lists the project's renders; the job's assets are the MP4 and its
 `render.json`, served with range requests, and the card plays the newest one. A v1 revision is refused (direct it
 again), and so is one whose sources are no longer where the receiver verified them.
@@ -397,17 +416,22 @@ again), and so is one whose sources are no longer where the receiver verified th
 | `grade` | FFmpeg `eq`: `brightness` −0.3–0.3, `contrast` 0.5–1.5, `saturation` 0–2, `gamma` 0.5–2; default contrast 1.05, saturation 1.1 |
 | `transition` | `{"kind": "cut", "frames": 0}` (default) or `{"kind": "dip", "frames": 1–15}`: picture and the clips' own sound dip through black that many frames each side of every cut; no cut moves and the soundtrack plays through |
 
-`render.py` (`renderer-2`) cuts each clip from its original with input seeking on the container clock, the first
-non-cover picture (`0:V:0`) and first audio stream (`0:a:0`): exactly its frames at the output rate, cropped along its
-keyframes (pans; a crop that changes size is refused), scaled, graded and faded, with its own sound at its gain (or
+`render.py` (`renderer-3`) cuts each clip from its original with input seeking on the container clock, the first
+non-cover picture (`0:V:0`) and first audio stream (`0:a:0`): exactly its frames at the output rate (remapped first by
+its speed effect: `setpts`, then `fps`), cropped along its keyframes (pans; a crop that changes size is refused) or,
+when zoomed, framed to sub-pixel precision about the crop's centre (`perspective`, eased per frame), or laid out in
+two layers for parallax (`crop`, `gblur`, `overlay`), scaled, graded, flashed (`eq`), titled (`drawtext` with the
+host's DejaVu Sans Bold from fontconfig; without it, the title is left out and `render.json` names that fallback)
+and faded, with its own sound at its gain (or
 silence) cut to exactly its samples, into a **render unit** (H.264 and 48 kHz PCM) under `<data>/renders/units/`. A unit
-is named by the SHA-256 of the source's digest, the clip, the output size, grade, fades, encoder and FFmpeg build, and
+is named by the SHA-256 of the source's digest, the clip, the output size, grade, fades, the effects over it (in frames
+from its first, so a shot planned twice with the same effects is one unit), encoder and FFmpeg build, and
 is published only once FFprobe counted its frames and samples; every later render that names it reuses it (a damaged
 one is encoded again). The montage mixes the soundtrack (its range, gain and fades) over the clips' sound and
 encodes it AAC on its own pass, then joins the units without encoding the picture again, and is published as `<data>/renders/<job>/montage-<profile>.mp4`
 only once FFprobe confirmed H.264 at the profile's size, the timeline's frame count, AAC at 48 kHz and the duration.
 Its `render.json` records those measurements, the revision and timeline key, every parameter, the probed acceleration
-and its checks, the sources by path, size and digest, and which units were reused.
+and its checks, the sources by path, size and digest, which units were reused, the effects it drew and every fallback.
 
 Progress is FFmpeg's own `-progress` time: one step per clip and one for the montage. **Cancel** kills FFmpeg at once;
 the partial file is removed and finished units stay. Studio stopping does the same and leaves the job running, to
@@ -415,7 +439,7 @@ resume on the next start from its verified units; an interrupted unit starts ove
 Originals are only read.
 
 **A representative flow**, with the production entry points only: paste a Portalis share link on the Montage page,
-**Import**, **Analyze**, **Direct** a soundtrack at 9:16 for 30 s, then **Render preview** and **Render final**; or
+**Import**, **Analyze**, **Direct** a soundtrack at 9:16 for 30 s (with a title, if wanted), then **Render preview** and **Render final**; or
 `POST /api/montage/links`, `…/import`, `…/analyze`, `…/timeline`, then `…/renders` for each profile.
 
 ## Paid generation (Higgsfield)

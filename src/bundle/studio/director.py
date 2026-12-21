@@ -42,6 +42,9 @@ into the timeline (`why` on each clip, `decisions` in its provenance):
    a file analysed before attention was measured, it stays centred: the conservative choice.
 6. **Sound.** The music plays at full level, fading out over `fade_out_s`; each shot's own sound plays
    `original_gain_db` under it, and a silent or soundless source is muted.
+7. **Motion.** Where the camera moves out of a shot, the next shot starts where its camera moves the same way, when
+   its segment has such a stretch (a motion-matched cut). Effects (`effects.py`) then time speed ramps, camera moves,
+   seamless zooms, photo parallax, flashes and the owner's title to the music.
 
 Nothing here reads a file or runs a tool: the analyses are read as they are, so a new soundtrack or target never
 analyses the footage again.
@@ -58,6 +61,7 @@ import numpy as np
 
 from bundle.core.data import Data, Field, model_validator
 
+from . import effects as fx
 from .analysis import _key
 from .moments import Candidate, Footage, Ranking
 from .soundtrack import SoundtrackAnalysis
@@ -66,6 +70,8 @@ from .timeline import (
     Asset,
     Clip,
     Crop,
+    Cue,
+    Fallback,
     Marker,
     Output,
     PictureAsset,
@@ -73,12 +79,14 @@ from .timeline import (
     Provenance,
     Reframe,
     Soundtrack,
+    Speed,
+    TimeKey,
     Timeline,
     seconds,
     ticks,
 )
 
-DIRECTOR_VERSION = 4  # bumped whenever a rule changes, so a plan made under the old rules is not found again
+DIRECTOR_VERSION = 5  # bumped whenever a rule changes, so a plan made under the old rules is not found again
 
 
 class DirectorError(Exception):
@@ -125,6 +133,7 @@ class DirectorConfig(Data):
     still_tolerance: float = Field(default=0.01, ge=0)  # a track moving less than this is one keyframe
     original_gain_db: float = -18.0
     fade_out_s: float = Field(default=1.0, ge=0)
+    effects: fx.EffectsConfig = Field(default_factory=fx.EffectsConfig)
 
 
 @dataclass(frozen=True)
@@ -156,7 +165,14 @@ class Slot:
         return self.end - self.start
 
 
-def timeline_key(ranking: Ranking, music: SoundtrackAnalysis, music_id: str, target: Target, config: DirectorConfig) -> str:
+def timeline_key(
+    ranking: Ranking,
+    music: SoundtrackAnalysis,
+    music_id: str,
+    target: Target,
+    config: DirectorConfig,
+    title: list[str] | None = None,
+) -> str:
     return _key(
         "director",
         DIRECTOR_VERSION,
@@ -166,6 +182,7 @@ def timeline_key(ranking: Ranking, music: SoundtrackAnalysis, music_id: str, tar
         music.key,
         music.sha256,
         music_id,
+        title or [],
     )
 
 
@@ -176,8 +193,9 @@ def direct(
     music_asset: Asset,
     target: Target | None = None,
     config: DirectorConfig | None = None,
+    title: list[str] | None = None,
 ) -> Timeline:
-    """The timeline of the project's ranked moments cut to `music` for `target`."""
+    """The timeline of the project's ranked moments cut to `music` for `target`, with the owner's `title` words."""
     target, config = target or Target(), config or DirectorConfig()
     frame = TICKS // target.fps
     duration = round(target.duration_s * target.fps) * frame
@@ -197,8 +215,7 @@ def direct(
     if added := len(fitted) - len(slots):
         decisions.append(f"Source fit: added {added} cuts to stay inside the available source ranges.")
     cast = _cast(fitted, shots, config)
-    used: dict[str, list[tuple[int, int]]] = {}
-    clips = [_clip(index, slot, shot, why, used, target, config) for index, (slot, shot, why) in enumerate(cast)]
+    clips, speeds, fallbacks = _cut(cast, music, target, config)
     out = Output(width=target.width, height=target.height, fps=target.fps, duration=duration)
     soundtrack = Soundtrack(
         asset=music_asset.id,
@@ -216,15 +233,24 @@ def direct(
     else:
         assets.append(music_asset)
     decisions.append(_casting_summary(clips, shots))
+    effects: list = list(speeds)
+    if config.effects.enabled:
+        places = [fx.Place(slot.role, slot.energy) for slot, _, _ in cast]
+        placed, skipped = fx.plan(clips, places, sources, music, music_in, out, config.effects, title)
+        effects += placed
+        fallbacks += skipped
+    decisions.append(_effects_summary(clips, effects, fallbacks, config.effects.match_min))
     return Timeline(
         output=out,
         assets=assets,
         video=clips,
         soundtrack=soundtrack,
         markers=_markers(music, music_in, duration, clips),
+        effects=effects,
+        fallbacks=fallbacks,
         provenance=Provenance(
             director=f"director-{DIRECTOR_VERSION}",
-            key=timeline_key(ranking, music, music_asset.id, target, config),
+            key=timeline_key(ranking, music, music_asset.id, target, config, title),
             config=config.model_dump(mode="json"),
             ranking={"key": ranking.key, "scorer": ranking.scorer},
             analyses={media_id: ranking.sources[media_id] for media_id in sorted(used_ids)},
@@ -462,22 +488,81 @@ def _casting_summary(clips: list[Clip], shots: list[Shot]) -> str:
     return f"Story: {len(clips)} shots from {distinct} of {len(shots)} usable segments in {files} files; the opening calm, the drop the liveliest."
 
 
-# 4. Range and 5. reframe
+def _effects_summary(clips: list[Clip], effects: list, fallbacks: list[Fallback], match_min: float) -> str:
+    kinds: dict[str, int] = {}
+    for effect in effects:
+        kinds[effect.kind] = kinds.get(effect.kind, 0) + 1
+    matched = sum(clip.match is not None and clip.match >= match_min for clip in clips)
+    placed = ", ".join(f"{count} {kind}" for kind, count in sorted(kinds.items())) or "none"
+    return (
+        f"Effects: {placed}; {len(fallbacks)} left conventional (see fallbacks); "
+        f"{matched} of {len(clips) - 1} cuts motion-matched."
+    )
+
+
+# 4. Range, 5. reframe and 7. motion
+
+
+def _cut(
+    cast: list[tuple[Slot, Shot, str]], music: SoundtrackAnalysis, target: Target, config: DirectorConfig
+) -> tuple[list[Clip], list[Speed], list[Fallback]]:
+    """The clips of the cast, in order: each at the speed its role asks (when its source allows it), its range matched to
+    the camera's move out of the clip before."""
+    frame, effects = TICKS // target.fps, config.effects
+    period = ticks(60 / music.tempo_bpm) if music.tempo_bpm else None
+    used: dict[str, list[tuple[int, int]]] = {}
+    clips: list[Clip] = []
+    speeds: list[Speed] = []
+    fallbacks: list[Fallback] = []
+    for index, (slot, shot, why) in enumerate(cast):
+        drop_next = index + 1 < len(cast) and cast[index + 1][0].role == "drop"
+        role = "rush" if drop_next and slot.role != "drop" else slot.role
+        steps, reason = [], ""
+        if effects.enabled and shot.end is not None:
+            fps = shot.footage.manifest.probe.video.fps
+            steps, reason = fx.speed_steps(role, slot.length, frame, period, fps, target.fps, effects)
+        length = fx.source_length(steps, slot.length)
+        if steps and length > shot.length:
+            reason = f"no speed ramp: its segment has {seconds(shot.length):.2f} s, the ramp needs {seconds(length):.2f} s"
+            steps, length = [], slot.length
+        if reason and not steps:
+            fallbacks.append(Fallback(effect="speed", clip=index, reason=reason))
+        previous = (cast[index - 1][1].footage, clips[-1].source_out) if clips and cast[index - 1][1].end is not None else None
+        clip = _clip(index, slot, shot, why, used, target, config, length, previous, bool(steps))
+        if steps:
+            keys = [TimeKey(t=t, s=s) for t, s in fx.speed_keys(steps, slot.start, clip.source_in, slot.length)]
+            cue = Cue(kind="drop", t=slot.start if role == "drop" else slot.end)
+            speeds.append(Speed(clip=index, keys=keys, cue=cue, why=reason))
+        clips.append(clip)
+    return clips, speeds, fallbacks
 
 
 def _clip(
-    index: int, slot: Slot, shot: Shot, why: str, used: dict[str, list[tuple[int, int]]], target: Target, config: DirectorConfig
+    index: int,
+    slot: Slot,
+    shot: Shot,
+    why: str,
+    used: dict[str, list[tuple[int, int]]],
+    target: Target,
+    config: DirectorConfig,
+    length: int,
+    previous: tuple[Footage, int] | None,
+    remapped: bool,
 ) -> Clip:
+    """Slot `slot` cut from `shot`: `length` source ticks (the slot's own length at normal speed)."""
     media_id = shot.footage.media_id
+    match = None
     if shot.end is None:
         source_in = source_out = 0
     else:
-        source_in = _range(shot, slot, used.get(media_id, []), config)
-        source_out = source_in + slot.length
+        source_in, match = _range(shot, slot, length, used.get(media_id, []), config, previous)
+        source_out = source_in + length
     used.setdefault(media_id, []).append((source_in, source_out))
     audio = shot.footage.manifest.audio
-    gain = config.original_gain_db if audio is not None and not audio.silent else None
-    reframe = _reframe(shot.footage, source_in, source_out, slot.length, target, config)
+    gain = config.original_gain_db if audio is not None and not audio.silent and not remapped else None
+    reframe = _reframe(shot.footage, source_in, source_out, slot.length, target, config, held=remapped)
+    if match is not None and match >= config.effects.match_min:
+        why += f"; a motion-matched cut: its camera move continues the last shot's ({match:.0%})"
     return Clip(
         index=index,
         asset=media_id,
@@ -488,33 +573,71 @@ def _clip(
         reframe=reframe,
         audio_gain_db=gain,
         candidate=shot.candidate.id,
+        match=match,
         why=why,
     )
 
 
-def _range(shot: Shot, slot: Slot, used: list[tuple[int, int]], config: DirectorConfig) -> int:
-    """Where the shot starts in its segment: a lively place takes the most eventful stretch, a calm one the middle;
-    a stretch overlapping one of this file already used comes last."""
-    first, last = shot.start, shot.end - slot.length
+def _move(item: Footage, start: int, end: int, floor: float) -> np.ndarray | None:
+    """The camera's mean move (frame fractions per sample) over source ticks [start, end), if it moves at all."""
+    signals = item.manifest.signals
+    pans = [s.pan for s in (signals.samples if signals else []) if s.pan is not None and start <= ticks(s.t) < end]
+    if not pans:
+        return None
+    move = np.mean(np.array(pans, dtype=float), axis=0)
+    return move if float(np.hypot(*move)) >= floor else None
+
+
+def _range(
+    shot: Shot,
+    slot: Slot,
+    length: int,
+    used: list[tuple[int, int]],
+    config: DirectorConfig,
+    previous: tuple[Footage, int] | None,
+) -> tuple[int, float | None]:
+    """Where the shot starts in its segment, and how its camera move continues the last shot's: a lively place takes
+    the most eventful stretch, a calm one the middle; a stretch overlapping one of this file already used comes last;
+    where the last shot ends on a camera move, stretches moving the same way come first."""
+    first, last = shot.start, shot.end - length
     step = max(1, min(TICKS // 10, last - first)) if last > first else 1
     starts = sorted({*range(first, last + 1, step), last})
     signals = shot.footage.manifest.signals
     samples = [(ticks(s.t), s.motion) for s in (signals.samples if signals else []) if s.motion is not None]
     middle = (first + last) / 2
+    effects = config.effects
 
     def overlap(start: int) -> int:
-        return sum(max(0, min(start + slot.length, b) - max(start, a)) for a, b in used)
+        return sum(max(0, min(start + length, b) - max(start, a)) for a, b in used)
 
     def eventful(start: int) -> float:
-        inside = [m for t, m in samples if start <= t < start + slot.length]
+        inside = [m for t, m in samples if start <= t < start + length]
         return float(np.mean(inside)) if inside else 0.0
 
+    matches: dict[int, float] = {}
+    span = ticks(effects.match_s)
+    out = _move(previous[0], previous[1] - span, previous[1], effects.match_floor) if effects.enabled and previous else None
+    for start in starts if out is not None else []:
+        if (into := _move(shot.footage, start, start + span, effects.match_floor)) is not None:
+            matches[start] = round(float(np.dot(out, into) / (np.linalg.norm(out) * np.linalg.norm(into))), 4)
     lively = slot.energy >= config.lively_energy
-    return min(starts, key=lambda s: (overlap(s) > 0, -eventful(s) if lively else abs(s - middle), s))
+    chosen = min(
+        starts,
+        key=lambda s: (
+            overlap(s) > 0,
+            matches.get(s, -1) < effects.match_min,
+            -eventful(s) if lively else abs(s - middle),
+            s,
+        ),
+    )
+    return chosen, matches.get(chosen)
 
 
-def _reframe(item: Footage, source_in: int, source_out: int, length: int, target: Target, config: DirectorConfig) -> Reframe:
-    """The output's frame on the source picture: follow its attention when it is sure, else stay centred."""
+def _reframe(
+    item: Footage, source_in: int, source_out: int, length: int, target: Target, config: DirectorConfig, held: bool = False
+) -> Reframe:
+    """The output's frame on the source picture: follow its attention when it is sure, else stay centred; `held` (a clip
+    whose speed changes) keeps the subject's mean place."""
     video = item.manifest.probe.video
     width, height = video.width, video.height  # _shots admits only measured picture sources
     wanted, shown = target.width / target.height, width / height
@@ -558,7 +681,9 @@ def _reframe(item: Footage, source_in: int, source_out: int, length: int, target
         reach = config.max_pan * (b - a)
         track.append(float(np.clip(np.clip(value, track[-1] - reach, track[-1] + reach), size / 2, 1 - size / 2)))
     reason = f"follows the subject: {len(sure)} of {len(samples)} samples sure (confidence {confidence:.0%})"
-    if max(track) - min(track) <= config.still_tolerance or still:
+    if held:
+        reason += "; held through the speed change"
+    if max(track) - min(track) <= config.still_tolerance or still or held:
         return Reframe(mode="tracked", confidence=confidence, keyframes=[crop(0, float(np.mean(track)))], reason=reason)
     keys = sorted({*range(0, length, max(1, ticks(config.keyframe_s))), length})
     keyframes = [crop(t, float(np.interp(seconds(t), times, track))) for t in keys]

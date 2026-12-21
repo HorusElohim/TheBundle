@@ -34,9 +34,18 @@ the last) and the source's own sound, under the music or muted. `soundtrack` pla
 `markers` are what the plan was cut to (beats, downbeats, drops, cuts); `provenance` names the director, its
 configuration, the ranking, analyses and soundtrack analysis it read, the key over all of them, and each decision.
 
+**Effects** (v3) are conventional, local motion over the cut picture, each timed on the output and, where it follows
+the music, naming the `cue` (a beat, downbeat, drop or cut) it lands on: `speed` remaps a clip's source time (slow
+motion and speed ramps; the clip's own sound is then muted), `zoom` scales its framing about the crop's centre
+(camera moves, photo animation, seamless zooms across a cut, beat pulses), `parallax` lays a still over its own
+blurred copy, moving at two depths, `flash` lifts the picture's brightness for a few frames, and `title` reveals
+words one by one (kinetic typography). `fallbacks` name each effect the director chose not to apply, and why: the
+conventional picture plays instead. A clip's `match` is how well the camera's move into it continues the move out
+of the clip before (a motion-matched cut).
+
 **Validation.** A `Timeline` refuses to load for an unsupported version or timebase, or when its spans, source
-bounds, reframes or audio placements fail validation. Version 1 remains readable for history; its container duration
-is not proof of picture coverage. Renderers must use v2 (re-direct a v1 revision before rendering).
+bounds, reframes, effects or audio placements fail validation. Version 1 remains readable for history; its container
+duration is not proof of picture coverage. Renderers play v2 and v3 (re-direct a v1 revision before rendering).
 """
 
 from __future__ import annotations
@@ -44,14 +53,20 @@ from __future__ import annotations
 import itertools
 import math
 import re
-from typing import Literal
+from typing import Annotated, Literal
 
 from bundle.core.data import Data, Field, model_validator
 
-TIMELINE_VERSION = 2
+TIMELINE_VERSION = 3
+RENDERABLE_VERSIONS = (2, 3)
 TICKS = 30000  # ticks per second
 ASPECT_TOLERANCE_PX = 1.0  # a crop's size may miss the output's aspect ratio by this many source pixels (rounding)
 SHA256 = re.compile(r"[0-9a-f]{64}")
+MIN_RATE, MAX_RATE = 0.25, 4.0  # a speed effect's slowest and fastest source seconds per output second
+MAX_ZOOM = 1.5  # a zoom's largest scale over the clip's framing
+MAX_FLASH = 0.6  # the brightest a flash lifts the picture (FFmpeg eq brightness)
+MAX_EFFECT_FRAMES = 15
+TITLE_TEXT = re.compile(r"[\w&!?.,·+-]{1,24}")  # one word of a title: no space, quote, colon, % or control character
 
 
 def ticks(seconds: float) -> int:
@@ -134,6 +149,7 @@ class Clip(Data):
     reframe: Reframe
     audio_gain_db: float | None = None  # the source's own sound, under the music; None: muted
     candidate: str | None = None  # the ranked segment it was cut from
+    match: float | None = Field(default=None, ge=-1, le=1)  # the camera's move into it against the move out of the last
     why: str = ""
 
 
@@ -156,6 +172,97 @@ class Marker(Data):
     kind: Literal["beat", "downbeat", "drop", "cut"]
 
 
+class Cue(Data):
+    """The moment of the music (or the cut) an effect is timed to, on the output."""
+
+    kind: Literal["beat", "downbeat", "drop", "cut"]
+    t: int = Field(ge=0)
+
+
+class TimeKey(Data):
+    """The output's tick `t` shows the source's tick `s`; a speed effect is linear between its keys."""
+
+    t: int = Field(ge=0)
+    s: int = Field(ge=0)
+
+
+class ScaleKey(Data):
+    """At the output's tick `t`, the framing is magnified `scale` times about its centre."""
+
+    t: int = Field(ge=0)
+    scale: float = Field(ge=1.0, le=MAX_ZOOM)
+
+
+class Speed(Data):
+    """Clip `clip` plays its source at the rates its keys give: from (its start, its source_in) to (its end, its
+    source_out), each key later on both clocks."""
+
+    kind: Literal["speed"] = "speed"
+    clip: int
+    keys: list[TimeKey]
+    cue: Cue | None = None
+    why: str = ""
+
+
+class Zoom(Data):
+    """Clip `clip`'s framing magnified between its keys, eased (smoothstep) from one to the next, held outside them."""
+
+    kind: Literal["zoom"] = "zoom"
+    clip: int
+    keys: list[ScaleKey]
+    cue: Cue | None = None
+    why: str = ""
+
+
+class Parallax(Data):
+    """Still clip `clip` shown whole (`fill` of the frame) over its own blurred, enlarged copy; across the clip the copy
+    drifts `depth` of the frame's width and the still, nearer, twice that the same way, as a camera passing sees them."""
+
+    kind: Literal["parallax"] = "parallax"
+    clip: int
+    depth: float = Field(gt=0, le=0.1)
+    fill: float = Field(default=0.9, gt=0, le=1)  # the share of the frame the still spans, whole
+    cue: Cue | None = None
+    why: str = ""
+
+
+class Flash(Data):
+    """The picture lifted by `strength` at the output's tick `t`, falling back over `frames` frames."""
+
+    kind: Literal["flash"] = "flash"
+    t: int = Field(ge=0)
+    frames: int = Field(ge=1, le=MAX_EFFECT_FRAMES)
+    strength: float = Field(gt=0, le=MAX_FLASH)
+    cue: Cue | None = None
+    why: str = ""
+
+
+class Word(Data):
+    text: str
+    t: int = Field(ge=0)  # the output tick it appears
+
+
+class Title(Data):
+    """Words appearing one by one, each at its tick, together until `end` (kinetic typography)."""
+
+    kind: Literal["title"] = "title"
+    words: list[Word] = Field(min_length=1, max_length=6)
+    end: int = Field(gt=0)
+    cue: Cue | None = None
+    why: str = ""
+
+
+Effect = Annotated[Speed | Zoom | Parallax | Flash | Title, Field(discriminator="kind")]
+
+
+class Fallback(Data):
+    """An effect the plan does not apply, and why: the conventional picture plays instead."""
+
+    effect: str
+    clip: int | None = None
+    reason: str
+
+
 class Provenance(Data):
     director: str  # its name and version, e.g. "director-1"
     key: str  # over everything below and the target: the same inputs give the same key and the same timeline
@@ -175,6 +282,8 @@ class Timeline(Data):
     video: list[Clip]
     soundtrack: Soundtrack | None = None
     markers: list[Marker] = Field(default_factory=list)
+    effects: list[Effect] = Field(default_factory=list)
+    fallbacks: list[Fallback] = Field(default_factory=list)
     provenance: Provenance
 
     @model_validator(mode="after")
@@ -188,7 +297,7 @@ def problems(timeline: Timeline) -> list[str]:
     """Every rule the timeline breaks; none means a renderer can play it as written."""
     found: list[str] = []
     out = timeline.output
-    if timeline.version not in (1, TIMELINE_VERSION) or timeline.ticks_per_second != TICKS:
+    if timeline.version not in (1, *RENDERABLE_VERSIONS) or timeline.ticks_per_second != TICKS:
         return [f"unsupported timeline version {timeline.version} at {timeline.ticks_per_second} ticks/s"]
     if TICKS % out.fps:
         return [f"{out.fps} fps is not a whole number of ticks per frame"]
@@ -204,19 +313,25 @@ def problems(timeline: Timeline) -> list[str]:
             found.append(f"asset {asset.id}: {asset.sha256!r} is not a SHA-256")
     if not timeline.video:
         found.append("no clips")
+    speeds = {effect.clip: effect for effect in timeline.effects if isinstance(effect, Speed)}
     cursor = 0
     for position, clip in enumerate(timeline.video):
-        found += _clip_problems(clip, position, cursor, assets.get(clip.asset), out, timeline.version)
+        found += _clip_problems(clip, position, cursor, assets.get(clip.asset), out, timeline.version, speeds.get(position))
         cursor = clip.end
     if timeline.video and cursor != out.duration:
         found.append(f"the clips end at {cursor}, not at the duration {out.duration}")
     if (music := timeline.soundtrack) is not None:
         found += _soundtrack_problems(music, assets.get(music.asset), out)
     found += [f"marker at {m.t} is past the end" for m in timeline.markers if m.t > out.duration]
+    if timeline.effects and timeline.version < 3:
+        found.append(f"a version {timeline.version} timeline has no effects")
+    found += effect_problems(timeline.effects, timeline.video, assets, out)
     return found
 
 
-def _clip_problems(clip: Clip, position: int, cursor: int, asset: Asset | None, out: Output, version: int) -> list[str]:
+def _clip_problems(
+    clip: Clip, position: int, cursor: int, asset: Asset | None, out: Output, version: int, speed: Speed | None = None
+) -> list[str]:
     name = f"clip {position}"
     found = []
     if clip.index != position:
@@ -233,7 +348,7 @@ def _clip_problems(clip: Clip, position: int, cursor: int, asset: Asset | None, 
     elif asset.kind != "video":
         found.append(f"{name} plays {asset.kind} {asset.name} as a picture")
     else:
-        if clip.source_out - clip.source_in != clip.end - clip.start:
+        if speed is None and clip.source_out - clip.source_in != clip.end - clip.start:  # a speed checks its own keys
             found.append(f"{name} plays {clip.source_out - clip.source_in} source ticks in {clip.end - clip.start}")
         if isinstance(asset, PictureAsset):
             picture = asset.picture
@@ -301,4 +416,84 @@ def _source_end_problems(placement: str, end: int, asset: Asset) -> list[str]:
         return [f"{placement} source {asset.name} has no positive source duration"]
     if end > asset.duration:
         return [f"{placement} ends at {end}, past {asset.name}'s end ({asset.duration})"]
+    return []
+
+
+def effect_problems(effects: list[Effect], clips: list[Clip], assets: dict[str, Asset], out: Output) -> list[str]:
+    """Every rule the effects break against the clips they play over."""
+    found: list[str] = []
+    seen: set[tuple[str, int | None]] = set()
+    for position, effect in enumerate(effects):
+        name = f"effect {position} ({effect.kind})"
+        if effect.cue is not None and effect.cue.t > out.duration:
+            found.append(f"{name} is cued past the end")
+        clip_index = getattr(effect, "clip", None)
+        once = (effect.kind, clip_index)
+        if effect.kind in ("speed", "parallax", "title") and once in seen:
+            found.append(f"{name} repeats: one per {'clip' if clip_index is not None else 'timeline'}")
+        seen.add(once)
+        if clip_index is not None:
+            if not 0 <= clip_index < len(clips):
+                found.append(f"{name} names no clip {clip_index}")
+                continue
+            clip = clips[clip_index]
+            asset = assets.get(clip.asset)
+            kind = asset.kind if asset else None
+            if isinstance(effect, Speed):
+                found += _speed_problems(name, effect, clip, kind, out)
+            elif isinstance(effect, Zoom):
+                found += _zoom_problems(name, effect, clip)
+            elif kind != "image":
+                found.append(f"{name} plays over {kind}, not a still")
+        elif isinstance(effect, Flash):
+            if effect.t >= out.duration or effect.t % out.frame:
+                found.append(f"{name} at {effect.t} is not a frame of the output")
+        elif isinstance(effect, Title):
+            times = [word.t for word in effect.words]
+            if any(b <= a for a, b in itertools.pairwise(times)) or any(t % out.frame for t in times):
+                found.append(f"{name}'s words do not appear on rising frames")
+            if times[-1] >= effect.end or effect.end > out.duration:
+                found.append(f"{name} ends at {effect.end}, not after its last word and inside the output")
+            found += [
+                f"{name}: {word.text!r} is not one printable word"
+                for word in effect.words
+                if not TITLE_TEXT.fullmatch(word.text)
+            ]
+    layered = {effect.clip for effect in effects if isinstance(effect, Parallax)}
+    found += [
+        f"clip {e.clip} is zoomed and layered: a parallax still has no framing to zoom"
+        for e in effects
+        if isinstance(e, Zoom) and e.clip in layered
+    ]
+    return found
+
+
+def _speed_problems(name: str, speed: Speed, clip: Clip, kind: str | None, out: Output) -> list[str]:
+    keys = speed.keys
+    found = [] if kind == "video" else [f"{name} plays a {kind}, which has no time to remap"]
+    if clip.audio_gain_db is not None:
+        found.append(f"{name} plays clip {clip.index}'s own sound, which a speed change would desynchronise")
+    if len(keys) < 2 or (keys[0].t, keys[0].s, keys[-1].t, keys[-1].s) != (
+        clip.start,
+        clip.source_in,
+        clip.end,
+        clip.source_out,
+    ):
+        return [*found, f"{name} does not run from the clip's start and source_in to its end and source_out"]
+    if any(key.t % out.frame for key in keys):
+        found.append(f"{name}'s keys are not on output frames")
+    for a, b in itertools.pairwise(keys):
+        if b.t <= a.t or b.s <= a.s:
+            found.append(f"{name}'s keys do not rise on both clocks at {b.t}")
+        elif not MIN_RATE <= (b.s - a.s) / (b.t - a.t) <= MAX_RATE:
+            found.append(f"{name} plays {(b.s - a.s) / (b.t - a.t):.2f}x at {a.t}, outside {MIN_RATE}-{MAX_RATE}x")
+    return found
+
+
+def _zoom_problems(name: str, zoom: Zoom, clip: Clip) -> list[str]:
+    times = [key.t for key in zoom.keys]
+    if len(times) < 2 or any(b <= a for a, b in itertools.pairwise(times)):
+        return [f"{name}'s keys do not rise"]
+    if times[0] < clip.start or times[-1] > clip.end:
+        return [f"{name} [{times[0]}, {times[-1]}] leaves clip {clip.index} [{clip.start}, {clip.end}]"]
     return []

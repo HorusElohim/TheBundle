@@ -30,6 +30,13 @@ nothing resumes inside an encode.
 the soundtrack and encoded AAC. It is written as `.part` in the job's folder and published, with a `render.json` of its
 measured facts and every parameter, only once FFprobe confirmed its codec, size, frame count and sound.
 
+**Effects** (timeline v3) are rendered in their clip's unit, in frames from its first: a speed effect remaps the
+picture's timestamps before the frame rate is fixed (`setpts`, then `fps`); zooms scale the framing about its centre
+with sub-pixel precision (`perspective`, eased per frame); a parallax still is its own blurred copy under it, the two
+moving apart (`crop` and `overlay`); flashes lift the brightness (`eq`); the title's words are drawn with the host's
+bold sans font (`drawtext`). The unit's key covers every effect over it. When the host has no such font or no
+`drawtext`, the title is left out and the render's record names that fallback.
+
 **Acceleration** is probed on the installed FFmpeg, once per Studio run: NVENC encoding and CUDA decoding are used only
 after a real encode and decode succeeded here; otherwise, or when the request asks for the CPU, libx264 and software
 decoding. The probe changes nothing on the machine. Sources are only read, at their verified paths.
@@ -41,6 +48,7 @@ import asyncio
 import hashlib
 import itertools
 import json
+import re
 import tempfile
 from collections import deque
 from collections.abc import Callable
@@ -52,15 +60,17 @@ from bundle.core import logger
 from bundle.core.data import Data, Field, model_validator
 
 from .assets import inside
-from .timeline import TICKS, TIMELINE_VERSION, Asset, Clip, Output, Timeline
+from .timeline import RENDERABLE_VERSIONS, TICKS, Asset, Clip, Flash, Output, Parallax, Speed, Timeline, Title, Zoom
 
 log = logger.get_logger(__name__)
 
-RENDERER = "renderer-2"  # 2: the sound is mixed on its own pass (renderer-1 ended it ~0.1 s early)
+RENDERER = "renderer-3"  # 2: the sound is mixed on its own pass (renderer-1 ended it ~0.1 s early); 3: effects
 SAMPLE_RATE = 48000
 AUDIO_BITRATE = "192k"
 DURATION_TOLERANCE_S = 0.05  # AAC frames round the container's duration up by a few milliseconds
 ERROR_LINES = 12
+TITLE_FONT = "DejaVu Sans:bold"  # fontconfig's pattern for the title's font
+FONT_PATH = re.compile(r"[\w./+-]+")  # a font path safe to write into a filter graph
 
 Report = Callable[[str, int, int, int | None, int | None], None]  # label, steps done, steps, frames done, frames
 
@@ -230,6 +240,20 @@ async def probe_acceleration() -> Acceleration:
     return Acceleration.model_validate(chosen)
 
 
+async def probe_font() -> tuple[str | None, str]:
+    """The title's font file on this host, when FFmpeg can draw text with it; otherwise None. Both say why."""
+    try:
+        filters = await _output(["ffmpeg", "-hide_banner", "-filters"])
+        found = (await _output(["fc-match", "-f", "%{file}", TITLE_FONT])).strip()
+    except (RenderError, OSError) as error:
+        return None, f"no font for the title: {error}"
+    if " drawtext " not in filters:
+        return None, "no title: this FFmpeg cannot draw text (drawtext)"
+    if not FONT_PATH.fullmatch(found) or not Path(found).is_file():
+        return None, f"no title: fontconfig has no usable file for {TITLE_FONT!r}"
+    return found, f"{TITLE_FONT} is {found}"
+
+
 # Units
 
 
@@ -253,8 +277,38 @@ def _fades(index: int, count: int, transition: Transition, frames: int) -> tuple
     return (length if index > 0 else 0), (length if index < count - 1 else 0)
 
 
+def effects_of(timeline: Timeline, clip: Clip, font: str | None) -> dict[str, Any]:
+    """The effects over `clip` as its unit renders them, timed in frames from its first (a flash may start before it,
+    in the clip before). A title needs a font: without one it is left out."""
+    frame = timeline.output.frame
+
+    def into(t: int) -> float:
+        return round((t - clip.start) / frame, 4)
+
+    found: dict[str, Any] = {}
+    for effect in timeline.effects:
+        mine = getattr(effect, "clip", None) == clip.index
+        if isinstance(effect, Speed) and mine:
+            found["speed"] = [[into(key.t), key.s - clip.source_in] for key in effect.keys]
+        elif isinstance(effect, Zoom) and mine:
+            found.setdefault("zoom", []).append([[into(key.t), key.scale] for key in effect.keys])
+        elif isinstance(effect, Parallax) and mine:
+            found["parallax"] = {"depth": effect.depth, "fill": effect.fill}
+        elif isinstance(effect, Flash) and effect.t < clip.end and effect.t + effect.frames * frame > clip.start:
+            found.setdefault("flash", []).append([into(effect.t), effect.frames, effect.strength])
+        elif isinstance(effect, Title) and font and effect.words[0].t < clip.end and effect.end > clip.start:
+            words = [[word.text, into(word.t)] for word in effect.words]
+            found["title"] = {"words": words, "end": into(effect.end), "font": font}
+    return found
+
+
 def plan_units(
-    timeline: Timeline, profile: Profile, grade: Grade, transition: Transition, acceleration: Acceleration
+    timeline: Timeline,
+    profile: Profile,
+    grade: Grade,
+    transition: Transition,
+    acceleration: Acceleration,
+    font: str | None = None,
 ) -> list[Unit]:
     assets = {asset.id: asset for asset in timeline.assets}
     out, units = timeline.output, []
@@ -274,18 +328,29 @@ def plan_units(
             "crop": [crop.model_dump(mode="json") for crop in clip.reframe.keyframes],
             "grade": grade.model_dump(mode="json"),
             "fades": _fades(clip.index, len(timeline.video), transition, frames),
+            "effects": effects_of(timeline, clip, font),
         }
         key = hashlib.sha256(json.dumps(spec, sort_keys=True).encode()).hexdigest()
         units.append(Unit(key=key, index=clip.index, frames=frames, samples=_samples(frames, out.fps), spec=spec))
     return units
 
 
-def _ramp(points: list[tuple[float, float]]) -> str:
-    """An FFmpeg expression of `t` linear between (seconds, pixels) keyframes, held after the last."""
-    expression = f"{points[-1][1]:.3f}"
-    for (t0, v0), (t1, v1) in reversed(list(itertools.pairwise(points))):
-        expression = f"if(lt(t,{t1:.6f}),{v0:.3f}+({v1 - v0:.3f})*(t-{t0:.6f})/{t1 - t0:.6f},{expression})"
+def _ramp(points: list[tuple[float, float]], var: str = "t", digits: int = 3) -> str:
+    """An FFmpeg expression of `var`, linear between (var, value) points and held after the last."""
+    expression = f"{points[-1][1]:.{digits}f}"
+    for (x0, v0), (x1, v1) in reversed(list(itertools.pairwise(points))):
+        slope = f"({v1 - v0:.{digits}f})*({var}-{x0:.6f})/{x1 - x0:.6f}"
+        expression = f"if(lt({var},{x1:.6f}),{v0:.{digits}f}+{slope},{expression})"
     return expression
+
+
+def _eased(points: list[tuple[float, float]], var: str) -> str:
+    """An FFmpeg expression of `var` easing (smoothstep) between (var, value) points, held outside them."""
+    expression = f"{points[-1][1]:.4f}"
+    for (x0, v0), (x1, v1) in reversed(list(itertools.pairwise(points))):
+        u = f"(({var}-{x0:.4f})/{x1 - x0:.4f})"
+        expression = f"if(lt({var},{x1:.4f}),{v0:.4f}+({v1 - v0:.4f})*{u}*{u}*(3-2*{u}),{expression})"
+    return f"if(lt({var},{points[0][0]:.4f}),{points[0][1]:.4f},{expression})"
 
 
 def _crop(clip: Clip, asset: Asset) -> str:
@@ -299,32 +364,117 @@ def _crop(clip: Clip, asset: Asset) -> str:
     return f"crop=w={w}:h={h}:x='{x}':y='{y}'"
 
 
+def _zoomed(clip: Clip, asset: Asset, zooms: list[list[list[float]]], fps: int) -> str:
+    """The clip's framing magnified about its centre by every zoom over it, frame by frame, to sub-pixel precision:
+    the framing's corners are sent to the picture's corners (`perspective`), which the scale after shrinks."""
+    frames = clip.reframe.keyframes
+    if len({(crop.w, crop.h) for crop in frames}) > 1:
+        raise RenderError(f"clip {clip.index} changes its crop's size; the renderer only pans")
+    width, height, frame = asset.width, asset.height, TICKS // fps
+    half_w, half_h = frames[0].w * width / 2, frames[0].h * height / 2
+    n = "(in-1)"  # perspective counts its frames from 1
+    cx = _ramp([(k.t / frame, k.x * width + half_w) for k in frames], n)
+    cy = _ramp([(k.t / frame, k.y * height + half_h) for k in frames], n)
+    scale = "*".join(f"({_eased([(at, value) for at, value in keys], n)})" for keys in zooms)
+    left, right = f"({cx})-{half_w:.3f}/({scale})", f"({cx})+{half_w:.3f}/({scale})"
+    top, bottom = f"({cy})-{half_h:.3f}/({scale})", f"({cy})+{half_h:.3f}/({scale})"
+    corners = f"x0='{left}':y0='{top}':x1='{right}':y1='{top}':x2='{left}':y2='{bottom}':x3='{right}':y3='{bottom}'"
+    return f"perspective={corners}:interpolation=cubic:eval=frame"
+
+
+def _even(value: float) -> int:
+    return max(2, round(value / 2) * 2)
+
+
+def _parallax(
+    picture: str, timing: list[str], asset: Asset, layers: dict[str, float], size: tuple[int, int], frames: int
+) -> str:
+    """A still over its blurred, enlarged copy: across the clip the copy drifts `depth` of the frame's width and the
+    still (`fill` of the frame), nearer, twice that the same way. Overlaid in 4:4:4, so it moves by whole pixels."""
+    width, height = size
+    depth, progress = layers["depth"], f"(n/{max(frames - 1, 1)}-0.5)"
+    cover = 1 + 2 * depth
+    fit = layers["fill"] * min(width / asset.width, height / asset.height)
+    back = [
+        f"scale={_even(width * cover)}:{_even(height * cover)}:force_original_aspect_ratio=increase",
+        f"crop={width}:{height}:x='(iw-{width})/2+{depth * width:.3f}*{progress}':y='(ih-{height})/2'",
+        f"gblur=sigma={max(4, width // 60)}",
+        "eq=brightness=-0.08:saturation=0.85",
+    ]
+    front = f"scale={_even(asset.width * fit)}:{_even(asset.height * fit)}:flags=lanczos"
+    layer = f"overlay=x='(W-w)/2-{2 * depth * width:.3f}*{progress}':y='(H-h)/2':format=yuv444"
+    return f"{picture}{','.join(timing)},split[back][front];[back]{','.join(back)}[b];[front]{front}[f];[b][f]{layer}"
+
+
+def _flash(flashes: list[list[float]]) -> str | None:
+    """Each flash lifts the brightness by its strength at its frame, falling back linearly over its frames."""
+    if not flashes:
+        return None
+    lift = "+".join(f"{strength}*gte(n,{at})*max(0,1-(n-{at})/{frames})" for at, frames, strength in flashes)
+    return f"eq=brightness='{lift}':eval=frame"
+
+
+def _title(title: dict[str, Any] | None, size: tuple[int, int]) -> list[str]:
+    """Each word drawn from its frame on, popping in (larger, a little high, fading in over 3 frames) to its line of
+    the centred block, the block fading out over the 6 frames before the title's end."""
+    if not title:
+        return []
+    width, height = size
+    words, end = title["words"], title["end"]
+    longest = max(len(text) for text, _ in words)
+    points = round(min(0.11 * width, 0.88 * width / (0.75 * 1.18 * longest)))
+    line = round(1.2 * points)
+    top = round(0.36 * height - line * len(words) / 2)
+    drawn = []
+    for row, (text, at) in enumerate(words):
+        pop = f"max(0,1-(n-{at})/4)"
+        drawn.append(
+            f"drawtext=fontfile='{title['font']}':text='{text}':fontcolor=white"
+            f":borderw={max(2, points // 24)}:bordercolor=black@0.45"
+            f":fontsize='{points}*(1+0.18*{pop})':x=(w-text_w)/2:y='{top + row * line}-{0.25 * points:.1f}*{pop}'"
+            f":alpha='min(1,max(0,(n-{at}+1)/3))*min(1,max(0,({end}-n)/6))':enable='gte(n,{at})*lt(n,{end})'"
+        )
+    return drawn
+
+
 def unit_argv(
     unit: Unit, clip: Clip, asset: Asset, source: Path, target: Path, grade: Grade, profile: Profile, acceleration: Acceleration
 ) -> list[str]:
-    """FFmpeg's command for one unit: the clip's exact frames, cropped, scaled, graded and faded, with its own sound at
-    its gain (or silence), both cut to exact lengths."""
-    fps, (width, height) = unit.spec["fps"], unit.spec["size"]
+    """FFmpeg's command for one unit: the clip's exact frames at their speed, framed (cropped or zoomed, or layered),
+    scaled, graded, flashed, titled and faded, with its own sound at its gain (or silence), both cut to exact lengths."""
+    fps, size = unit.spec["fps"], unit.spec["size"]
+    effects = unit.spec["effects"]
     fade_in, fade_out = unit.spec["fades"]
     length = f"{unit.frames / fps:.6f}"
     argv = ["ffmpeg", "-nostdin", "-v", "error", "-y", "-progress", "pipe:1", "-nostats"]
+    timing = [f"fps={fps}", "setpts=PTS-STARTPTS"]
     if asset.kind == "image":
         argv += ["-loop", "1", "-framerate", str(fps), "-t", length, "-i", str(source)]
         picture = "[0:v:0]"
     else:
         decode = ["-hwaccel", acceleration.decoder] if acceleration.decoder else []
-        argv += [*decode, "-ss", f"{clip.source_in / TICKS:.6f}", "-t", length, "-i", str(source)]
+        played = f"{(clip.source_out - clip.source_in) / TICKS:.6f}" if "speed" in effects else length
+        argv += [*decode, "-ss", f"{clip.source_in / TICKS:.6f}", "-t", played, "-i", str(source)]
         picture = "[0:V:0]"
+        if keys := effects.get("speed"):  # output time as a function of source time, then whole frames of it
+            remap = _ramp([(s / TICKS, n / fps) for n, s in keys], "T", 6)
+            timing = ["setpts=PTS-STARTPTS", f"setpts='({remap})/TB'", f"fps={fps}"]
     sound = clip.audio_gain_db is not None
     if not sound:
         argv += ["-f", "lavfi", "-i", f"anullsrc=r={SAMPLE_RATE}:cl=stereo"]
-    chain = [f"fps={fps}", "setpts=PTS-STARTPTS", _crop(clip, asset), f"scale={width}:{height}:flags=lanczos", "setsar=1"]
-    chain += [step for step in (grade.filter(),) if step]
+    look = [step for step in (grade.filter(), _flash(effects.get("flash", []))) if step]
+    look += _title(effects.get("title"), size)
     if fade_in:
-        chain.append(f"fade=t=in:s=0:n={fade_in}")
+        look.append(f"fade=t=in:s=0:n={fade_in}")
     if fade_out:
-        chain.append(f"fade=t=out:s={unit.frames - fade_out}:n={fade_out}")
-    chain.append("format=yuv420p")
+        look.append(f"fade=t=out:s={unit.frames - fade_out}:n={fade_out}")
+    look.append("format=yuv420p")
+    if (layers := effects.get("parallax")) is not None:
+        video = f"{_parallax(picture, timing, asset, layers, size, unit.frames)},setsar=1,{','.join(look)}[v]"
+    else:
+        framing = _zoomed(clip, asset, effects["zoom"], fps) if effects.get("zoom") else _crop(clip, asset)
+        chain = [*timing, framing, f"scale={size[0]}:{size[1]}:flags=lanczos", "setsar=1", *look]
+        video = f"{picture}{','.join(chain)}[v]"
     audio = [f"aresample={SAMPLE_RATE}:first_pts=0", "aformat=sample_fmts=s16:channel_layouts=stereo"]
     if sound:
         audio.append(f"volume={clip.audio_gain_db}dB")
@@ -333,7 +483,7 @@ def unit_argv(
         if fade_out:
             audio.append(f"afade=t=out:st={(unit.frames - fade_out) / fps:.6f}:d={fade_out / fps:.6f}")
     audio += ["apad", f"atrim=end_sample={unit.samples}"]
-    graph = f"{picture}{','.join(chain)}[v];[{0 if sound else 1}:a:0]{','.join(audio)}[a]"
+    graph = f"{video};[{0 if sound else 1}:a:0]{','.join(audio)}[a]"
     encode = _encoder_args(acceleration.encoder, profile, fps)
     output = ["-map", "[v]", "-map", "[a]", "-frames:v", str(unit.frames), *encode, "-c:a", "pcm_s16le"]
     return [*argv, "-filter_complex", graph, *output, "-video_track_timescale", str(TICKS), "-f", "mov", str(target)]
@@ -350,6 +500,7 @@ class Renderer:
         self.root = root
         self.units = root / "units"
         self._acceleration: Acceleration | None = None
+        self._font: tuple[str | None, str] | None = None
         self._probing = asyncio.Lock()
 
     async def acceleration(self) -> Acceleration:
@@ -359,10 +510,17 @@ class Renderer:
                 log.info("render acceleration: %s", self._acceleration.model_dump(mode="json"))
             return self._acceleration
 
+    async def font(self) -> tuple[str | None, str]:
+        async with self._probing:
+            if self._font is None:
+                self._font = await probe_font()
+                log.info("render title font: %s", self._font[1])
+            return self._font
+
     async def render(self, job_id: str, prompt: dict[str, Any], sources: Path, report: Report) -> list[Path]:
         """Render the job's request into `<root>/<job_id>/`: the montage, then its `render.json`."""
         timeline = Timeline.model_validate(prompt["timeline"])
-        if timeline.version != TIMELINE_VERSION:
+        if timeline.version not in RENDERABLE_VERSIONS:
             raise RenderError(f"timeline version {timeline.version} is not renderable: direct it again")
         profile, grade = PROFILES[prompt["profile"]], Grade.model_validate(prompt["grade"])
         transition = Transition.model_validate(prompt["transition"])
@@ -372,7 +530,13 @@ class Renderer:
         )
         paths = self._sources(prompt["sources"], sources)
         assets = {asset.id: asset for asset in timeline.assets}
-        units = plan_units(timeline, profile, grade, transition, acceleration)
+        fallbacks = [fallback.model_dump(mode="json") for fallback in timeline.fallbacks]
+        font = None
+        if any(isinstance(effect, Title) for effect in timeline.effects):
+            font, found = await self.font()
+            if font is None:
+                fallbacks.append({"effect": "title", "clip": None, "reason": found})
+        units = plan_units(timeline, profile, grade, transition, acceleration, font)
         steps, reused = len(units) + 1, 0
         self.units.mkdir(parents=True, exist_ok=True)
         for position, (unit, clip) in enumerate(zip(units, timeline.video, strict=True)):
@@ -414,6 +578,8 @@ class Renderer:
             "acceleration": acceleration.model_dump(mode="json"),
             "sources": prompt["sources"],
             "units": {"total": len(units), "reused": reused, "rendered": len(units) - reused, "keys": [u.key for u in units]},
+            "effects": [effect.model_dump(mode="json") for effect in timeline.effects if font or not isinstance(effect, Title)],
+            "fallbacks": fallbacks,
             "output": facts,
         }
         partial = folder / "render.part.json"

@@ -57,7 +57,7 @@ from typing import Any, Literal, Protocol, get_args
 import numpy as np
 
 from bundle.core import logger
-from bundle.core.data import Data, Field
+from bundle.core.data import Data, Field, model_validator
 
 from . import director, media, moments
 from .analysis import MANIFEST_VERSION, AnalysisError, Manifest, Stages, probe_key
@@ -67,7 +67,7 @@ from .jobs import Job, now
 from .render import RENDERER, RenderRequest
 from .service import JobService, Meter, stop_tasks
 from .soundtrack import Soundtracks
-from .timeline import TIMELINE_VERSION, Timeline
+from .timeline import RENDERABLE_VERSIONS, TITLE_TEXT, Timeline
 
 log = logger.get_logger(__name__)
 
@@ -270,10 +270,22 @@ class Media(Data):
 
 
 class DirectRequest(Data):
-    """A montage to plan: the project's sound file to cut it to, and the frame, rate and duration it should have."""
+    """A montage to plan: the project's sound file to cut it to, the frame, rate and duration it should have, and an
+    optional title of up to six words, each shown on a beat."""
 
     soundtrack: str  # media id
     target: director.Target = Field(default_factory=director.Target)
+    title: str | None = Field(default=None, max_length=80)
+
+    @model_validator(mode="after")
+    def _title_words(self) -> DirectRequest:
+        if self.title is not None and not (1 <= len(self.words) <= 6 and all(TITLE_TEXT.fullmatch(w) for w in self.words)):
+            raise ValueError("a title is one to six words of letters, digits and simple punctuation, each at most 24 long")
+        return self
+
+    @property
+    def words(self) -> list[str]:
+        return (self.title or "").split()
 
 
 class SavedTimeline(Data):
@@ -908,7 +920,9 @@ class MontageService:
         kind = item.info.kind if item.info else "audio"
         asset = director.soundtrack_asset(item.id, item.name, item.bytes, kind, music)
         try:
-            timeline = await asyncio.to_thread(director.direct, footage, ranking, music, asset, request.target)
+            timeline = await asyncio.to_thread(
+                director.direct, footage, ranking, music, asset, request.target, None, request.words or None
+            )
         except director.DirectorError as error:
             raise TimelineRefused(str(error)) from None
         saved, created = self.store.add_timeline(project_id, timeline)
@@ -942,7 +956,7 @@ class MontageService:
             raise ReceiverUnavailable(NO_JOBS)
         saved = self.timeline(project_id, request.revision)
         timeline = saved.timeline
-        if timeline.version != TIMELINE_VERSION:
+        if timeline.version not in RENDERABLE_VERSIONS:
             raise TimelineRefused(f"Revision {saved.revision} is a version {timeline.version} plan: direct it again to render")
         sources = {}
         for asset in timeline.assets:

@@ -207,9 +207,11 @@ def test_ten_clips_and_a_soundtrack_make_a_valid_30_s_vertical_timeline_that_reu
     for asset in plan.assets:
         assert asset.sha256 == hashlib.sha256(files[names[asset.id]]).hexdigest() and asset.bytes == len(files[names[asset.id]])
     usable = {c["id"]: c for c in moments["candidates"] if c["rejected"] is None}
+    remapped = {effect.clip for effect in plan.effects if effect.kind == "speed"}  # ramped into the drop: 30 fps, no slow
     for clip in plan.video:
         candidate = usable[clip.candidate]
-        assert candidate["media_id"] == clip.asset and clip.source_out - clip.source_in == clip.end - clip.start
+        normal = clip.index in remapped or clip.source_out - clip.source_in == clip.end - clip.start
+        assert candidate["media_id"] == clip.asset and normal
         assert round(candidate["start_s"] * TICKS) <= clip.source_in and clip.source_out <= min(
             round(candidate["end_s"] * TICKS), assets[clip.asset].picture.end
         )
@@ -241,10 +243,10 @@ def test_ten_clips_and_a_soundtrack_make_a_valid_30_s_vertical_timeline_that_reu
     assert all(c.reframe.mode == "centered" and centre(c) == pytest.approx(0.5) for c in by_name["busy.mp4"])
     assert all(c.reframe.mode == "full" for c in by_name["portrait.mp4"])
     # Sound: each clip's own sound under the music, the soundtrack fading out.
-    assert all(c.audio_gain_db == -18.0 for c in plan.video) and music.fade_out == TICKS
+    assert all(c.audio_gain_db == (None if c.index in remapped else -18.0) for c in plan.video) and music.fade_out == TICKS
     # Renderable: FFmpeg cuts every clip's range from its original, cropped, to its exact number of frames, and plays
     # the soundtrack's range for the whole montage.
-    for clip in plan.video:
+    for clip in (c for c in plan.video if c.index not in remapped):
         assert (
             abs(frames_rendered(receiver.output / KEY / names[clip.asset], plan, clip) - (clip.end - clip.start) // frame) <= 1
         )
@@ -253,9 +255,10 @@ def test_ten_clips_and_a_soundtrack_make_a_valid_30_s_vertical_timeline_that_reu
     )
     # Provenance: the director, its inputs and why.
     provenance = plan.provenance
-    assert provenance.director == "director-4" and provenance.ranking["key"] == moments["key"]
+    assert provenance.director == "director-5" and provenance.ranking["key"] == moments["key"]
     assert provenance.soundtrack["sha256"] == hashlib.sha256(files["drums-120.m4a"]).hexdigest()
-    assert len(provenance.decisions) == 3 and all(clip.why for clip in plan.video)
+    assert len(provenance.decisions) == 4 and all(clip.why for clip in plan.video)
+    assert remapped and any(f.effect == "speed" and "30 fps" in f.reason for f in plan.fallbacks)
     # Another soundtrack, then another target: new revisions, the footage's analyses and ranking only read, the model
     # asked nothing; only the new soundtrack is analysed, and the first one's analysis is reused for the new target.
     assert other_music.status_code == 201 and other_music.json()["revision"] == 2
