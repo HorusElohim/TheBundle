@@ -355,15 +355,23 @@ class MontageStore:
             return item
 
     def reference(self, project_id: str) -> moments.Reference:
-        row = self._db.execute("SELECT record FROM reference_selections WHERE project_id = ?", (project_id,)).fetchone()
-        return moments.Reference.model_validate_json(row[0]) if row else moments.Reference()
+        return self._saved_reference(self._db, project_id)
+
+    @staticmethod
+    def _saved_reference(db: sqlite3.Connection, project_id: str) -> moments.Reference:
+        """Revision 0 only while nothing is saved: a record kept before revisions were counted reads as revision 1,
+        so a write that names no revision can never replace it."""
+        row = db.execute("SELECT record FROM reference_selections WHERE project_id = ?", (project_id,)).fetchone()
+        if row is None:
+            return moments.Reference()
+        saved = moments.Reference.model_validate_json(row[0])
+        return saved.model_copy(update={"revision": max(saved.revision, 1)})
 
     def set_reference(self, project_id: str, reference: moments.Reference) -> moments.Reference:
         """Replace the reference only if it is still at the revision the edit was made from: a write from a stale or
         unloaded copy can never drop the ranges saved since."""
         with self._transaction() as db:
-            row = db.execute("SELECT record FROM reference_selections WHERE project_id = ?", (project_id,)).fetchone()
-            current = moments.Reference.model_validate_json(row[0]).revision if row else 0
+            current = self._saved_reference(db, project_id).revision
             if reference.revision != current:
                 raise StaleReference(f"The reference changed since revision {reference.revision}: it is at {current}")
             saved = reference.model_copy(update={"revision": current + 1})

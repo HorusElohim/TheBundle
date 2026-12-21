@@ -37,6 +37,7 @@ from test_montage import ffmpeg
 
 from bundle.studio.analysis import AnalysisConfig, Fingerprints, Manifest, Probe, Sample, Scene, Signals, SourceRef
 from bundle.studio.moments import Annotation, Footage, MomentsConfig, Pick, Reference, compare, rank
+from bundle.studio.montage import MontageStore, StaleReference
 
 RUN = ["ffmpeg", "-nostdin", "-v", "error", "-y"]
 SIZE = "640x360"
@@ -279,6 +280,21 @@ def test_the_same_bytes_imported_twice_rank_as_two_sources_with_unique_ids_one_t
         twin = by_id[copy.duplicate_of]
         assert twin.selected and twin.media_id == "take" and twin.start_s == copy.start_s
     assert rank([again, take]).model_dump_json() == ranking.model_dump_json()
+
+
+def test_a_saved_reference_is_never_at_revision_0_so_a_write_naming_no_revision_cannot_replace_it(tmp_path):
+    store = MontageStore(tmp_path / "montage.db")
+    project, _ = store.open("collection", "Footage")
+    kept = Reference(annotations=[Annotation(media_id="m", start_s=0, end_s=2)], author="owner")
+    store._db.execute(  # a record saved before revisions were counted
+        "INSERT INTO reference_selections (project_id, record) VALUES (?, ?)",
+        (project.id, kept.model_dump_json(exclude={"revision"})),
+    )
+    assert store.reference(project.id).revision == 1
+    with pytest.raises(StaleReference):
+        store.set_reference(project.id, Reference(annotations=[]))
+    assert store.reference(project.id).annotations == kept.annotations
+    assert store.set_reference(project.id, Reference(annotations=[], revision=1)).revision == 2
 
 
 def test_comparison_counts_hits_coverage_duplicates_and_unusable_picks():
