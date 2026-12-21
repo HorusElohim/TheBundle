@@ -20,6 +20,8 @@
 """One-click production through the shipped site: a pasted link made into a finished montage by one job, with the
 real FFmpeg; an alternative reuses the analyses; a restart resumes after the last checkpoint without a second job."""
 
+import asyncio
+import hashlib
 import io
 import sqlite3
 import subprocess
@@ -31,6 +33,7 @@ from test_montage import ffmpeg, ready, until
 from test_render import _probe, _sources
 
 from bundle.studio import production, youtube
+from bundle.studio.service import JobService
 
 STAGES = list(production.STAGES)
 
@@ -150,6 +153,44 @@ def test_one_link_makes_a_playable_montage_and_an_alternative_reuses_every_analy
 
 
 @ffmpeg
+@pytest.mark.parametrize("asset_index", [0, 1], ids=["video", "provenance"])
+def test_an_identical_production_recovers_a_changed_export(tmp_path, receiver, asset_index):
+    files = _sources(tmp_path / "originals")
+    receiver.offer(KEY, files, LINK)
+    comfy = FakeComfy(tmp_path / "comfy-output", [MODEL])
+    settings = dict(profile="travel", duration_s=5, engine="conventional")
+    try:
+        with studio(tmp_path, comfy.port, receiver) as app:
+            ready(app)
+            job = _produce(app, link=LINK, **settings)
+            receiver.reveal(KEY)
+            _delivered(app, receiver, job["id"], len(files))
+            first = _finished(app, job["id"])
+            assert first["state"] == "succeeded", first["error"]
+            root = tmp_path / "studio" / "renders"
+            asset = first["assets"][asset_index]
+            path = root / asset["path"]
+            original = path.read_bytes()
+            changed = b"\x00" * 4096 + original[4096:] if asset_index == 0 else original.replace(b'"reused": 0', b'"reused": 9')
+            assert len(changed) == len(original) and changed != original
+            path.write_bytes(changed)
+
+            project = first["parameters"]["project"]
+            recovered = _finished(app, _produce(app, project=project, **settings)["id"])
+            assert recovered["state"] == "succeeded", recovered["error"]
+            first_render, new_render = (entry["checkpoints"][-1]["result"] for entry in (first, recovered))
+            assert first_render["job"] != new_render["job"]
+            assert recovered["checkpoints"][1]["result"]["jobs"] == first["checkpoints"][1]["result"]["jobs"]
+            assert new_render["units"]["reused"] == new_render["units"]["total"]
+            for index, output in enumerate(recovered["assets"]):
+                served = app.get(f"/api/jobs/{recovered['id']}/assets/{index}")
+                assert served.status_code == 200 and hashlib.sha256(served.content).hexdigest() == output["sha256"]
+            assert _probe(root / recovered["assets"][0]["path"])["streams"][0]["codec_name"] == "h264"
+    finally:
+        comfy.stop()
+
+
+@ffmpeg
 def test_a_restart_resumes_after_the_last_checkpoint_without_a_second_job_or_export(tmp_path, receiver):
     files = _sources(tmp_path / "originals")
     receiver.offer(KEY, files, LINK)
@@ -183,6 +224,49 @@ def test_a_restart_resumes_after_the_last_checkpoint_without_a_second_job_or_exp
         assert after[stage] == before[stage]
     assert after["render"]["result"]["job"] == render_id and [r["id"] for r in renders] == [render_id]
     assert len(productions) == 1 and len(_jobs_of(tmp_path)) == 1
+
+
+@ffmpeg
+def test_a_restart_refuses_a_changed_completed_render(tmp_path, receiver, monkeypatch):
+    files = _sources(tmp_path / "originals")
+    receiver.offer(KEY, files, LINK)
+    comfy = FakeComfy(tmp_path / "comfy-output", [MODEL])
+    move = JobService.move
+
+    async def stop_before_success(self, job, state, **changes):
+        if job.provider == "production" and state == "succeeded":
+            raise asyncio.CancelledError
+        return await move(self, job, state, **changes)
+
+    try:
+        with monkeypatch.context() as crash:
+            crash.setattr(JobService, "move", stop_before_success)
+            with studio(tmp_path, comfy.port, receiver) as app:
+                ready(app)
+                job = _produce(app, link=LINK, profile="travel", duration_s=5, engine="conventional")
+                receiver.reveal(KEY)
+                _delivered(app, receiver, job["id"], len(files))
+                stopped = until(
+                    lambda: app.get(f"/api/jobs/{job['id']}").json(),
+                    lambda j: any(c["stage"] == "render" and c["state"] == "done" for c in j["checkpoints"]),
+                    120,
+                )
+                assert stopped["state"] == "running"
+        render = stopped["checkpoints"][-1]["result"]
+        video = tmp_path / "studio" / "renders" / render["file"]
+        with video.open("r+b") as stream:
+            stream.write(b"\x00" * 4096)
+        assert video.stat().st_size == render["bytes"]
+        with studio(tmp_path, comfy.port, receiver) as app:
+            receiver.restart()
+            ready(app)
+            failed = _finished(app, job["id"])
+            assert failed["state"] == "failed" and "video" in failed["error"]
+            assert not failed["assets"]
+            assert failed["checkpoints"][:4] == stopped["checkpoints"][:4]
+            assert [r["id"] for r in _jobs(app, "render")] == [render["job"]]
+    finally:
+        comfy.stop()
 
 
 @ffmpeg

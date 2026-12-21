@@ -33,15 +33,18 @@ import asyncio
 import hashlib
 import json
 from collections.abc import Awaitable, Callable
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
 from bundle.core import logger
 from bundle.core.data import Data, Field, model_validator
 
 from . import bridges, director, youtube
+from .assets import sha256
 from .effects import EffectsConfig
-from .jobs import Checkpoint, Job, Progress, now
+from .jobs import Asset, Checkpoint, Job, Progress, now
 from .render import Grade, RenderRequest, Transition
+from .service import JobError
 
 if TYPE_CHECKING:
     from .montage import MontageService
@@ -227,6 +230,8 @@ class Productions:
             for index, stage in enumerate(STAGES):
                 job = self.jobs.get(job_id)
                 if (done := _checkpoint(job, stage)) is not None and done.state == "done":
+                    if stage == "render":  # stopped after the export checkpoint, before production success
+                        await self._verified_render(self.jobs.get(done.result["job"]))
                     continue
                 self._report(job, stage, index, "Starting")
                 key, result = await steps[stage](job, request)
@@ -372,22 +377,7 @@ class Productions:
             transition=profile.transition,
             generated=bridges.GeneratedTransition() if request.engine == "local" and profile.transition.kind == "cut" else None,
         )
-        started = _checkpoint(job, "render")
-        child = self.jobs.store.get(started.result["job"]) if started else None
-        if child is None or child.state in ("failed", "interrupted", "cancelled"):
-            child = self._rendered(request.project, render) or await self.montage.render(request.project, render)
-            job = await self._checkpoint(
-                job,
-                Checkpoint(stage="render", key=stage_key("render", child.prompt), state="started", result={"job": child.id}),
-            )
-        while not (child := self.jobs.get(child.id)).finished:
-            progress = self.jobs.view(child)["progress"] or {}
-            fraction = progress["done"] / progress["total"] if progress.get("total") else None
-            self._report(job, "render", 4, progress.get("label") or "Rendering", fraction)
-            await asyncio.sleep(self.poll_s)
-        if child.state != "succeeded":
-            raise ProductionFailed(f"The render {child.state}: {child.error or 'no reason given'}")
-        record = json.loads(self.jobs.asset(child.id, 1)[0].read_text())
+        child, record = await self._finish_render(job, request.project, render)
         video = child.assets[0]
         bridge = record.get("generated_transition")
         if request.engine == "local" and render.generated is None:  # the profile's dips are its look: kept
@@ -405,18 +395,46 @@ class Productions:
         }
         return stage_key("render", child.prompt), result
 
-    def _rendered(self, project_id: str, request: RenderRequest) -> Job | None:
-        """A render of exactly this request that succeeded and whose files are still there."""
+    async def _finish_render(self, job: Job, project_id: str, request: RenderRequest) -> tuple[Job, dict[str, Any]]:
+        started = _checkpoint(job, "render")
+        child = self.jobs.store.get(started.result["job"]) if started else None
+        if child is None or child.state in ("failed", "interrupted", "cancelled"):
+            if cached := await self._rendered(project_id, request):
+                return cached
+            child = await self.montage.render(project_id, request)
+            job = await self._checkpoint(
+                job,
+                Checkpoint(stage="render", key=stage_key("render", child.prompt), state="started", result={"job": child.id}),
+            )
+        while not (child := self.jobs.get(child.id)).finished:
+            progress = self.jobs.view(child)["progress"] or {}
+            fraction = progress["done"] / progress["total"] if progress.get("total") else None
+            self._report(job, "render", 4, progress.get("label") or "Rendering", fraction)
+            await asyncio.sleep(self.poll_s)
+        if child.state != "succeeded":
+            raise ProductionFailed(f"The render {child.state}: {child.error or 'no reason given'}")
+        return child, await self._verified_render(child)
+
+    async def _rendered(self, project_id: str, request: RenderRequest) -> tuple[Job, dict[str, Any]] | None:
+        """The newest successful render of this request whose video and provenance still match the committed assets."""
         wanted = request.model_dump(mode="json", exclude={"revision"})
         for job in self.jobs.store.renders(project_id):
             same = job.prompt.get("revision") == request.revision and all(job.prompt.get(k) == v for k, v in wanted.items())
-            if same and job.state == "succeeded" and len(job.assets) >= 2:
+            if same and job.state == "succeeded":
                 try:
-                    self.jobs.asset(job.id, 0)
-                except Exception:  # its file is gone or changed: render again
-                    continue
-                return job
+                    return job, await self._verified_render(job)
+                except ProductionFailed as error:
+                    log.warning("production cache skipped render %s: %s", job.id, error)
         return None
+
+    async def _verified_render(self, job: Job) -> dict[str, Any]:
+        """Resolve persisted assets on the job store's thread; read and hash only files in the worker."""
+        try:
+            video = self.jobs.asset(job.id, 0)
+            provenance = self.jobs.asset(job.id, 1)
+        except (JobError, OSError):
+            raise ProductionFailed("Render video or provenance is unavailable. Produce again to rebuild the export.") from None
+        return await asyncio.to_thread(_verify_export, video, provenance)
 
     # Records
 
@@ -428,6 +446,29 @@ class Productions:
         value = None if fraction is None else round(fraction * 100)
         progress = Progress(node=stage, label=label, value=value, max=100 if value is not None else None)
         self.jobs.report(job, progress.model_copy(update={"done": index, "total": len(STAGES)}))
+
+
+def _verify_export(video: tuple[Path, Asset], provenance: tuple[Path, Asset]) -> dict[str, Any]:
+    video_path, movie = video
+    try:
+        if video_path.stat().st_size != movie.size or sha256(video_path) != movie.sha256:
+            raise ValueError
+    except (OSError, ValueError):
+        raise ProductionFailed("Render video failed its checksum. Produce again to rebuild the export.") from None
+    record_path, manifest = provenance
+    try:
+        if record_path.stat().st_size != manifest.size:
+            raise ValueError
+        data = record_path.read_bytes()
+        if hashlib.sha256(data).hexdigest() != manifest.sha256:
+            raise ValueError
+        record = json.loads(data)
+        output = record["output"]
+        if output["path"] != video_path.name or output["bytes"] != movie.size or not isinstance(record["units"], dict):
+            raise ValueError
+    except (OSError, ValueError, KeyError, TypeError):
+        raise ProductionFailed("The render provenance could not be verified. Produce again to rebuild the export.") from None
+    return record
 
 
 def _checkpoint(job: Job, stage: str) -> Checkpoint | None:
