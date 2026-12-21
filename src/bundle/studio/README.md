@@ -470,6 +470,45 @@ job is pending, the render worker waits at least half a second between history p
 the generation job; the montage publishes the conventional cut with the reason, and a later render can try again.
 An unusable event timestamp is treated as missing metadata; it does not change the provider's recorded outcome.
 
+### One-click production
+
+**Produce** on the Montage page takes one Portalis share link (or a project already open) and five choices, and makes
+the finished montage with no further step: `POST /api/montage/productions` with `{"link": ..., "profile":
+"festival", "duration_s": 30, "aspect": "9:16", "engine": "local", "soundtrack": "auto", "output": "final"}` answers
+`202` with one `production` job in Studio's job runtime (the same request while it is unfinished is that job). The
+link goes only to the receiver, as for **Open link**. `GET /api/montage/production` lists the profiles with every value
+they set, the durations, frames, engines and stages; `GET /api/montage/projects/{id}/productions` lists a project's
+productions, newest first.
+
+| Stage | Runs | Checkpoint |
+|---|---|---|
+| import | **Import**, then waits until every non-empty file is verified and described | each file's media id and size |
+| analysis | **Analyze**: an analysis job per file not analysed yet; a file that fails is left out with why; no analysable picture at all fails the production | the analysis job of each file, under the analysis configuration |
+| soundtrack | The file asked for, or `auto`: the longest sound file, else the longest video with sound | the file and why it was chosen |
+| direction | **Direct** with the profile's director configuration, frame and length; a soundtrack shorter than asked plans the longest whole-second montage it carries, and says so | the revision and its timeline key |
+| render | **Render** with the profile's grade and transition, `generated` for the local engine; an identical render that succeeded is the result | the render job, recorded before it is waited for; then the MP4's path, digest, units reused and the generated transition's verdict |
+
+Each checkpoint is written on the job itself, with its key over the stage's version and what it read. When Studio
+stops, the production stays `running`; on the next start it resumes after its last checkpoint, and a render it had
+started resumes from its verified units as that same job, so a restart repeats no finished stage and makes no second
+job or export. **Produce** again with another profile, length or frame reuses every analysis (no analysis job runs),
+plans a new revision and renders it; the same request again finds the render it made. The production's assets are its
+render's MP4 and `render.json`, so the result is reproducible from that provenance. **Cancel** stops it and its
+render; Re-run from the Jobs page is refused, because Produce already resumes from what is done.
+
+| Profile | Cutting | Look |
+|---|---|---|
+| Cinematic | 1.5–5 s shots, a cut every 8 beats when calm, no pulses or zooms through cuts | dip through black (6 frames), contrast 1.12, saturation 0.92, gamma 0.95 |
+| Festival | 0.6–2.5 s, every beat at the peak, up to 12 pulses and 3 zooms through cuts | cut, contrast 1.1, saturation 1.25 |
+| Travel | 0.8–3.5 s, the director's default pacing, up to 4 pulses | cut, brightness 0.02, contrast 1.05, saturation 1.15 |
+| Emotional | 1.2–6 s, a cut every 8 beats when calm, four beats of slow motion at the drop, no pulses | dip (10 frames), contrast 0.95, saturation 0.9, gamma 1.05 |
+| Commercial | 0.6–2 s, every other beat when lively, up to 6 pulses and 2 zooms through cuts | cut, contrast 1.15, saturation 1.15 |
+
+**Engines** cost nothing and keep every file on this host: `local` (the default) adds the
+[local generated transition](#local-generated-transition) where it fits best and keeps the plain cut, with the reason,
+when it is refused or unavailable; `conventional` uses no model at all. A paid provider is never a production engine:
+Montage media are never sent off this host.
+
 ## Paid generation (Higgsfield)
 
 Studio runs [Higgsfield API](https://docs.higgsfield.ai) models as ordinary jobs next to ComfyUI, from this host only.

@@ -64,6 +64,7 @@ from .analysis import MANIFEST_VERSION, AnalysisError, Manifest, Stages, probe_k
 from .assets import inside
 from .hub import StudioSettings
 from .jobs import Job, now
+from .production import Productions
 from .render import RENDERER, RenderRequest
 from .service import JobService, Meter, stop_tasks
 from .soundtrack import Soundtracks
@@ -276,6 +277,7 @@ class DirectRequest(Data):
     soundtrack: str  # media id
     target: director.Target = Field(default_factory=director.Target)
     title: str | None = Field(default=None, max_length=80)
+    config: director.DirectorConfig = Field(default_factory=director.DirectorConfig)  # a production's profile sets it
 
     @model_validator(mode="after")
     def _title_words(self) -> DirectRequest:
@@ -496,6 +498,7 @@ class MontageService:
         self._wake = asyncio.Event()
         self._watchers: set[asyncio.Queue[dict[str, Any]]] = set()
         self._tasks: list[asyncio.Task[None]] = []
+        self.productions = Productions(self)
 
     @classmethod
     def from_settings(cls, settings: StudioSettings, jobs: JobService | None = None) -> MontageService:
@@ -515,6 +518,7 @@ class MontageService:
         self._tasks = [asyncio.create_task(self._open()), asyncio.create_task(self._derive_all())]
         if self.jobs is not None:
             self._tasks.append(asyncio.create_task(self._follow_analyses()))
+            self.productions.resume()
         try:
             yield self
         finally:
@@ -921,7 +925,7 @@ class MontageService:
         asset = director.soundtrack_asset(item.id, item.name, item.bytes, kind, music)
         try:
             timeline = await asyncio.to_thread(
-                director.direct, footage, ranking, music, asset, request.target, None, request.words or None
+                director.direct, footage, ranking, music, asset, request.target, request.config, request.words or None
             )
         except director.DirectorError as error:
             raise TimelineRefused(str(error)) from None

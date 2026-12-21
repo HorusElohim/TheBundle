@@ -30,8 +30,9 @@ from pydantic import ConfigDict
 from starlette.requests import HTTPConnection
 
 from bundle.core.data import Data
+from bundle.studio import production
 from bundle.studio.moments import Reference
-from bundle.studio.montage import DirectRequest, MontageService
+from bundle.studio.montage import DirectRequest, InvalidLink, MontageService
 from bundle.studio.render import RenderRequest
 from bundle.website.core.templating import PageModule, base_context
 
@@ -50,6 +51,17 @@ class LinkRequest(Data):
 
     link: str = ""  # missing: refused like an empty paste, never echoed back
     name: str = ""
+
+
+class ProduceRequest(production.ProductionRequest):
+    """One click: a pasted share link (or a project already open) and what to make of it. Like a link alone, unknown
+    fields are ignored and the link is never echoed."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    link: str = ""
+    name: str = ""
+    project: str = ""
 
 
 def montage(connection: HTTPConnection) -> MontageService:
@@ -82,6 +94,43 @@ async def open_link(request: Request, body: LinkRequest) -> JSONResponse:
     service = montage(request)
     project, created = await service.open_link(body.link, body.name)
     return JSONResponse(service.view(project), status_code=201 if created else 200)
+
+
+@page.router.get("/api/montage/production", dependencies=guarded)
+async def production_options(request: Request):
+    """The creative profiles with every value they set, the durations, frames and engines a production offers, and
+    what each engine costs: nothing, on this host."""
+    return {
+        "profiles": {name: profile.model_dump(mode="json") for name, profile in production.PROFILES.items()},
+        "durations": production.DURATIONS,
+        "aspects": {name: {"width": w, "height": h} for name, (w, h) in production.ASPECTS.items()},
+        "engines": production.ENGINES,
+        "defaults": production.ProductionRequest(project="").model_dump(mode="json", exclude={"project"}),
+        "stages": production.STAGES,
+    }
+
+
+@page.router.post("/api/montage/productions", dependencies=guarded)
+async def produce(request: Request, body: ProduceRequest) -> JSONResponse:
+    """Open the link's project (or take `project`), import it and make the montage, as one `production` job: `202`
+    with the job; the same request while it is unfinished is that job."""
+    service = montage(request)
+    if body.link.strip():
+        project, _ = await service.open_link(body.link, body.name)
+    elif body.project:
+        project = service.project(body.project)
+    else:
+        raise InvalidLink("Paste a Portalis share link.")
+    fields = body.model_dump(exclude={"link", "name", "project"})
+    job = await service.productions.submit(production.ProductionRequest(project=project.id, **fields))
+    return JSONResponse(service.jobs.view(job), status_code=202)
+
+
+@page.router.get("/api/montage/projects/{project_id}/productions", dependencies=guarded)
+async def productions(request: Request, project_id: str):
+    service = montage(request)
+    service.project(project_id)
+    return [service.jobs.view(job) for job in service.jobs.store.renders(project_id, "production")]
 
 
 @page.router.get("/api/montage/projects/{project_id}", dependencies=guarded)

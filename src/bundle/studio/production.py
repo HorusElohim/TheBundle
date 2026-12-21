@@ -1,0 +1,434 @@
+# Copyright 2026 HorusElohim
+#
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+
+"""One-click production: a project's collection made into a finished montage by one `production` job.
+
+The job runs Montage's own steps in order (import, analysis, soundtrack, direction, render), each through the same
+service call the project page makes, and writes a checkpoint on the job after each: the stage's key (its version and
+the configuration it read) and what it made. A restarted Studio resumes the job after its last checkpoint, and a
+stage that started a job of its own (the analyses, the render) records it before waiting for it, so a restart follows
+that job rather than starting another. Nothing leaves this host: the engines are local or conventional.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+from collections.abc import Awaitable, Callable
+from typing import TYPE_CHECKING, Any, Literal
+
+from bundle.core import logger
+from bundle.core.data import Data, Field
+
+from . import bridges, director
+from .effects import EffectsConfig
+from .jobs import Checkpoint, Job, Progress, now
+from .render import Grade, RenderRequest, Transition
+
+if TYPE_CHECKING:
+    from .montage import MontageService
+
+log = logger.get_logger(__name__)
+
+VERSION = "production-1"
+POLL_S = 1.0
+STAGES = ("import", "analysis", "soundtrack", "direction", "render")
+ASPECTS: dict[str, tuple[int, int]] = {"9:16": (1080, 1920), "1:1": (1080, 1080), "4:5": (1080, 1350), "16:9": (1920, 1080)}
+DURATIONS = (15, 30, 60)
+Engine = Literal["local", "conventional"]
+ENGINES: dict[str, str] = {
+    "local": "Local AI on this host: one generated 25-frame transition at the cut where it fits best, a normal cut "
+    "when it is refused or unavailable; no cost, nothing leaves Atlas.",
+    "conventional": "Deterministic: cuts, grade and effects only, no model; the same inputs give the same file.",
+}
+
+
+class ProductionFailed(Exception):
+    """A stage that cannot go on, with why, in words for the owner."""
+
+
+class CreativeProfile(Data):
+    """A creative direction: how the director cuts and the renderer looks, each value explicit."""
+
+    label: str
+    summary: str  # how it differs from the others, as the page shows it
+    director: director.DirectorConfig
+    grade: Grade
+    transition: Transition
+
+
+def _profile(label: str, summary: str, grade: Grade, transition: Transition, **cutting: Any) -> CreativeProfile:
+    effects = cutting.pop("effects", {})
+    config = director.DirectorConfig(**cutting, effects=EffectsConfig(**effects))
+    return CreativeProfile(label=label, summary=summary, director=config, grade=grade, transition=transition)
+
+
+PROFILES: dict[str, CreativeProfile] = {
+    "cinematic": _profile(
+        "Cinematic",
+        "Long, steady shots (1.5 to 5 s, a cut every 8 beats when calm), a dip through black, deep contrast, muted colour.",
+        Grade(contrast=1.12, saturation=0.92, gamma=0.95),
+        Transition(kind="dip", frames=6),
+        min_shot_s=1.5,
+        max_shot_s=5.0,
+        calm_beats=8,
+        lively_beats=4,
+        peak_beats=2,
+        effects={"max_pulses": 0, "max_throughs": 0, "push_scale": 1.04},
+    ),
+    "festival": _profile(
+        "Festival",
+        "Fast cuts on every beat at the peak (0.6 to 2.5 s), zooms through cuts, pulses and a flash at the drop, vivid colour.",
+        Grade(contrast=1.1, saturation=1.25),
+        Transition(),
+        min_shot_s=0.6,
+        max_shot_s=2.5,
+        calm_beats=2,
+        lively_beats=1,
+        peak_beats=1,
+        effects={"max_pulses": 12, "max_throughs": 3},
+    ),
+    "travel": _profile(
+        "Travel",
+        "Even pace (0.8 to 3.5 s), places held long enough to read, bright natural colour, clean cuts.",
+        Grade(brightness=0.02, contrast=1.05, saturation=1.15),
+        Transition(),
+        max_shot_s=3.5,
+        effects={"max_pulses": 4},
+    ),
+    "emotional": _profile(
+        "Emotional",
+        "Slow shots (1.2 to 6 s), half-speed at the drop, soft dips, gentle low-contrast colour, no flash or pulses.",
+        Grade(contrast=0.95, saturation=0.9, gamma=1.05),
+        Transition(kind="dip", frames=10),
+        min_shot_s=1.2,
+        max_shot_s=6.0,
+        calm_beats=8,
+        lively_beats=4,
+        peak_beats=2,
+        effects={"max_pulses": 0, "max_throughs": 0, "slow_beats": 4},
+    ),
+    "commercial": _profile(
+        "Commercial",
+        "Punchy and tight (0.6 to 2 s), strong contrast and colour, zooms on the downbeats, clean cuts.",
+        Grade(contrast=1.15, saturation=1.15),
+        Transition(),
+        min_shot_s=0.6,
+        max_shot_s=2.0,
+        calm_beats=2,
+        lively_beats=2,
+        peak_beats=1,
+        effects={"max_throughs": 2, "max_pulses": 6},
+    ),
+}
+
+
+class ProductionRequest(Data):
+    """What to make of a project: the creative direction, length, frame, engine and soundtrack. `soundtrack` is a
+    sound file of the project, or `auto`: its longest sound file, else its longest video with sound."""
+
+    project: str
+    profile: Literal["cinematic", "festival", "travel", "emotional", "commercial"] = "festival"
+    duration_s: int = Field(default=30, ge=5, le=120)
+    aspect: Literal["9:16", "1:1", "4:5", "16:9"] = "9:16"
+    engine: Engine = "local"
+    soundtrack: str = "auto"
+    output: Literal["preview", "final"] = "final"
+    title: str | None = Field(default=None, max_length=80)
+
+    @property
+    def summary(self) -> str:
+        return f"{PROFILES[self.profile].label} · {self.duration_s}s · {self.aspect}"
+
+
+def stage_key(stage: str, *parts: Any) -> str:
+    text = json.dumps([VERSION, stage, *parts], sort_keys=True, separators=(",", ":"), default=str)
+    return hashlib.sha256(text.encode()).hexdigest()[:16]
+
+
+class Productions:
+    """The production jobs' one runner, over Montage and the job runtime."""
+
+    def __init__(self, montage: MontageService, poll_s: float | None = None) -> None:
+        self.montage, self.poll_s = montage, poll_s or POLL_S
+
+    @property
+    def jobs(self):
+        return self.montage.jobs
+
+    def resume(self) -> None:
+        """Follow every production Studio left unfinished, from its last checkpoint."""
+        for job in self.jobs.store.unfinished():
+            if job.provider == "production":
+                self.jobs.follow(job.id, self.run)
+
+    async def submit(self, request: ProductionRequest) -> Job:
+        """A production job for `request`; while one for the same request is unfinished, that one."""
+        project = self.montage.project(request.project)
+        prompt = request.model_dump(mode="json")
+        for job in self.jobs.store.unfinished():
+            if job.provider == "production" and job.prompt == prompt:
+                return job
+        name = f"{project.name or 'Montage'} · {request.summary}"
+        job = Job(provider="production", model=name, prompt=prompt, parameters={"project": project.id, **_shown(request)})
+        job = await self.jobs.put(job)
+        self.jobs.follow(job.id, self.run)
+        return job
+
+    async def run(self, job_id: str) -> None:
+        """Each stage after the job's last checkpoint, in order; a stage that cannot go on fails the job with why."""
+        job = self.jobs.get(job_id)
+        if job.finished:
+            return
+        request = ProductionRequest.model_validate(job.prompt)
+        steps: dict[str, Callable[[Job, ProductionRequest], Awaitable[tuple[str, dict[str, Any]]]]] = {
+            "import": self._import,
+            "analysis": self._analysis,
+            "soundtrack": self._soundtrack,
+            "direction": self._direction,
+            "render": self._render,
+        }
+        try:
+            if job.state == "queued":
+                job = await self.jobs.move(job, "submitted", submitted_at=now())
+            if job.state == "submitted":
+                job = await self.jobs.move(job, "running", started_at=now())
+            for index, stage in enumerate(STAGES):
+                job = self.jobs.get(job_id)
+                if (done := _checkpoint(job, stage)) is not None and done.state == "done":
+                    continue
+                self._report(job, stage, index, "Starting")
+                key, result = await steps[stage](job, request)
+                job = await self._checkpoint(job, Checkpoint(stage=stage, key=key, state="done", result=result))
+                log.info("production %s: %s done", job_id, stage)
+        except ProductionFailed as error:
+            log.warning("production %s failed: %s", job_id, error)
+            await self.jobs.move(self.jobs.get(job_id), "failed", error=str(error))
+            return
+        except Exception as error:  # a Montage refusal or a Studio defect: never left running with nobody following
+            log.exception("production %s failed", job_id)
+            await self.jobs.move(self.jobs.get(job_id), "failed", error=str(error) or type(error).__name__)
+            return
+        job = self.jobs.get(job_id)
+        render = _checkpoint(job, "render").result
+        await self.jobs.move(job, "succeeded", assets=self.jobs.get(render["job"]).assets)
+
+    # Stages
+
+    async def _import(self, job: Job, request: ProductionRequest) -> tuple[str, dict[str, Any]]:
+        """Every non-empty file of the collection verified in the library and described (Import once, as the page
+        asks)."""
+        project = self.montage.project(request.project)
+        if project.import_requested_at is None:
+            self.montage.request_import(project.id)
+        while True:
+            view = self.montage.view(self.montage.project(project.id))
+            wanted = [item for item in view["media"] if item["bytes"] > 0]
+            if view["state"] == "complete" and all(item["info"] is not None for item in wanted):  # each one described
+                media = {item["id"]: item["bytes"] for item in wanted}
+                return stage_key("import", media), {"media": media}
+            if view["state"] == "detached" and view["import_requested_at"] is None:
+                raise ProductionFailed("The receiver no longer holds this collection: paste its link again.")
+            done = sum(item["state"] == "verified" for item in wanted)
+            waiting = view["state"] in ("detached", "unavailable")
+            label = "Waiting for the Portalis receiver" if waiting else f"Receiving {done} of {len(wanted)} files"
+            self._report(job, "import", 0, label, view["progress"]["fraction"])
+            await asyncio.sleep(self.poll_s)
+
+    async def _analysis(self, job: Job, request: ProductionRequest) -> tuple[str, dict[str, Any]]:
+        """Every verified picture and sound file analysed; a file already analysed is kept as it is. A file that
+        fails is left out with why; with no footage at all, the production stops."""
+        await self.montage.analyze(request.project)
+        while True:
+            items = self.montage.view(self.montage.project(request.project))["media"]
+            analyses = {item["id"]: item["analysis"] for item in items if item["analysis"] is not None}
+            pending = [a for a in analyses.values() if a["state"] not in ("succeeded", "failed", "unsupported")]
+            if not pending:
+                break
+            finished = len(analyses) - len(pending)
+            self._report(job, "analysis", 1, f"Analysing {finished + 1} of {len(analyses)} files", finished / len(analyses))
+            await asyncio.sleep(self.poll_s)
+        names = {item["id"]: item["name"] for item in items}
+        jobs = {media_id: analysis.get("job") for media_id, analysis in analyses.items()}
+        left_out = [
+            {"media": media_id, "name": names[media_id], "reason": analysis.get("error") or analysis["state"]}
+            for media_id, analysis in analyses.items()
+            if analysis["state"] != "succeeded"
+        ]
+        footage = [
+            item
+            for item in items
+            if (item["info"] or {}).get("kind") in ("video", "image") and (item["analysis"] or {}).get("state") == "succeeded"
+        ]
+        if not footage:
+            raise ProductionFailed("No picture of this collection could be analysed: " + _reasons(left_out))
+        config = self.jobs.analyzer.config.model_dump(mode="json")
+        return stage_key("analysis", config, jobs), {"jobs": jobs, "left_out": left_out}
+
+    async def _soundtrack(self, job: Job, request: ProductionRequest) -> tuple[str, dict[str, Any]]:
+        """The music: the one asked for, or the project's longest sound file, else its longest video with sound."""
+        items = [
+            item for item in self.montage.view(self.montage.project(request.project))["media"] if item["state"] == "verified"
+        ]
+        if request.soundtrack != "auto":
+            chosen = next((item for item in items if item["id"] == request.soundtrack), None)
+            if chosen is None:
+                raise ProductionFailed(f"No verified file {request.soundtrack} in this project to use as the soundtrack.")
+            reason = "chosen"
+        else:
+            chosen, reason = _music(items, request.duration_s)
+            if chosen is None:
+                raise ProductionFailed("No sound to cut to: share a music file in the collection or choose a soundtrack.")
+        result = {"media": chosen["id"], "name": chosen["name"], "reason": reason}
+        return stage_key("soundtrack", request.soundtrack, chosen["id"], chosen["bytes"]), result
+
+    async def _direction(self, job: Job, request: ProductionRequest) -> tuple[str, dict[str, Any]]:
+        """The plan, directed by the profile's rules; the same inputs find the revision they made before."""
+        from .montage import DirectRequest, TimelineRefused
+
+        music = _checkpoint(job, "soundtrack").result["media"]
+        width, height = ASPECTS[request.aspect]
+        config = PROFILES[request.profile].director
+        target = director.Target(width=width, height=height, duration_s=request.duration_s)
+        fallback = None
+        try:
+            saved, _ = await self.montage.direct(
+                request.project, DirectRequest(soundtrack=music, target=target, title=request.title, config=config)
+            )
+        except TimelineRefused as error:
+            shorter = self._shorter(request, music)
+            if shorter is None:
+                raise ProductionFailed(f"The montage cannot be planned: {error}") from None
+            fallback = {"stage": "direction", "reason": str(error), "duration_s": shorter}
+            target = target.model_copy(update={"duration_s": shorter})
+            saved, _ = await self.montage.direct(
+                request.project, DirectRequest(soundtrack=music, target=target, title=request.title, config=config)
+            )
+        timeline = saved.timeline
+        result = {
+            "revision": saved.revision,
+            "key": timeline.provenance.key,
+            "clips": len(timeline.video),
+            "fallback": fallback,
+        }
+        return stage_key("direction", timeline.provenance.key), result
+
+    def _shorter(self, request: ProductionRequest, music: str) -> int | None:
+        """The longest whole-second montage the soundtrack's own length allows, for a soundtrack shorter than asked."""
+        item = self.montage.store.medium(music)
+        length = item.info.duration_s if item and item.info else None
+        return int(length) - 1 if length and 5 <= int(length) - 1 < request.duration_s else None
+
+    async def _render(self, job: Job, request: ProductionRequest) -> tuple[str, dict[str, Any]]:
+        """The plan rendered: an identical render that already succeeded is the result; otherwise one render job,
+        recorded before it is waited for, so a restart follows it instead of starting another."""
+        revision = _checkpoint(job, "direction").result["revision"]
+        profile = PROFILES[request.profile]
+        render = RenderRequest(
+            revision=revision,
+            profile=request.output,
+            grade=profile.grade,
+            transition=profile.transition,
+            generated=bridges.GeneratedTransition() if request.engine == "local" else None,
+        )
+        started = _checkpoint(job, "render")
+        child = self.jobs.store.get(started.result["job"]) if started else None
+        if child is None or child.state in ("failed", "interrupted", "cancelled"):
+            child = self._rendered(request.project, render) or await self.montage.render(request.project, render)
+            job = await self._checkpoint(
+                job,
+                Checkpoint(stage="render", key=stage_key("render", child.prompt), state="started", result={"job": child.id}),
+            )
+        while not (child := self.jobs.get(child.id)).finished:
+            progress = self.jobs.view(child)["progress"] or {}
+            fraction = progress["done"] / progress["total"] if progress.get("total") else None
+            self._report(job, "render", 4, progress.get("label") or "Rendering", fraction)
+            await asyncio.sleep(self.poll_s)
+        if child.state != "succeeded":
+            raise ProductionFailed(f"The render {child.state}: {child.error or 'no reason given'}")
+        record = json.loads(self.jobs.asset(child.id, 1)[0].read_text())
+        video = child.assets[0]
+        bridge = record.get("generated_transition")
+        result = {
+            "job": child.id,
+            "file": video.path,
+            "sha256": video.sha256,
+            "bytes": video.size,
+            "units": record["units"],
+            "generated": {"status": bridge.get("status"), "reason": bridge.get("reason")} if isinstance(bridge, dict) else None,
+        }
+        return stage_key("render", child.prompt), result
+
+    def _rendered(self, project_id: str, request: RenderRequest) -> Job | None:
+        """A render of exactly this request that succeeded and whose files are still there."""
+        wanted = request.model_dump(mode="json", exclude={"revision"})
+        for job in self.jobs.store.renders(project_id):
+            same = job.prompt.get("revision") == request.revision and all(job.prompt.get(k) == v for k, v in wanted.items())
+            if same and job.state == "succeeded" and len(job.assets) >= 2:
+                try:
+                    self.jobs.asset(job.id, 0)
+                except Exception:  # its file is gone or changed: render again
+                    continue
+                return job
+        return None
+
+    # Records
+
+    async def _checkpoint(self, job: Job, checkpoint: Checkpoint) -> Job:
+        kept = [entry for entry in self.jobs.get(job.id).checkpoints if entry.stage != checkpoint.stage]
+        return await self.jobs.move(job, job.state, checkpoints=[*kept, checkpoint])
+
+    def _report(self, job: Job, stage: str, index: int, label: str, fraction: float | None = None) -> None:
+        value = None if fraction is None else round(fraction * 100)
+        progress = Progress(node=stage, label=label, value=value, max=100 if value is not None else None)
+        self.jobs.report(job, progress.model_copy(update={"done": index, "total": len(STAGES)}))
+
+
+def _checkpoint(job: Job, stage: str) -> Checkpoint | None:
+    return next((entry for entry in job.checkpoints if entry.stage == stage), None)
+
+
+def _shown(request: ProductionRequest) -> dict[str, Any]:
+    return {"profile": request.profile, "summary": request.summary, "engine": request.engine}
+
+
+def _reasons(left_out: list[dict[str, Any]]) -> str:
+    return "; ".join(f"{entry['name']}: {entry['reason']}" for entry in left_out[:5]) or "nothing to analyse"
+
+
+def _music(items: list[dict[str, Any]], duration_s: int) -> tuple[dict[str, Any] | None, str]:
+    """The project's longest sound file, else its longest video with sound, each by its decoded duration."""
+
+    def length(item: dict[str, Any]) -> float:
+        return (item.get("info") or {}).get("duration_s") or 0.0
+
+    def sounds(item: dict[str, Any]) -> bool:
+        analysis = item.get("analysis") or {}
+        return analysis.get("state") == "succeeded" and analysis.get("silent") is False
+
+    audio = [item for item in items if (item.get("info") or {}).get("kind") == "audio"]
+    if audio:
+        return max(audio, key=length), "the longest sound file of the collection"
+    videos = [item for item in items if (item.get("info") or {}).get("kind") == "video" and sounds(item)]
+    if videos:
+        best = max(videos, key=length)
+        note = "" if length(best) >= duration_s else f" (shorter than {duration_s} s)"
+        return best, f"no sound file: the sound of the longest video with sound{note}"
+    return None, "no sound"

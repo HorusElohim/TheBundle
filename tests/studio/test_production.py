@@ -1,0 +1,191 @@
+# Copyright 2026 HorusElohim
+#
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+
+"""One-click production through the shipped site: a pasted link made into a finished montage by one job, with the
+real FFmpeg; an alternative reuses the analyses; a restart resumes after the last checkpoint without a second job."""
+
+import io
+
+import pytest
+from test_analysis import KEY, LINK, MODEL, FakeComfy, studio
+from test_montage import ffmpeg, ready, until
+from test_render import _probe, _sources
+
+from bundle.studio import production
+
+STAGES = list(production.STAGES)
+
+
+@pytest.fixture(autouse=True)
+def quick(monkeypatch):
+    monkeypatch.setattr(production, "POLL_S", 0.05)
+
+
+def _files(folder) -> dict[str, bytes]:
+    """Two clips with sound, a 6 s music file and, where pillow-heif is installed, an iPhone-style HEIC still."""
+    files = _sources(folder)
+    try:
+        import pillow_heif
+        from PIL import Image
+    except ImportError:
+        return files
+    encoded = io.BytesIO()
+    pillow_heif.from_pillow(Image.new("RGB", (180, 320), (30, 90, 200))).save(encoded, quality=90)
+    return {**files, "IMG_0001.HEIC": encoded.getvalue()}
+
+
+def _produce(app, **body) -> dict:
+    answer = app.post("/api/montage/productions", json=body)
+    assert answer.status_code == 202, answer.text
+    return answer.json()
+
+
+def _delivered(app, receiver, job_id: str, count: int) -> None:
+    """The receiver verifies each file once the production asked for the import."""
+    project = until(lambda: app.get(f"/api/jobs/{job_id}").json(), lambda job: job["parameters"].get("project"))
+    project_id = project["parameters"]["project"]
+    until(lambda: app.get(f"/api/montage/projects/{project_id}").json(), lambda view: view["import_requested_at"])
+    until(
+        lambda: app.get(f"/api/montage/projects/{project_id}").json(),
+        lambda view: view["phase"] in ("download_requested", "downloading"),
+    )
+    for entry in range(count):
+        receiver.complete(KEY, entry)
+
+
+def _finished(app, job_id: str, timeout_s: float = 240) -> dict:
+    return until(lambda: app.get(f"/api/jobs/{job_id}").json(), lambda job: job["state"] in {"succeeded", "failed"}, timeout_s)
+
+
+def _jobs(app, provider: str) -> list[dict]:
+    return [job for job in app.get("/api/jobs").json() if job["provider"] == provider]
+
+
+@ffmpeg
+def test_one_link_makes_a_playable_montage_and_an_alternative_reuses_every_analysis(tmp_path, receiver):
+    files = _files(tmp_path / "originals")
+    receiver.offer(KEY, files, LINK)
+    comfy = FakeComfy(tmp_path / "comfy-output", [MODEL])
+    try:
+        with studio(tmp_path, comfy.port, receiver) as app:
+            ready(app)
+            options = app.get("/api/montage/production").json()
+            assert set(options["profiles"]) == {"cinematic", "festival", "travel", "emotional", "commercial"}
+            assert options["defaults"]["engine"] == "local" and options["stages"] == STAGES
+            job = _produce(app, link=LINK, name="Fixtures", profile="festival", duration_s=15, aspect="9:16")
+            receiver.reveal(KEY)
+            _delivered(app, receiver, job["id"], len(files))
+            first = _finished(app, job["id"])
+            project_id = first["parameters"]["project"]
+            analyses = {j["id"] for j in _jobs(app, "analysis")}
+            again = _produce(app, project=project_id, profile="festival", duration_s=15, aspect="9:16")
+            repeated = _finished(app, again["id"])
+            other = _produce(app, project=project_id, profile="cinematic", duration_s=5, aspect="1:1", engine="conventional")
+            alternative = _finished(app, other["id"])
+            after = {j["id"] for j in _jobs(app, "analysis")}
+            renders = _jobs(app, "render")
+            listed = app.get(f"/api/montage/projects/{project_id}/productions").json()
+            video = app.get(f"/api/jobs/{first['id']}/assets/0")
+    finally:
+        comfy.stop()
+    assert first["state"] == "succeeded", first["error"]
+    assert first["parameters"]["summary"] == "Festival · 15s · 9:16"
+    stages = {entry["stage"]: entry for entry in first["checkpoints"]}
+    assert list(stages) == STAGES and all(entry["state"] == "done" and entry["key"] for entry in stages.values())
+    assert stages["soundtrack"]["result"]["name"] == "score.m4a"
+    fallback = stages["direction"]["result"]["fallback"]  # a 6 s soundtrack cannot carry 15 s: the montage is shorter
+    assert fallback["duration_s"] == 5 and "shorter than the 15 s montage" in fallback["reason"]
+    generated = stages["render"]["result"]["generated"]  # no local model here: the plain cut, with why
+    assert generated["status"] == "fallback" and generated["reason"]
+    assert video.status_code == 200 and first["assets"][0]["sha256"] == stages["render"]["result"]["sha256"]
+    out = tmp_path / "studio" / "renders" / first["assets"][0]["path"]
+    facts = _probe(out)
+    picture = next(s for s in facts["streams"] if s["codec_type"] == "video")
+    assert (picture["codec_name"], picture["width"], picture["height"]) == ("h264", 1080, 1920)
+    assert abs(float(facts["format"]["duration"]) - 5) < 0.1
+    if "IMG_0001.HEIC" in files:  # the HEIC still was analysed, so the director could cast it
+        assert all(entry["name"] != "IMG_0001.HEIC" for entry in stages["analysis"]["result"]["left_out"])
+    assert (
+        repeated["state"] == "succeeded" and repeated["checkpoints"][-1]["result"]["job"] == stages["render"]["result"]["job"]
+    )
+    assert alternative["state"] == "succeeded", alternative["error"]
+    assert after == analyses  # neither the repeat nor the alternative analysed anything again
+    assert alternative["checkpoints"][1]["result"]["jobs"] == stages["analysis"]["result"]["jobs"]
+    assert alternative["checkpoints"][3]["result"]["revision"] != stages["direction"]["result"]["revision"]
+    assert len(renders) == 2 and alternative["checkpoints"][4]["result"]["generated"] is None
+    assert [job["id"] for job in listed] == [other["id"], again["id"], job["id"]]
+
+
+@ffmpeg
+def test_a_restart_resumes_after_the_last_checkpoint_without_a_second_job_or_export(tmp_path, receiver):
+    files = _sources(tmp_path / "originals")
+    receiver.offer(KEY, files, LINK)
+    comfy = FakeComfy(tmp_path / "comfy-output", [MODEL])
+    try:
+        with studio(tmp_path, comfy.port, receiver) as app:
+            ready(app)
+            job = _produce(app, link=LINK, profile="travel", duration_s=5, engine="conventional")
+            receiver.reveal(KEY)
+            _delivered(app, receiver, job["id"], len(files))
+            started = until(
+                lambda: app.get(f"/api/jobs/{job['id']}").json(),
+                lambda j: any(c["stage"] == "render" for c in j["checkpoints"]),
+                120,
+            )
+            render_id = started["checkpoints"][-1]["result"]["job"]
+            stopped_while = app.get(f"/api/jobs/{render_id}").json()["state"]
+        before = {c["stage"]: c for c in started["checkpoints"]}
+        with studio(tmp_path, comfy.port, receiver) as app:  # Studio restarted mid-render
+            receiver.restart()
+            ready(app)
+            resumed = _finished(app, job["id"])
+            renders = _jobs(app, "render")
+            productions = _jobs(app, "production")
+    finally:
+        comfy.stop()
+    assert stopped_while in {"queued", "submitted", "running"}  # interrupted after direction, inside the render stage
+    assert resumed["state"] == "succeeded", resumed["error"]
+    after = {c["stage"]: c for c in resumed["checkpoints"]}
+    for stage in ("import", "analysis", "soundtrack", "direction"):  # no valid stage ran again
+        assert after[stage] == before[stage]
+    assert after["render"]["result"]["job"] == render_id and [r["id"] for r in renders] == [render_id]
+    assert len(productions) == 1 and len(_jobs_of(tmp_path)) == 1
+
+
+def _jobs_of(tmp_path) -> list:
+    """The published montages on disk: one per render job."""
+    return sorted((tmp_path / "studio" / "renders").glob("*/montage-*.mp4"))
+
+
+@ffmpeg
+def test_a_collection_without_sound_fails_readably_after_its_analysis(tmp_path, receiver):
+    files = {name: data for name, data in _sources(tmp_path / "originals").items() if name != "score.m4a"}
+    receiver.offer(KEY, files, LINK)
+    comfy = FakeComfy(tmp_path / "comfy-output", [MODEL])
+    try:
+        with studio(tmp_path, comfy.port, receiver) as app:
+            ready(app)
+            job = _produce(app, link=LINK, profile="emotional", duration_s=30, soundtrack="nothing-here")
+            receiver.reveal(KEY)
+            _delivered(app, receiver, job["id"], len(files))
+            failed = _finished(app, job["id"])
+    finally:
+        comfy.stop()
+    assert failed["state"] == "failed" and "No verified file nothing-here" in failed["error"]
+    assert [c["stage"] for c in failed["checkpoints"]] == ["import", "analysis"]

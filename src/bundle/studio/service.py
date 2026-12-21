@@ -272,15 +272,17 @@ class JobService:
         for job in self.store.unfinished():
             if job.provider == "higgsfield":
                 if job.state != "awaiting_approval":
-                    self._follow(job.id, self._follow_paid)
+                    self.follow(job.id, self._follow_paid)
             elif job.provider == "download":
-                self._follow(job.id, self._install)
+                self.follow(job.id, self._install)
             elif job.provider == "analysis":
-                self._follow(job.id, self._analyse)
+                self.follow(job.id, self._analyse)
             elif job.provider == "render":
-                self._follow(job.id, self._render)
+                self.follow(job.id, self._render)
+            elif job.provider == "production":
+                continue  # Montage resumes it, once it runs (`Productions.resume`)
             elif job.provider_job_id is None:
-                await self._move(job, "interrupted", error=LOST_BY_STUDIO)
+                await self.move(job, "interrupted", error=LOST_BY_STUDIO)
             else:
                 self._active[job.provider_job_id] = job.id
         self._ensure_monitor()
@@ -372,7 +374,7 @@ class JobService:
             submitted_at=queued_at,
         )
         log.info("job %s: prompt %s queued in ComfyUI by another client", job.id, queued.prompt_id)
-        job = await self._move(job, state)
+        job = await self.move(job, state)
         for message in self._early.pop(queued.prompt_id, ()):
             await self._on_message(message)
         return self.get(job.id)
@@ -383,11 +385,11 @@ class JobService:
             self._active.pop(prompt_id, None)
         elif prompt_id in queue.running:
             if job.state != "running":
-                await self._move(job, "running")
+                await self.move(job, "running")
         elif prompt_id not in queue.pending:
             # Off the queue: ComfyUI wrote its history entry in the same step, so a missing one means it was lost.
             entry = await self.comfy.history(prompt_id)
-            await (self._apply_history(job, entry) if entry else self._move(job, "interrupted", error=LOST_BY_COMFY))
+            await (self._apply_history(job, entry) if entry else self.move(job, "interrupted", error=LOST_BY_COMFY))
 
     async def _settle(self, prompt_id: str) -> None:
         """After ComfyUI reports the end of a prompt, wait briefly for the history entry it writes next."""
@@ -408,15 +410,15 @@ class JobService:
             finished = _from_ms(messages["execution_interrupted"].get("timestamp"))
             state: JobState = "cancelled" if job.cancel_requested else "interrupted"
             error = None if job.cancel_requested else "Interrupted in ComfyUI."
-            return await self._move(job, state, finished_at=finished, error=error, **times)
+            return await self.move(job, state, finished_at=finished, error=error, **times)
         if status.get("status_str") == "error":
             failure = messages.get("execution_error", {})
             finished = _from_ms(failure.get("timestamp"))
-            return await self._move(job, "failed", finished_at=finished, error=_error_text(failure), **times)
+            return await self.move(job, "failed", finished_at=finished, error=_error_text(failure), **times)
         if status.get("completed"):
             finished = _from_ms(messages.get("execution_success", {}).get("timestamp"))
             assets = await asyncio.to_thread(reference_outputs, self.output_root, entry.get("outputs", {}))
-            return await self._move(job, "succeeded", finished_at=finished, assets=assets, **times)
+            return await self.move(job, "succeeded", finished_at=finished, assets=assets, **times)
         return job
 
     async def _on_message(self, message: dict[str, Any]) -> None:
@@ -426,7 +428,7 @@ class JobService:
         prompt_id = data["prompt_id"]
         if kind == "execution_start" and job.started_at is None:
             # The queue may have shown it running first; ComfyUI's own start time arrives only here.
-            await self._move(job, "running", started_at=_from_ms(data.get("timestamp")))
+            await self.move(job, "running", started_at=_from_ms(data.get("timestamp")))
         elif kind == "executing" and isinstance(data.get("node"), str):
             self._set_progress(job, data["node"], None, None)
         elif kind == "progress" and isinstance(data.get("node"), str):
@@ -480,7 +482,7 @@ class JobService:
     def _job(self, job_id: str | None) -> Job | None:
         return self.store.get(job_id) if job_id else None
 
-    async def _move(self, job: Job, state: JobState, **changes: Any) -> Job:
+    async def move(self, job: Job, state: JobState, **changes: Any) -> Job:
         async with self._lock:
             current = self.store.get(job.id) or job
             if current.finished:
@@ -494,6 +496,15 @@ class JobService:
             self._active[moved.provider_job_id] = moved.id
         self._publish(moved)
         return moved
+
+    def report(self, job: Job, progress: Progress) -> None:
+        """Where a job Studio itself runs stands now, told to every watcher; never stored."""
+        self._progress[job.id] = progress
+        self._publish(job)
+
+    async def put(self, job: Job) -> Job:
+        self._publish(self.store.put(job))
+        return job
 
     def view(self, job: Job) -> dict[str, Any]:
         progress = self._progress.get(job.id)
@@ -567,6 +578,8 @@ class JobService:
             return await self.analyze(job.prompt["media"], job.prompt["path"], job.prompt["name"])
         if job.provider == "render":
             return await self.render(job.prompt, job.model)
+        if job.provider == "production":
+            raise JobConflict("Produce it again from its project on the Montage page: finished stages are reused.")
         if job.parameters.get("bridge_key"):
             raise JobConflict("Re-run the montage render to reuse or regenerate this transition.")
         requested = copy.deepcopy(job.prompt)
@@ -601,8 +614,8 @@ class JobService:
         try:
             prompt_id = await self.comfy.submit(job.prompt, job.graph)
         except (ComfyRejected, ComfyUnavailable) as error:
-            return await self._move(job, "failed", error=str(error))
-        job = await self._move(job, "submitted", provider_job_id=prompt_id, submitted_at=now())
+            return await self.move(job, "failed", error=str(error))
+        job = await self.move(job, "submitted", provider_job_id=prompt_id, submitted_at=now())
         self._ensure_monitor()
         return job
 
@@ -613,17 +626,17 @@ class JobService:
             raise JobConflict(f"Job {job_id} already ended: {job.state}")
         if job.provider == "higgsfield":
             return await self._cancel_paid(job)
-        if job.provider in ("download", "analysis", "render"):
+        if job.provider in ("download", "analysis", "render", "production"):
             return await self._cancel_follower(job)
         if job.provider_job_id is None:
-            return await self._move(job, "cancelled")
+            return await self.move(job, "cancelled")
         try:
             queue = await self.comfy.queue()
             if job.provider_job_id in queue.pending:
                 await self.comfy.delete_queued(job.provider_job_id)
-                return await self._move(job, "cancelled")
+                return await self.move(job, "cancelled")
             if job.provider_job_id in queue.running:
-                job = await self._move(job, job.state, cancel_requested=True)
+                job = await self.move(job, job.state, cancel_requested=True)
                 await self.comfy.interrupt(job.provider_job_id)
                 return job
             await self._reconcile_one(job.provider_job_id, queue)
@@ -661,11 +674,11 @@ class JobService:
         return path, asset
 
     def _asset_root(self, job: Job) -> Path | None:
-        """Where a job's outputs are: an analysis' and a render's in their own folders, every other job's in ComfyUI's
-        output folder."""
+        """Where a job's outputs are: an analysis' and a render's in their own folders (a production's are its render's),
+        every other job's in ComfyUI's output folder."""
         if job.provider == "analysis":
             return self.analyzer.root if self.analyzer else None
-        if job.provider == "render":
+        if job.provider in ("render", "production"):
             return self.renderer.root if self.renderer else None
         return self.output_root
 
@@ -684,7 +697,7 @@ class JobService:
         request = {"media": media, "path": path, "name": name, "config": self.analyzer.config.model_dump(mode="json")}
         job = Job(provider="analysis", model=name, prompt=request, parameters={"media": media})
         self._publish(self.store.put(job))
-        self._follow(job.id, self._analyse)
+        self.follow(job.id, self._analyse)
         return job
 
     async def _analyse(self, job_id: str) -> None:
@@ -699,9 +712,9 @@ class JobService:
                 if source is None or not source.is_file():
                     raise AnalysisError(f"{job.prompt['name']} is no longer where the receiver verified it")
                 if job.state == "queued":
-                    job = await self._move(job, "submitted", submitted_at=now())
+                    job = await self.move(job, "submitted", submitted_at=now())
                 if job.state == "submitted":
-                    job = await self._move(job, "running", started_at=now())
+                    job = await self.move(job, "running", started_at=now())
 
                 def report(stage: str, value: int | None, maximum: int | None) -> None:
                     self._progress[job_id] = Progress(node=stage, label=stage.capitalize(), value=value, max=maximum)
@@ -711,14 +724,14 @@ class JobService:
                 assets = await self._analysis_assets(manifest, path)
             except (AnalysisError, OSError) as error:
                 log.warning("analysis %s of %s failed: %s", job_id, job.prompt.get("name"), error)
-                await self._move(job, "failed", error=str(error))
+                await self.move(job, "failed", error=str(error))
                 return
             except Exception as error:  # not cancellation (a BaseException): Studio stopping still leaves it to resume
                 log.exception("analysis %s of %s failed unexpectedly", job_id, job.prompt.get("name"))
-                await self._move(job, "failed", error=f"Studio could not analyse this file ({type(error).__name__}: {error})")
+                await self.move(job, "failed", error=f"Studio could not analyse this file ({type(error).__name__}: {error})")
                 return
             log.info("analysis %s of %s: %d scenes", job_id, job.prompt["name"], len(manifest.scenes))
-            await self._move(job, "succeeded", assets=assets)
+            await self.move(job, "succeeded", assets=assets)
 
     async def _analysis_assets(self, manifest: Manifest, path: Path) -> list[Asset]:
         """The analysis job's outputs: the source manifest, then the proxy when there is one."""
@@ -752,7 +765,7 @@ class JobService:
         parameters = {name: request[name] for name in ("project", "revision", "profile", "acceleration")}
         job = Job(provider="render", model=name, prompt=request, parameters=parameters)
         self._publish(self.store.put(job))
-        self._follow(job.id, self._render)
+        self.follow(job.id, self._render)
         return job
 
     async def _render(self, job_id: str) -> None:
@@ -764,9 +777,9 @@ class JobService:
                 return
             try:
                 if job.state == "queued":
-                    job = await self._move(job, "submitted", submitted_at=now())
+                    job = await self.move(job, "submitted", submitted_at=now())
                 if job.state == "submitted":
-                    job = await self._move(job, "running", started_at=now())
+                    job = await self.move(job, "running", started_at=now())
 
                 def report(label: str, done: int, total: int, value: int | None, maximum: int | None) -> None:
                     self._progress[job_id] = Progress(
@@ -779,13 +792,13 @@ class JobService:
                 assets = [await asyncio.to_thread(reference, root, file.relative_to(root).as_posix()) for file in files]
             except (RenderError, OSError) as error:
                 log.warning("render %s of %s failed: %s", job_id, job.model, error)
-                await self._move(job, "failed", error=str(error))
+                await self.move(job, "failed", error=str(error))
                 return
             except Exception as error:  # not cancellation (a BaseException): Studio stopping still leaves it to resume
                 log.exception("render %s of %s failed unexpectedly", job_id, job.model)
-                await self._move(job, "failed", error=f"Studio could not render this montage ({type(error).__name__}: {error})")
+                await self.move(job, "failed", error=f"Studio could not render this montage ({type(error).__name__}: {error})")
                 return
-            await self._move(job, "succeeded", assets=[asset for asset in assets if asset is not None])
+            await self.move(job, "succeeded", assets=[asset for asset in assets if asset is not None])
 
     async def _generate_bridge(
         self,
@@ -927,7 +940,7 @@ class JobService:
                 try:
                     entry = await self.comfy.history(child.provider_job_id)
                 except UnreadableHistory as error:
-                    return await self._move(child, "failed", error=str(error))
+                    return await self.move(child, "failed", error=str(error))
                 if entry and (updated := await self._apply_history(child, entry)).finished:
                     return updated
             await asyncio.sleep(HISTORY_RETRY_S)
@@ -977,7 +990,7 @@ class JobService:
         job = self.get(job_id)
         if job.state != "awaiting_approval":
             raise JobConflict(f"Job {job_id} is not awaiting approval: {job.state}")
-        return await self._move(job, job.state, quote=await self._estimate(job.model, job.prompt))
+        return await self.move(job, job.state, quote=await self._estimate(job.model, job.prompt))
 
     async def approve(self, job_id: str, usd: Decimal) -> Job:
         """The owner's approval to spend `usd`, the estimate they were shown. A stale estimate is asked again first,
@@ -1001,10 +1014,10 @@ class JobService:
             job = self.store.reserve(current.moved("queued"), entry)
         log.info("approved paid job %s on %s for $%s", job_id, job.model, entry.usd)
         self._publish(job)
-        self._follow(job_id, self._follow_paid)
+        self.follow(job_id, self._follow_paid)
         return job
 
-    def _follow(self, job_id: str, work: Callable[[str], Awaitable[None]]) -> None:
+    def follow(self, job_id: str, work: Callable[[str], Awaitable[None]]) -> None:
         """Run `work(job_id)` as the job's one follower, until it returns or Studio stops."""
         if job_id not in self._followers:
             task = asyncio.create_task(work(job_id))
@@ -1034,30 +1047,30 @@ class JobService:
         try:
             request_id = await self.higgsfield.submit(job.model, job.prompt, key=job.id)
         except HiggsfieldRejected as error:
-            await self._move(job, "failed", error=str(error))
+            await self.move(job, "failed", error=str(error))
             return
         log.info("paid job %s accepted by Higgsfield as request %s", job.id, request_id)
-        await self._move(job, "submitted", provider_job_id=request_id, submitted_at=now())
+        await self.move(job, "submitted", provider_job_id=request_id, submitted_at=now())
 
     async def _poll(self, job: Job) -> None:
         try:
             status = await self.higgsfield.status(job.provider_job_id)
         except HiggsfieldGone:
-            await self._move(job, "interrupted", error=LOST_BY_HIGGSFIELD)
+            await self.move(job, "interrupted", error=LOST_BY_HIGGSFIELD)
             return
         await self._apply_status(job, status)
 
     async def _apply_status(self, job: Job, status: Status) -> None:
         if status.status == "in_progress" and job.state != "running":
-            await self._move(job, "running", started_at=now())  # Higgsfield reports no times: when Studio saw it
+            await self.move(job, "running", started_at=now())  # Higgsfield reports no times: when Studio saw it
         elif status.status == "completed":
-            await self._move(job, "succeeded", assets=await self._download(job, status.outputs))
+            await self.move(job, "succeeded", assets=await self._download(job, status.outputs))
         elif status.status == "failed":
-            await self._move(job, "failed", error=status.error or "Higgsfield reported the generation failed.")
+            await self.move(job, "failed", error=status.error or "Higgsfield reported the generation failed.")
         elif status.status == "nsfw":
-            await self._move(job, "failed", error=MODERATED)
+            await self.move(job, "failed", error=MODERATED)
         elif status.status == "canceled":
-            await self._move(job, "cancelled")
+            await self.move(job, "cancelled")
 
     async def _download(self, job: Job, urls: list[str]) -> list[Asset]:
         """Fetch each output into `<output root>/higgsfield/<job id>/` while Higgsfield still keeps it. An output
@@ -1079,19 +1092,19 @@ class JobService:
         """Before approval, or while Higgsfield still has it queued: cancelled, and nothing is charged. Once
         Higgsfield started it, it runs to its end."""
         if job.state == "awaiting_approval":
-            return await self._move(job, "cancelled")
+            return await self.move(job, "cancelled")
         if job.provider_job_id is None:
             raise JobConflict("This job is being sent to Higgsfield; cancel it once it is queued there.")
         try:
             cancelled = await self.higgsfield.cancel(job.provider_job_id)
         except HiggsfieldGone:
-            return await self._move(job, "interrupted", error=LOST_BY_HIGGSFIELD)
+            return await self.move(job, "interrupted", error=LOST_BY_HIGGSFIELD)
         except HiggsfieldUnavailable as error:
             raise ProviderUnavailable(str(error)) from None
         if cancelled:
-            return await self._move(job, "cancelled")
+            return await self.move(job, "cancelled")
         if job.state != "running":
-            await self._move(job, "running", started_at=now())
+            await self.move(job, "running", started_at=now())
         raise JobConflict("Higgsfield has started this job; it can no longer be cancelled.")
 
     # Models: the catalog, what the models folder holds, what workflows need, and installs as download jobs
@@ -1169,7 +1182,7 @@ class JobService:
             raise JobConflict(f"{entry.name} is already installed and verified")
         job = Job(provider="download", model=entry.id, prompt={"files": [file.model_dump(mode="json") for file in entry.files]})
         self._publish(self.store.put(job))
-        self._follow(job.id, self._install)
+        self.follow(job.id, self._install)
         return job
 
     async def _install(self, job_id: str) -> None:
@@ -1183,16 +1196,16 @@ class JobService:
                     raise DownloadRejected(f"{job.model} is no longer in the model catalog")
                 todo = await asyncio.to_thread(self._plan, entry)
                 if job.state == "queued":
-                    job = await self._move(job, "submitted", submitted_at=now())
+                    job = await self.move(job, "submitted", submitted_at=now())
                 if job.state == "submitted":
-                    job = await self._move(job, "running", started_at=now())
+                    job = await self.move(job, "running", started_at=now())
                 await self._fetch_files(job, entry, todo)
             except (DownloadRejected, DownloadUnavailable, OSError) as error:
                 log.warning("install %s of %s failed: %s", job_id, job.model, error)
-                await self._move(job, "failed", error=str(error))
+                await self.move(job, "failed", error=str(error))
             else:
                 log.info("installed %s (job %s)", entry.id, job_id)
-                await self._move(job, "succeeded")
+                await self.move(job, "succeeded")
 
     def _plan(self, entry: CatalogEntry) -> list[ModelFile]:
         """The entry's files still to fetch. Refused when another file already holds one of their names (Studio never
@@ -1246,13 +1259,18 @@ class JobService:
         """Stop the download, the analysis or the render at once. What it finished stays (a download's `.part` file, an
         analysis' stage files, a render's verified units), so the next attempt resumes from there."""
         await stop_tasks(self._followers.get(job.id))
+        if job.provider == "production":  # its render, if it started one and it still runs
+            started = [entry.result["job"] for entry in job.checkpoints if entry.state == "started"]
+            for child in filter(None, map(self.store.get, started)):
+                if not child.finished:
+                    await self.cancel(child.id)
         if job.provider == "render":
             for child in self.store.render_children(job.id):
                 try:
                     await self.cancel(child.id)
                 except JobError as error:
                     log.warning("render %s: could not stop its ComfyUI job %s: %s", job.id, child.id, error)
-        return await self._move(job, "cancelled")
+        return await self.move(job, "cancelled")
 
     # Budget
 

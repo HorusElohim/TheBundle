@@ -42,7 +42,7 @@ from bundle.core.data import Data, Field
 from .budget import Budget, LedgerEntry
 
 JobState = Literal["awaiting_approval", "queued", "submitted", "running", "succeeded", "failed", "interrupted", "cancelled"]
-Provider = Literal["comfyui", "higgsfield", "download", "analysis", "render"]
+Provider = Literal["comfyui", "higgsfield", "download", "analysis", "render", "production"]
 Origin = Literal["studio", "comfyui"]  # who queued the job: Studio, or ComfyUI's own page (or a script) on its own
 
 FINAL_STATES: frozenset[str] = frozenset({"succeeded", "failed", "interrupted", "cancelled"})
@@ -105,6 +105,17 @@ class Quote(Data):
     at: datetime
 
 
+class Checkpoint(Data):
+    """A production stage on record: `started` once it started a job of its own (named in `result`), `done` with
+    what it made, under `key`, over the stage's version and the configuration and inputs it read."""
+
+    stage: str
+    key: str | None = None
+    state: Literal["started", "done"]
+    result: dict[str, Any] = Field(default_factory=dict)
+    at: datetime = Field(default_factory=now)
+
+
 class Job(Data):
     id: str = Field(default_factory=lambda: uuid.uuid4().hex)
     workflow: str | None = None
@@ -127,6 +138,7 @@ class Job(Data):
     cancel_requested: bool = False
     error: str | None = None
     assets: list[Asset] = Field(default_factory=list)
+    checkpoints: list[Checkpoint] = Field(default_factory=list)  # a production's stages, in the order they finished
 
     @property
     def finished(self) -> bool:
@@ -229,13 +241,13 @@ class JobStore:
         query = "SELECT record FROM jobs WHERE json_extract(record, '$.shot') = ? ORDER BY created_at"
         return [Job.model_validate_json(row[0]) for row in self._db.execute(query, (shot_id,)).fetchall()]
 
-    def renders(self, project_id: str) -> list[Job]:
-        """The render jobs of Montage project `project_id`, newest first."""
+    def renders(self, project_id: str, provider: Provider = "render") -> list[Job]:
+        """The render (or production) jobs of Montage project `project_id`, newest first."""
         query = (
-            "SELECT record FROM jobs WHERE json_extract(record, '$.provider') = 'render'"
+            "SELECT record FROM jobs WHERE json_extract(record, '$.provider') = ?"
             " AND json_extract(record, '$.parameters.project') = ? ORDER BY created_at DESC"
         )
-        return [Job.model_validate_json(row[0]) for row in self._db.execute(query, (project_id,)).fetchall()]
+        return [Job.model_validate_json(row[0]) for row in self._db.execute(query, (provider, project_id)).fetchall()]
 
     def bridge_attempt(self, key: str) -> Job | None:
         row = self._db.execute(
