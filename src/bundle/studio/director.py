@@ -560,7 +560,7 @@ def _clip(
     used.setdefault(media_id, []).append((source_in, source_out))
     audio = shot.footage.manifest.audio
     gain = config.original_gain_db if audio is not None and not audio.silent and not remapped else None
-    reframe = _reframe(shot.footage, source_in, source_out, slot.length, target, config, held=remapped)
+    reframe = _reframe(shot.footage, source_in, source_out, slot.length, target, config, hold=remapped)
     if match is not None and match >= config.effects.match_min:
         why += f"; a motion-matched cut: its camera move continues the last shot's ({match:.0%})"
     return Clip(
@@ -634,9 +634,9 @@ def _range(
 
 
 def _reframe(
-    item: Footage, source_in: int, source_out: int, length: int, target: Target, config: DirectorConfig, held: bool = False
+    item: Footage, source_in: int, source_out: int, length: int, target: Target, config: DirectorConfig, hold: bool = False
 ) -> Reframe:
-    """The output's frame on the source picture: follow its attention when it is sure, else stay centred; `held` (a clip
+    """The output's frame on the source picture: follow its attention when it is sure, else stay centred; `hold` (a clip
     whose speed changes) keeps the subject's mean place."""
     video = item.manifest.probe.video
     width, height = video.width, video.height  # _shots admits only measured picture sources
@@ -681,9 +681,9 @@ def _reframe(
         reach = config.max_pan * (b - a)
         track.append(float(np.clip(np.clip(value, track[-1] - reach, track[-1] + reach), size / 2, 1 - size / 2)))
     reason = f"follows the subject: {len(sure)} of {len(samples)} samples sure (confidence {confidence:.0%})"
-    if held:
+    if hold:
         reason += "; held through the speed change"
-    if max(track) - min(track) <= config.still_tolerance or still or held:
+    if max(track) - min(track) <= config.still_tolerance or still or hold:
         return Reframe(mode="tracked", confidence=confidence, keyframes=[crop(0, float(np.mean(track)))], reason=reason)
     keys = sorted({*range(0, length, max(1, ticks(config.keyframe_s))), length})
     keyframes = [crop(t, float(np.interp(seconds(t), times, track))) for t in keys]

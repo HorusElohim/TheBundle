@@ -33,7 +33,7 @@ from test_moments import footage
 from test_montage import ffmpeg
 
 from bundle.studio import render
-from bundle.studio.analysis import AudioSignals, AudioStream
+from bundle.studio.analysis import Attention, AudioSignals, AudioStream, Glance
 from bundle.studio.director import DirectorConfig, Target, direct, soundtrack_asset
 from bundle.studio.effects import EffectsConfig
 from bundle.studio.moments import rank
@@ -56,6 +56,9 @@ def moving(media_id: str, scenes: list, fps: float = 30.0, size: tuple[int, int]
     item.manifest.audio = AudioSignals(rate=16000, window_s=0.5, windows=[], silent=False, rms_db=-20.0)
     for sample in item.manifest.signals.samples:
         sample.pan = pan(sample.t) if pan else None
+    # A sure subject drifting across the picture, for the director to follow.
+    glances = [Glance(t=s.t, x=0.3 + 0.05 * s.t, y=0.5, spread=0.1, confidence=0.9) for s in item.manifest.signals.samples]
+    item.manifest.attention = Attention(fps=4, samples=glances)
     return item
 
 
@@ -103,7 +106,9 @@ def test_effects_land_on_the_measured_beats_downbeats_and_drop_and_the_plan_is_s
     held = min(2 * 15000, (plan.video[slow.clip].end - drop) // 2000 * 1000)  # two beats, at most half the shot
     assert rate[0] == 0.5 and slow.keys[1].t - drop == held and rate[-1] == 1.0 and rate == sorted(rate)
     assert plan.video[slow.clip].audio_gain_db is None and len(plan.video[slow.clip].reframe.keyframes) == 1
-    assert {c.audio_gain_db for c in plan.video if c.index not in {e.clip for e in speeds.values()}} == {-18.0}
+    normal = [c for c in plan.video if c.index not in {e.clip for e in speeds.values()}]
+    assert {c.audio_gain_db for c in normal} == {-18.0}  # only a remapped shot is muted...
+    assert all(c.reframe.mode == "tracked" and len(c.reframe.keyframes) > 1 for c in normal)  # ...and holds its framing
     into = next(e for e in speeds.values() if plan.video[e.clip].end == drop)  # the shot before speeds up into it
     rates = [(b.s - a.s) / (b.t - a.t) for a, b in zip(into.keys, into.keys[1:], strict=False)]
     assert rates[0] == 1.0 and rates[-1] == 1.5 and into.keys[-1].t == drop and into.cue.t == drop
