@@ -116,10 +116,17 @@ async def project_moments(request: Request, project_id: str):
     return await montage(request).moments(project_id)
 
 
+@page.router.get("/api/montage/projects/{project_id}/reference", dependencies=guarded)
+async def get_reference(request: Request, project_id: str):
+    """The owner's reference selection and its revision, whether or not the footage is ranked yet."""
+    return montage(request).reference(project_id)
+
+
 @page.router.put("/api/montage/projects/{project_id}/reference", dependencies=guarded)
 async def put_reference(request: Request, project_id: str, body: Reference):
-    """Replace the owner's reference selection (`422` for a range of no verified file of the project)."""
-    return await montage(request).set_reference(project_id, body)
+    """Replace the owner's reference selection, edited from `revision` (`409` when it has changed since, `422` for a
+    range of no verified file of the project)."""
+    return montage(request).set_reference(project_id, body)
 
 
 @page.router.get("/api/montage/media/{media_id}/keyframes/{index}", dependencies=guarded)

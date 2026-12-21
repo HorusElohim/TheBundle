@@ -399,6 +399,7 @@ class Annotation(Data):
 class Reference(Data):
     annotations: list[Annotation] = Field(default_factory=list, max_length=2000)
     author: str = Field(default="owner", max_length=80)  # who annotated: the owner, or a labeled fixture's generator
+    revision: int = Field(default=0, ge=0)  # saves so far; an edit names the revision it was made from
 
 
 class Pick(Data):

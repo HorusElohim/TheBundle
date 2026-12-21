@@ -138,6 +138,18 @@ def test_moments_reject_unusable_and_repeated_footage_keep_still_highlights_and_
     try:
         with studio(tmp_path, comfy.port, receiver) as app:
             project_id = imported(app, receiver, files)
+            # The reference is read and edited apart from any ranking, even while the analyses still run; an edit
+            # from a copy that is not the saved revision (an unloaded page's mark) is refused and drops nothing.
+            reference_url = f"/api/montage/projects/{project_id}/reference"
+            running = app.post(f"/api/montage/projects/{project_id}/analyze").json()["media"]
+            unloaded = app.get(reference_url).json()
+            first_id = running[0]["id"]
+            marked = app.put(
+                reference_url, json={"annotations": [{"media_id": first_id, "start_s": 0, "end_s": 2}], "revision": 0}
+            ).json()
+            blind = app.put(reference_url, json={"annotations": [{"media_id": first_id, "start_s": 4, "end_s": 6}]})
+            kept = app.get(reference_url).json()
+            ranked_early = list(rankings.rglob("ranking-*.json"))
             view = analysed(app, project_id)
             assert all(item["analysis"]["state"] == "succeeded" for item in view["media"]), view
             ids = {item["name"]: item["id"] for item in view["media"]}
@@ -149,7 +161,8 @@ def test_moments_reject_unusable_and_repeated_footage_keep_still_highlights_and_
                 f"/api/montage/projects/{project_id}/reference",
                 json={"annotations": [{"media_id": "elsewhere", "start_s": 0, "end_s": 1}]},
             )
-            compared = app.put(f"/api/montage/projects/{project_id}/reference", json=planted_reference(planted, ids)).json()
+            saved = app.put(reference_url, json={**planted_reference(planted, ids), "revision": kept["revision"]}).json()
+            compared = app.get(url).json()
         with studio(tmp_path, comfy.port, receiver) as app:  # a restart reads the same ranking back
             receiver.restart()
             restarted = app.get(url).json()
@@ -197,6 +210,11 @@ def test_moments_reject_unusable_and_repeated_footage_keep_still_highlights_and_
     # Diversity: the selection spans every file that has a usable, distinct moment.
     assert {c["name"] for c in selected} >= {"calm.mp4", "smile.mp4", highlight["name"]}
     assert len({c["sha256"] for c in selected}) == len(selected) or len(selected) > 4
+    assert any(item["analysis"]["state"] in {"queued", "submitted", "running"} for item in running), running
+    assert unloaded == {"annotations": [], "author": "owner", "revision": 0} and ranked_early == []
+    assert marked["revision"] == 1 and [a["start_s"] for a in marked["annotations"]] == [0]
+    assert blind.status_code == 409 and "revision 0" in blind.json()["detail"] and kept == marked
+    assert saved["revision"] == 2 and compared["reference"] == saved
     # The reference is checked, kept apart, and compared: the ranked selection hits every planted highlight with no
     # duplicate or unusable pick; the cue-free baseline does worse.
     assert refused.status_code == 422 and "elsewhere" in refused.json()["detail"]

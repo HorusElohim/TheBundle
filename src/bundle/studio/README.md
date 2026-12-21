@@ -318,10 +318,12 @@ rank and rejection. It is written to `<data>/montage/moments/<project>/` under a
 configuration and those manifests, so the same analysis gives the same file and a re-analysis gives a new one.
 
 The owner's reference selection (`PUT /api/montage/projects/{id}/reference`: ranges of a project's files marked
-`highlight` or `unusable`, with a `group` for ranges that are one moment) is kept in its own table and never read by
-the ranker. With highlights in it, the page compares the ranked picks and a cue-free baseline (as many segments,
-evenly spaced over all footage) in the same dimensions: highlights hit, coverage, precision, duplicates and unusable
-picks, listing each miss, duplicate and unusable pick.
+`highlight` or `unusable`, with a `group` for ranges that are one moment) is kept in its own table and never read by the
+ranker. `GET` reads it with its `revision`; a `PUT` names the revision it was edited from and is refused with `409` once
+another save came first, so an edit from an unloaded or stale copy cannot drop saved ranges. With highlights in it, the
+page compares the ranked picks and a cue-free baseline (as many segments, evenly spaced over all footage) in the same
+dimensions: highlights hit, coverage, precision, duplicates and unusable picks, listing each miss, duplicate and
+unusable pick.
 
 ## Paid generation (Higgsfield)
 

@@ -245,6 +245,7 @@ function sceneRow(item, scene, play, mark) {
   const button = element("button", { type: "button", textContent: item.info?.kind === "image" ? "Open" : "Play" });
   button.addEventListener("click", () => play(item, scene));
   const marker = element("button", { type: "button", textContent: "Mark highlight", title: "Add this scene to the reference selection" });
+  marker.dataset.mark = "";
   marker.addEventListener("click", () => mark({ media_id: item.id, start_s: scene.start_s, end_s: scene.end_s, label: "highlight" }));
   const row = element("li", { className: "scene" }, [
     still,
@@ -358,6 +359,8 @@ function initProject(root) {
   const referenceForm = root.querySelector("[data-reference-form]");
   let media = new Map();
   let reference = null;
+  let saving = false;
+  let settled = false;
   let rankedFor = null;
   const viewer = root.querySelector("[data-viewer]");
   const field = (name) => root.querySelector(`[data-field="${name}"]`);
@@ -394,8 +397,9 @@ function initProject(root) {
     root.querySelector("[data-scenes-card]").hidden = analysed.length === 0;
     analyses.replaceChildren(...keyed(blocks, analysed, (item) => analysisBlock(item, openViewer, mark)));
     media = new Map(project.media.map((item) => [item.id, item]));
+    syncMarks();
     // Rank again whenever an analysis finished or changed; nothing ranks while one is still running.
-    const settled = analysed.every((item) => !["queued", "submitted", "running"].includes(item.analysis.state));
+    settled = analysed.every((item) => !["queued", "submitted", "running"].includes(item.analysis.state));
     const signature = JSON.stringify(analysed.map((item) => [item.id, item.analysis.job, item.analysis.state]));
     if (settled && analysed.length && signature !== rankedFor) {
       rankedFor = signature;
@@ -404,7 +408,6 @@ function initProject(root) {
   }
 
   function renderMoments(found) {
-    reference = found.reference;
     const names = new Map([...media.values()].map((item) => [item.id, item.name]));
     const { ranking, comparison } = found;
     momentsCard.hidden = false;
@@ -419,6 +422,15 @@ function initProject(root) {
         : [element("p", { className: "hint", textContent: "No reference yet: mark the highlights below (or on a scene) to compare the ranking with them." })]),
     );
     root.querySelector("[data-moments]").replaceChildren(...ranking.candidates.map((candidate) => momentRow(candidate, media.get(candidate.media_id), openViewer)));
+    if (reference != null) renderReference();
+  }
+
+  // The reference is loaded on its own, before and apart from any ranking; until it has loaded nothing can edit it,
+  // and every edit names the revision it was made from, so the server refuses one from a stale copy.
+  function renderReference() {
+    const names = new Map([...media.values()].map((item) => [item.id, item.name]));
+    momentsCard.hidden = false;
+    if (rankedFor == null) root.querySelector("[data-moments-summary]").textContent = "Ranked once every analysis has finished";
     root.querySelector("[data-reference-author]").textContent = reference.annotations.length ? `${reference.annotations.length} ranges · by ${reference.author}` : "Empty";
     root.querySelector("[data-reference]").replaceChildren(...reference.annotations.map((annotation, index) => {
       const remove = element("button", { type: "button", textContent: "Remove" });
@@ -430,6 +442,20 @@ function initProject(root) {
     const chosen = select.value;
     select.replaceChildren(...[...media.values()].filter((item) => item.analysis?.state === "succeeded").map((item) => element("option", { value: item.id, textContent: item.name })));
     if (chosen) select.value = chosen;
+    syncMarks();
+  }
+
+  function syncMarks() {
+    for (const button of root.querySelectorAll("[data-mark], [data-reference-form] button")) button.disabled = reference == null || saving;
+  }
+
+  async function loadReference() {
+    try {
+      reference = await api(`/api/montage/projects/${projectId}/reference`);
+      renderReference();
+    } catch (error) {
+      root.querySelector("[data-reference-status]").textContent = error.message;
+    }
   }
 
   async function loadMoments() {
@@ -442,17 +468,27 @@ function initProject(root) {
   }
 
   async function saveReference(annotations) {
+    if (reference == null || saving) return;
     const status = root.querySelector("[data-reference-status]");
     status.textContent = "";
+    saving = true;
+    syncMarks();
     try {
-      renderMoments(await api(`/api/montage/projects/${projectId}/reference`, { method: "PUT", body: JSON.stringify({ annotations, author: reference?.author ?? "owner" }) }));
+      reference = await api(`/api/montage/projects/${projectId}/reference`, { method: "PUT", body: JSON.stringify({ annotations, author: "owner", revision: reference.revision }) });
+      if (settled && rankedFor != null) loadMoments();  // the comparison follows the saved reference
     } catch (error) {
-      status.textContent = error.message;
+      status.textContent = `${error.message}. Reloaded the saved reference: nothing was changed.`;
+      reference = null;
+      await loadReference();
+    } finally {
+      saving = false;
+      if (reference != null) renderReference();
+      syncMarks();
     }
   }
 
   function mark(annotation) {
-    saveReference([...(reference?.annotations ?? []), annotation]);
+    if (reference != null) saveReference([...reference.annotations, annotation]);
   }
 
   referenceForm.addEventListener("submit", (event) => {
@@ -465,6 +501,7 @@ function initProject(root) {
   async function load() {
     try {
       render(await api(`/api/montage/projects/${projectId}`));
+      await loadReference();
     } catch (error) {
       field("message").hidden = false;
       field("message").textContent = error.message;

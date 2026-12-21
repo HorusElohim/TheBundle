@@ -122,6 +122,10 @@ class InvalidReference(MontageError):
     status = 422
 
 
+class StaleReference(MontageError):
+    status = 409
+
+
 class MediaNotVerified(MontageError):
     status = 409
 
@@ -354,12 +358,21 @@ class MontageStore:
         row = self._db.execute("SELECT record FROM reference_selections WHERE project_id = ?", (project_id,)).fetchone()
         return moments.Reference.model_validate_json(row[0]) if row else moments.Reference()
 
-    def set_reference(self, project_id: str, reference: moments.Reference) -> None:
-        self._db.execute(
-            "INSERT INTO reference_selections (project_id, record) VALUES (?, ?)"
-            " ON CONFLICT (project_id) DO UPDATE SET record = excluded.record",
-            (project_id, reference.model_dump_json()),
-        )
+    def set_reference(self, project_id: str, reference: moments.Reference) -> moments.Reference:
+        """Replace the reference only if it is still at the revision the edit was made from: a write from a stale or
+        unloaded copy can never drop the ranges saved since."""
+        with self._transaction() as db:
+            row = db.execute("SELECT record FROM reference_selections WHERE project_id = ?", (project_id,)).fetchone()
+            current = moments.Reference.model_validate_json(row[0]).revision if row else 0
+            if reference.revision != current:
+                raise StaleReference(f"The reference changed since revision {reference.revision}: it is at {current}")
+            saved = reference.model_copy(update={"revision": current + 1})
+            db.execute(
+                "INSERT INTO reference_selections (project_id, record) VALUES (?, ?)"
+                " ON CONFLICT (project_id) DO UPDATE SET record = excluded.record",
+                (project_id, saved.model_dump_json()),
+            )
+            return saved
 
 
 class MontageService:
@@ -768,8 +781,14 @@ class MontageService:
             "comparison": comparison,
         }
 
-    async def set_reference(self, project_id: str, reference: moments.Reference) -> dict[str, Any]:
-        """Keep the owner's reference selection: every range must be of a verified file of this project."""
+    def reference(self, project_id: str) -> moments.Reference:
+        """The owner's reference selection, readable before (and without) any ranking."""
+        self.project(project_id)
+        return self.store.reference(project_id)
+
+    def set_reference(self, project_id: str, reference: moments.Reference) -> moments.Reference:
+        """Keep the owner's reference selection: every range must be of a verified file of this project, and the edit
+        must be of the current revision (`409` otherwise)."""
         self.project(project_id)
         known = {item.id: item for item in self.store.media(project_id) if item.path is not None}
         for annotation in reference.annotations:
@@ -777,8 +796,7 @@ class MontageService:
                 raise InvalidReference(f"No verified file {annotation.media_id} in this project")
             if annotation.end_s is not None and annotation.end_s <= annotation.start_s:
                 raise InvalidReference(f"A range of {known[annotation.media_id].name} ends before it starts")
-        self.store.set_reference(project_id, reference)
-        return await self.moments(project_id)
+        return self.store.set_reference(project_id, reference)
 
     # Watchers
 
