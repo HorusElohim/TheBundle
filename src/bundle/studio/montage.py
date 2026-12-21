@@ -722,7 +722,7 @@ class MontageService:
             folder = self.jobs.analyzer.folder(manifest.source.sha256)
             prints = inside(folder, manifest.fingerprints.file) if manifest.fingerprints else None
             frames = np.load(prints) if prints is not None and prints.is_file() else None
-            footage.append(moments.Footage(item.id, manifest, Path(job.assets[0].path).name, frames))
+            footage.append(moments.Footage(item.id, item.name, manifest, Path(job.assets[0].path).name, frames))
         return footage, skipped
 
     def _ranking(self, project_id: str, footage: list[moments.Footage]) -> moments.Ranking:

@@ -211,7 +211,8 @@ def test_moments_reject_unusable_and_repeated_footage_keep_still_highlights_and_
 
 
 def footage(media_id: str, scenes: list[tuple[float, float, int, float]]) -> Footage:
-    """A source analysed as `scenes` of (start, end, picture, motion): each picture a distinct flat-free pattern."""
+    """A source analysed as `scenes` of (start, end, picture, motion), each picture a distinct pattern; its manifest
+    names it as another project first published it, as a manifest shared by content does."""
     duration = scenes[-1][1]
     samples = [
         Sample(t=i / 4, luma=120, dark=0, bright=0, sharpness=900, motion=next(m for s, e, _, m in scenes if s <= i / 4 < e))
@@ -221,7 +222,7 @@ def footage(media_id: str, scenes: list[tuple[float, float, int, float]]) -> Foo
     patterns = {picture: rng.integers(0, 255, (9, 16, 3), dtype=np.uint8) for _, _, picture, _ in scenes}
     frames = np.stack([patterns[next(p for s, e, p, _ in scenes if s <= i / 2 < e)] for i in range(int(duration * 2))])
     manifest = Manifest(
-        source=SourceRef(sha256=hashlib.sha256(media_id.encode()).hexdigest(), bytes=1, name=f"{media_id}.mp4"),
+        source=SourceRef(sha256=hashlib.sha256(media_id.encode()).hexdigest(), bytes=1, name="as-first-analysed.bin"),
         tools={},
         config=AnalysisConfig(),
         probe=Probe(kind="video", duration_s=duration),
@@ -229,7 +230,7 @@ def footage(media_id: str, scenes: list[tuple[float, float, int, float]]) -> Foo
         signals=Signals(width=320, height=180, fps=4, samples=samples),
         fingerprints=Fingerprints(file="prints.npy", fps=2, count=len(frames)),
     )
-    return Footage(media_id, manifest, f"manifest-{media_id}.json", frames)
+    return Footage(media_id, f"{media_id}.mp4", manifest, f"manifest-{media_id}.json", frames)
 
 
 def test_selection_spreads_over_sources_and_is_the_same_for_the_same_input():

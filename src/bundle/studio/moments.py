@@ -95,6 +95,7 @@ class Footage:
     """One analysed source as the ranker reads it."""
 
     media_id: str
+    name: str  # the file's name in this project (a manifest names the source as it was first analysed)
     manifest: Manifest
     manifest_file: str  # names the manifest's key, so the ranking's key changes with the analysis
     fingerprints: np.ndarray | None = None  # frames x height x width x RGB, at manifest.fingerprints.fps
@@ -244,7 +245,7 @@ def _score(footage: Footage, scene: Scene, start: float, end: float | None, conf
     candidate = Candidate(
         id=f"{manifest.source.sha256[:16]}@{start:.3f}",
         media_id=footage.media_id,
-        name=manifest.source.name,
+        name=footage.name,
         sha256=manifest.source.sha256,
         scene=scene.index,
         start_s=start,
@@ -297,7 +298,7 @@ def likeness(signatures: list[np.ndarray | None], scale: float) -> np.ndarray:
 
 
 def ranking_key(footage: list[Footage], config: MomentsConfig) -> str:
-    sources = sorted((f.media_id, f.manifest_file) for f in footage)
+    sources = sorted((f.media_id, f.name, f.manifest_file) for f in footage)
     return _key("moments", SCORER_VERSION, config.model_dump(mode="json"), sources)
 
 
@@ -305,9 +306,7 @@ def rank(footage: list[Footage], config: MomentsConfig | None = None) -> Ranking
     """Score every segment of the footage and pick a diverse selection; the same input gives the same ranking."""
     config = config or MomentsConfig()
     footage = sorted(footage, key=lambda f: (f.manifest.source.sha256, f.media_id))
-    unavailable = sorted(
-        {f"{f.manifest.source.name}: no fingerprints (re-run its analysis)" for f in footage if f.fingerprints is None}
-    )
+    unavailable = sorted({f"{f.name}: no fingerprints (re-run its analysis)" for f in footage if f.fingerprints is None})
     candidates: list[Candidate] = []
     signatures: list[np.ndarray | None] = []
     for item in footage:
