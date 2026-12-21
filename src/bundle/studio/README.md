@@ -215,10 +215,12 @@ no longer holds asks for its link again.
 only inside the receiver's output folder and only while it has the verified length; it never copies or changes it.
 Facts and previews are derived from the verified file (`media.py`): `ffprobe` for the kind, media type (by name, or by
 content when the name says nothing), displayed size (rotation applied) and duration, and `ffmpeg` for a JPEG preview of
-at most 320 px a side in `<data>/montage/thumbnails/`. HEIF/HEIC stills are previewed with libheif's
-`heif-thumbnailer` when the host has it; their size is left unknown, because this FFmpeg reads their coded tiles, not
-the picture. A file nothing can preview stays in the library, with its facts and a "No preview" tile. An empty file
-has nothing to transfer: it is listed, never downloaded.
+at most 320 px a side in `<data>/montage/thumbnails/`. HEIF/HEIC stills (known by the brand in their own bytes, not
+their name) are read with `pillow-heif`, part of the `studio` extra, which bundles a libheif recent enough for iPhone
+photos with a depth map: their displayed size, their preview, and once per original digest an upright JPEG (at most
+4096 px a side, `<data>/pictures/`) that analysis and rendering hand FFmpeg in their place, which reads only their coded
+tiles. The digest, the identity and the provenance stay the original's. A file nothing can preview stays in the
+library, with its facts and a "No preview" tile. An empty file has nothing to transfer: it is listed, never downloaded.
 
 **Installing the receiver.** `portalis-peer` is not on PyPI and is not a dependency of `thebundle`: install the
 pinned wheel into Studio's environment and check its digest first. The current pin is Portalis

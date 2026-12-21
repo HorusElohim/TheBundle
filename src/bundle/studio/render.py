@@ -61,6 +61,7 @@ from bundle.core.data import Data, Field, model_validator
 
 from . import bridges
 from .assets import inside
+from .media import Pictures, UndecodablePicture
 from .timeline import RENDERABLE_VERSIONS, TICKS, Asset, Clip, Flash, Output, Parallax, Speed, Timeline, Title, Zoom
 
 log = logger.get_logger(__name__)
@@ -506,9 +507,10 @@ def _streams(facts: dict[str, Any], kind: str) -> list[dict[str, Any]]:
 class Renderer:
     """Render units and published montages under `root`; FFmpeg does the work, this decides what and checks it."""
 
-    def __init__(self, root: Path) -> None:
+    def __init__(self, root: Path, pictures: Pictures | None = None) -> None:
         self.root = root
         self.units = root / "units"
+        self.pictures = pictures or Pictures(root.parent / "pictures")  # HEIF stills, decoded for FFmpeg
         self._acceleration: Acceleration | None = None
         self._font: tuple[str | None, str] | None = None
         self._probing = asyncio.Lock()
@@ -540,7 +542,7 @@ class Renderer:
         acceleration = (
             found if prompt["acceleration"] == "auto" else Acceleration(ffmpeg=found.ffmpeg, checks={"cpu": "requested"})
         )
-        paths = self._sources(prompt["sources"], sources)
+        paths = await self._sources(prompt["sources"], sources)
         assets = {asset.id: asset for asset in timeline.assets}
         fallbacks = [fallback.model_dump(mode="json") for fallback in timeline.fallbacks]
         font = None
@@ -730,14 +732,18 @@ class Renderer:
         await self._encode_unit(derived, cmd, lambda _: None)
         return derived
 
-    def _sources(self, sources: dict[str, dict[str, Any]], root: Path) -> dict[str, Path]:
-        """Each source where the receiver verified it, still of its verified size; never a path outside the root."""
+    async def _sources(self, sources: dict[str, dict[str, Any]], root: Path) -> dict[str, Path]:
+        """What FFmpeg reads for each source: the original where the receiver verified it, still of its verified size
+        and never outside the root, or for a HEIF still its decoded picture."""
         paths = {}
         for asset_id, source in sources.items():
             path = inside(root, source["path"])
             if path is None or not path.is_file() or path.stat().st_size != source["bytes"]:
                 raise RenderError(f"{source['name']} is no longer where the receiver verified it")
-            paths[asset_id] = path
+            try:
+                paths[asset_id] = await self.pictures.readable(path, source["sha256"])
+            except UndecodablePicture as error:
+                raise RenderError(f"{source['name']}: {error}") from None
         return paths
 
     def _unit_path(self, unit: Unit) -> Path:

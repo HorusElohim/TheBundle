@@ -23,6 +23,7 @@ ComfyUI's HTTP API answers the description prompts the real describer sends. The
 """
 
 import hashlib
+import io
 import json
 import socket
 import struct
@@ -306,6 +307,30 @@ def test_analysis_finds_the_labeled_cuts_upright_and_reuses_every_stage_after_a_
     # Originals: never changed.
     for name, data in files.items():
         assert (receiver.output / KEY / name).read_bytes() == data
+
+
+def test_a_heic_still_is_sized_previewed_and_analysed_from_its_decoded_picture(tmp_path, receiver):
+    pillow_heif = pytest.importorskip("pillow_heif")
+    from PIL import Image
+
+    encoded = io.BytesIO()
+    pillow_heif.from_pillow(Image.new("RGB", (48, 96), (200, 40, 40))).save(encoded, quality=90)
+    files = {"IMG_0001.HEIC": encoded.getvalue()}
+    receiver.offer(KEY, files, LINK)
+    comfy = FakeComfy(tmp_path / "comfy-output", [MODEL])
+    try:
+        with studio(tmp_path, comfy.port, receiver) as app:
+            project_id = imported(app, receiver, files)
+            (item,) = analysed(app, project_id)["media"]
+            proxy = app.get(item["analysis"]["proxy"])
+    finally:
+        comfy.stop()
+    assert (item["info"]["kind"], item["info"]["width"], item["info"]["height"]) == ("image", 48, 96)
+    assert item["analysis"]["state"] == "succeeded" and item["analysis"]["orientation"] == "portrait"
+    assert proxy.status_code == 200 and proxy.content[:2] == b"\xff\xd8"  # FFmpeg read the decoded picture
+    (decoded,) = (tmp_path / "studio" / "pictures").iterdir()
+    assert decoded.name.startswith(hashlib.sha256(files["IMG_0001.HEIC"]).hexdigest())
+    assert (receiver.output / KEY / "IMG_0001.HEIC").read_bytes() == files["IMG_0001.HEIC"]  # the original unchanged
 
 
 @ffmpeg

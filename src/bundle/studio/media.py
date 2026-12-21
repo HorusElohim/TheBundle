@@ -20,9 +20,10 @@
 """What a verified media file is, and its preview: read from the file itself with FFmpeg's tools, never changing it.
 
 `describe` probes the file (`ffprobe`) for its kind, media type, display size and duration; `preview` writes a small
-JPEG thumbnail beside Studio's other derived data. HEIF/HEIC stills, which this FFmpeg cannot decode, are previewed
-with libheif's `heif-thumbnailer` when the host has it. A fact no tool reported stays None; a file no tool can read is
-still a file, described by its name alone.
+JPEG thumbnail beside Studio's other derived data. HEIF/HEIC stills, which this FFmpeg cannot decode, are read with
+`pillow-heif` (a recent libheif) when Studio's environment has it: their displayed size, their preview, and `Pictures`,
+the upright JPEG that analysis and rendering read in their place. A fact no tool reported stays None; a file no tool can
+read is still a file, described by its name alone.
 """
 
 from __future__ import annotations
@@ -30,7 +31,7 @@ from __future__ import annotations
 import asyncio
 import json
 import mimetypes
-import shutil
+import uuid
 from contextlib import suppress
 from pathlib import Path
 from typing import Any, Literal
@@ -41,8 +42,10 @@ from bundle.core.data import Data
 log = logger.get_logger(__name__)
 
 # Bumped whenever what `describe` or `preview` derive changes, so older derivations are made again.
-DERIVATION_VERSION = 1
+DERIVATION_VERSION = 2
 PREVIEW_EDGE = 320  # a thumbnail's longest side, in pixels
+PICTURE_VERSION = 1  # bumped whenever how a HEIF still is decoded for analysis and rendering changes
+PICTURE_EDGE, PICTURE_QUALITY = 4096, 95  # a decoded HEIF still: its longest side, its JPEG quality
 PROBE_TIMEOUT_S, PREVIEW_TIMEOUT_S = 30.0, 60.0
 
 Kind = Literal["video", "image", "audio", "file"]
@@ -164,7 +167,10 @@ async def describe(path: Path, name: str) -> MediaInfo:
         probe = json.loads(output) if output else None
     except ValueError:
         probe = None
-    return read_probe(name, probe if isinstance(probe, dict) else None)
+    info = read_probe(name, probe if isinstance(probe, dict) else None)
+    if info.kind == "image" and info.width is None and (size := await asyncio.to_thread(heif_size, path)):
+        info.width, info.height = size
+    return info
 
 
 def _scale() -> str:
@@ -185,8 +191,8 @@ async def preview(source: Path, info: MediaInfo, target: Path) -> bool:
     target.parent.mkdir(parents=True, exist_ok=True)
     partial = target.with_name(target.name + ".part")
     try:
-        if info.media_type in HEIF_SUFFIXES.values():
-            made = await _heif_still(source, partial)
+        if await asyncio.to_thread(is_heif, source):
+            made = await asyncio.to_thread(decode_heif, source, partial, PREVIEW_EDGE, 85)
         elif info.kind == "video":
             at = min(1.0, info.duration_s / 4) if info.duration_s else None
             made = await _ffmpeg_still(source, partial, at) or await _ffmpeg_still(source, partial, None)
@@ -200,13 +206,75 @@ async def preview(source: Path, info: MediaInfo, target: Path) -> bool:
         partial.unlink(missing_ok=True)
 
 
-async def _heif_still(source: Path, target: Path) -> bool:
-    if shutil.which("heif-thumbnailer") is None:
-        return False
-    drawn = target.with_name(target.name + ".png")
+class UndecodablePicture(Exception):
+    """A HEIF still nothing on this host decodes."""
+
+
+def is_heif(path: Path) -> bool:
+    """Whether `path`'s own bytes say it is a HEIF still: its `ftyp` box names a HEIF brand, whatever the file's name."""
     try:
-        if await _run(["heif-thumbnailer", "-s", str(PREVIEW_EDGE), str(source), str(drawn)], PREVIEW_TIMEOUT_S) is None:
-            return False
-        return await _ffmpeg_still(drawn, target, None)
+        with path.open("rb") as file:
+            head = file.read(64)
+    except OSError:
+        return False
+    if head[4:8] != b"ftyp":
+        return False
+    end = min(int.from_bytes(head[:4], "big"), len(head))
+    brands = [head[8:12], *(head[at : at + 4] for at in range(16, end - 3, 4))]
+    return any(brand.decode("latin-1").strip().lower() in HEIF_BRANDS for brand in brands)
+
+
+def _open_heif(path: Path) -> Any | None:
+    try:
+        import pillow_heif
+    except ImportError:
+        return None
+    try:
+        return pillow_heif.open_heif(path, convert_hdr_to_8bit=True)
+    except (OSError, ValueError, RuntimeError) as error:
+        log.warning("a HEIF still did not decode: %s", error)
+        return None
+
+
+def heif_size(path: Path) -> tuple[int, int] | None:
+    """A HEIF still's displayed size (its rotation applied), or None for any other file or without a decoder."""
+    heif = _open_heif(path) if is_heif(path) else None
+    return tuple(heif.size) if heif is not None else None
+
+
+def decode_heif(source: Path, target: Path, edge: int, quality: int) -> bool:
+    """Decode `source`'s primary picture upright (libheif applies its rotation and mirror), at most `edge` pixels a
+    side, into the JPEG `target`, which appears only whole; False when nothing here decodes it."""
+    if (heif := _open_heif(source)) is None:
+        return False
+    partial = target.with_name(f"{target.name}.{uuid.uuid4().hex[:8]}.part")
+    try:
+        picture = heif.to_pillow().convert("RGB")
+        picture.thumbnail((edge, edge))
+        picture.save(partial, "JPEG", quality=quality)
+        partial.replace(target)
+        return True
+    except (OSError, ValueError, RuntimeError) as error:
+        log.warning("a HEIF still did not decode: %s", error)
+        return False
     finally:
-        drawn.unlink(missing_ok=True)
+        partial.unlink(missing_ok=True)
+
+
+class Pictures:
+    """The upright JPEG of each HEIF still, by the original's digest, that FFmpeg reads in its place. Derived once,
+    like a proxy: the original is only read."""
+
+    def __init__(self, root: Path) -> None:
+        self.root = root
+
+    async def readable(self, source: Path, digest: str) -> Path:
+        """What FFmpeg should read for `source`: the file itself, or its decoded picture for a HEIF still."""
+        if not await asyncio.to_thread(is_heif, source):
+            return source
+        target = self.root / f"{digest}-v{PICTURE_VERSION}.jpg"
+        if not target.is_file():
+            self.root.mkdir(parents=True, exist_ok=True)
+            if not await asyncio.to_thread(decode_heif, source, target, PICTURE_EDGE, PICTURE_QUALITY):
+                raise UndecodablePicture("this HEIF still does not decode on this host (pillow-heif is missing or refused it)")
+        return target

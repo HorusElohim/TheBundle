@@ -58,6 +58,7 @@ from bundle.core.data import Data, Field
 
 from .assets import sha256
 from .jobs import now
+from .media import PICTURE_VERSION, Pictures, UndecodablePicture
 
 log = logger.get_logger(__name__)
 
@@ -750,9 +751,16 @@ class Stages:
 class Analyzer:
     """Runs the stages of one source at a time, under `root/<sha256>/`, reading the original only through FFmpeg."""
 
-    def __init__(self, root: Path, describer: Describer | None = None, config: AnalysisConfig | None = None) -> None:
+    def __init__(
+        self,
+        root: Path,
+        describer: Describer | None = None,
+        config: AnalysisConfig | None = None,
+        pictures: Pictures | None = None,
+    ) -> None:
         self.root, self.describer = root, describer
         self.config = config or AnalysisConfig()
+        self.pictures = pictures or Pictures(root.parent / "pictures")  # HEIF stills, decoded for FFmpeg
         self._identities = root / "identities.json"
 
     def folder(self, digest: str) -> Path:
@@ -798,7 +806,13 @@ class Analyzer:
             log.info("analysis %s: %s computed", digest[:12], name_)
             return value
 
-        probe: Probe = await stage("probe", probe_key(tools["ffprobe"]), Probe, lambda: self._probe(source))
+        try:  # FFmpeg reads a HEIF still's decoded picture; its digest, sound and identity stay the original's
+            picture = await self.pictures.readable(source, digest)
+        except UndecodablePicture as error:
+            raise AnalysisError(str(error)) from None
+        decoded = [_key("picture", PICTURE_VERSION)] if picture != source else []
+        probe_stage = _key(probe_key(tools["ffprobe"]), *decoded) if decoded else probe_key(tools["ffprobe"])
+        probe: Probe = await stage("probe", probe_stage, Probe, lambda: self._probe(picture))
         manifest = Manifest(
             source=SourceRef(sha256=digest, bytes=size, name=name),
             tools=tools,
@@ -812,11 +826,13 @@ class Analyzer:
 
         proxy_key = scenes = signals = audio = None
         if probe.video is not None:
-            proxy_key = _key("proxy", STAGE_VERSIONS["proxy"], tools["ffmpeg"], config.proxy_edge, config.proxy_max_fps)
+            proxy_key = _key(
+                "proxy", STAGE_VERSIONS["proxy"], tools["ffmpeg"], config.proxy_edge, config.proxy_max_fps, *decoded
+            )
             proxy = stages.path("proxy", proxy_key, ".mp4" if probe.kind == "video" else ".jpg")
             if not proxy.is_file():
                 report("proxy", None, None)
-                await self._proxy(source, probe, proxy)
+                await self._proxy(picture, probe, proxy)
             records["proxy"] = StageRecord(key=proxy_key, file=proxy.name, computed_at=_mtime(proxy))
             manifest.proxy = proxy.name
 

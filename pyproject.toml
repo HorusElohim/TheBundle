@@ -88,8 +88,9 @@ web = [
 ]
 # website-core: what a third-party site needs (bundle.website.core); website adds TheBundle's own pages.
 website-core = ["fastapi", "uvicorn[standard]", "jinja2"]
-# studio: the private GPU-host control plane, which also forwards ComfyUI under /comfy/; NumPy measures media.
-studio = ["thebundle[website-core]", "httpx", "websockets", "numpy"]
+# studio: the private GPU-host control plane, which also forwards ComfyUI under /comfy/; NumPy measures media and
+# pillow-heif (its own recent libheif) decodes the HEIF/HEIC stills FFmpeg cannot.
+studio = ["thebundle[website-core]", "httpx", "websockets", "numpy", "pillow-heif"]
 website = [
     "thebundle[website-core]",
     "websockets",
