@@ -246,7 +246,45 @@ senders (the backend's `python_test_seeder` fixture) when `PORTALIS_TEST_SEEDER`
 | `POST /api/montage/projects/{id}/import` | Import every non-empty file; a repeat changes nothing; `409` when the receiver no longer holds the collection |
 | `GET /api/montage/media/{id}` | A verified original (range requests for seeking; `?download=1` to save): `404` unknown, `409` not verified yet, `410` no longer where it was verified |
 | `GET /api/montage/media/{id}/thumbnail` | Its JPEG preview; `404` when it has none |
+| `POST /api/montage/projects/{id}/analyze` | Analyse every verified picture and sound file as jobs; files already analysed or being analysed are kept |
+| `GET /api/montage/projects/{id}/analysis` | The project's versioned analysis manifest (below) |
+| `GET /api/montage/media/{id}/keyframes/{n}` | Scene `n`'s keyframe, a JPEG from the proxy |
 | `WS /ws/montage` | Every project change, as the project view above |
+
+### Analysis
+
+**Analyze** on a project page runs one `analysis` job per verified video, still or sound file, in Studio's job runtime
+(the Jobs page shows each, with its stage, its manifest and proxy as outputs, Cancel and Re-run), one at a time and with
+FFmpeg at a lower CPU priority and `threads` threads. The project page then lists each file's scenes: its keyframe, the
+range of the file's own time it covers, its measurements and its description; **Play** opens the original on exactly
+that range. Times are seconds from the start of the source as a player presents it; `start_s` maps them back to the
+container's timestamps.
+
+| Stage | What it derives (`analysis.py`) |
+|---|---|
+| identity | The SHA-256 of the original, cached by path, size, mtime and inode: the same file in two projects is one source |
+| probe | `ffprobe`: kind, streams, coded size, display rotation and displayed size, fps, duration |
+| proxy | A small upright H.264 copy (640 px, at most 30 fps, mono AAC) on the source's clock, or a JPEG for a still |
+| scenes | FFmpeg's `scdet` on the proxy (threshold 10); a cut within 0.5 s of the last one does not open a scene |
+| signals | Frames sampled at 4 fps, 320 px gray: mean luma, crushed and clipped fractions, Laplacian variance (sharpness), the camera's move by phase correlation, the residual change once that move is undone (motion), and its jitter (shake, stability) |
+| audio | The original's sound, mono 16 kHz, in 0.5 s windows: RMS and peak dBFS, spectral centroid; silent at -50 dBFS or below |
+| keyframes | One still per scene, at its middle |
+| semantics | Each keyframe described by `qwen3vl_8b_int8_convrot.safetensors` through ComfyUI's `TextGenerate` (greedy), and the description embedded: the mean of that model's `CLIPTextEncode` hidden states, L2-normalized (4096 dims) |
+
+Each stage's file lands in `<data>/analysis/<sha256>/` under a key over its version, the configuration it reads, the
+FFmpeg/NumPy versions, the keys of the stages it reads and, for semantics, the model, its catalog digest and the
+ComfyUI version. A stage whose file exists is never run again, so Re-run after a restart recomputes nothing, a
+stopped job resumes at its first missing stage, and changing a project, a profile or a soundtrack reuses everything.
+Originals are only read; keyframes are uploaded to ComfyUI's input folder under `studio-analysis/`, and the
+conditioning ComfyUI saves for an embedding is read and removed. No model is downloaded: without the model in ComfyUI,
+or with ComfyUI down, the manifest lists descriptions as unavailable with the reason, and the next run fills them.
+
+The project manifest (`version` 1) lists every verified file by `media_id` and `sha256` with its state (`succeeded`,
+`failed` with the tool's error, or `unsupported` for a file with no picture or sound), probe, orientation, scenes
+(`start_s`, `end_s`, `keyframe_s`, `cut_score`, metrics, `description`, `embedding` row), the semantics provenance, each
+stage's key and what is `unavailable` (no sound stream, descriptions off or failing). The per-source manifest it names
+also holds the sampled signals and audio windows; `embeddings` names the `.npy` file (float32, one row per described
+scene).
 
 ## Paid generation (Higgsfield)
 
