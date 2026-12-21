@@ -64,7 +64,7 @@ STAGE_VERSIONS = {
     "probe": 1,
     "proxy": 1,
     "scenes": 1,
-    "signals": 1,
+    "signals": 2,
     "audio": 1,
     "keyframes": 1,
     "semantics": 1,
@@ -73,6 +73,7 @@ SAMPLE_EDGE = 320  # sampled frames' longest side, in pixels
 KEYFRAME_EDGE = 640
 DARK, BRIGHT = 16, 235  # luma at or below / at or above: crushed shadows, clipped highlights
 SHAKE_FULL = 0.02  # camera jitter, as a fraction of the frame per sample, at which stability reaches 0
+MIN_PEAK = 0.1  # phase correlation below this finds no camera move: flat frames, flashing light, a new picture
 PROBE_TIMEOUT_S = 60.0
 Kind = Literal["video", "image", "audio", "file"]
 Report = Callable[[str, int | None, int | None], None]
@@ -165,7 +166,8 @@ class Sample(Data):
     bright: float  # fraction at or above BRIGHT
     sharpness: float  # variance of the Laplacian over the sampled frame
     motion: float | None = None  # mean absolute luma change since the previous sample, after following the camera
-    pan: tuple[float, float] | None = None  # the camera's move since the previous sample, as fractions of the frame
+    pan: tuple[float, float] | None = None  # the camera's move since the previous sample, as fractions of the frame;
+    # None when no single move explains the change (see MIN_PEAK)
 
 
 class Signals(Data):
@@ -460,16 +462,18 @@ def scene_ranges(
 # Picture and sound measurements
 
 
-def _phase_shift(previous: np.ndarray, current: np.ndarray, window: np.ndarray) -> tuple[int, int]:
-    """The (dy, dx) whole-pixel move that best maps `previous` onto `current`, by phase correlation."""
+def _phase_shift(previous: np.ndarray, current: np.ndarray, window: np.ndarray) -> tuple[int, int, float]:
+    """The (dy, dx) whole-pixel move that best maps `previous` onto `current`, by phase correlation, and the height
+    of the correlation peak: near 1 when the whole picture moved together, near 0 when no move explains it."""
     a = np.fft.rfft2((previous - previous.mean()) * window)
     b = np.fft.rfft2((current - current.mean()) * window)
     cross = b * np.conj(a)
     cross /= np.abs(cross) + 1e-9
     surface = np.fft.irfft2(cross, s=previous.shape)
-    dy, dx = np.unravel_index(int(np.argmax(surface)), surface.shape)
+    index = int(np.argmax(surface))
+    dy, dx = np.unravel_index(index, surface.shape)
     height, width = previous.shape
-    return (dy - height if dy > height // 2 else dy), (dx - width if dx > width // 2 else dx)
+    return (dy - height if dy > height // 2 else dy), (dx - width if dx > width // 2 else dx), float(surface.flat[index])
 
 
 def _residual(previous: np.ndarray, current: np.ndarray, dy: int, dx: int) -> float:
@@ -496,9 +500,12 @@ class FrameMeter:
         lap = 4 * frame[1:-1, 1:-1] - frame[:-2, 1:-1] - frame[2:, 1:-1] - frame[1:-1, :-2] - frame[1:-1, 2:]
         motion = pan = None
         if self._previous is not None:
-            dy, dx = _phase_shift(self._previous, frame, self._window)
+            dy, dx, peak = _phase_shift(self._previous, frame, self._window)
+            if peak < MIN_PEAK:  # no move explains the change: the camera's move is unknown, not still
+                dy = dx = 0
+            else:
+                pan = (round(dx / self.shape[1], 5), round(dy / self.shape[0], 5))
             motion = round(_residual(self._previous, frame, dy, dx), 4)
-            pan = (round(dx / self.shape[1], 5), round(dy / self.shape[0], 5))
         self.samples.append(
             Sample(
                 t=round(len(self.samples) / self.fps, 4),
@@ -558,7 +565,7 @@ def scene_metrics(
         within = [s for s in inside if s.motion is not None and s.t - 1 / signals.fps >= start - 1e-6]
         moves = [s.pan for s in within if s.pan is not None]
         jerks = [math.dist(a, b) for a, b in itertools.pairwise(moves)]
-        shake = round(math.sqrt(sum(j * j for j in jerks) / len(jerks)), 5) if jerks else (0.0 if moves else None)
+        shake = round(math.sqrt(sum(j * j for j in jerks) / len(jerks)), 5) if jerks else None
         metrics.update(
             exposure=round(_mean([s.luma for s in inside]) / 255, 4) if inside else None,
             dark=_mean([s.dark for s in inside]),

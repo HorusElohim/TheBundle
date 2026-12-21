@@ -268,9 +268,11 @@ def test_analysis_finds_the_labeled_cuts_upright_and_reuses_every_stage_after_a_
     portrait = sources["portrait.mp4"]
     assert portrait["orientation"] == "portrait" and portrait["video"]["rotation"] == 90
     assert (portrait["video"]["coded_width"], portrait["video"]["width"], portrait["video"]["height"]) == (320, 180, 320)
-    # Picture metrics follow the content: the still color card neither moves nor shakes; the test pattern moves.
+    # Picture metrics follow the content: the test pattern moves and its camera reads steady; the flat color card does
+    # not move, and no camera move can be read from it, so its stability is unknown rather than perfect.
     moving, card = sources["landscape.mp4"]["scenes"][0]["metrics"], sources["landscape.mp4"]["scenes"][3]["metrics"]
-    assert moving["motion"] > card["motion"] and card["motion"] < 1 and card["stability"] == 1
+    assert moving["motion"] > card["motion"] and card["motion"] < 1
+    assert moving["stability"] is not None and card["camera"] is None and card["stability"] is None
     assert 0 < card["exposure"] < 1 and card["sharpness"] < moving["sharpness"]
     # Sound: a tone, digital silence, none at all.
     assert (
