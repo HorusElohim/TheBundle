@@ -359,12 +359,12 @@ each beat's loudness and its energy, 0–1 between the track's 10th and 95th per
 beat on the strongest phase (an estimate); and drops, beats after which the next bar is 6 dB or more louder than the
 two bars before.
 
-**The director** (`director.py`, `director-1`) decides, by local rules over those facts, each written into the plan:
+**The director** (`director.py`, `director-2`) decides, by local rules over those facts, each written into the plan:
 
 | Decision | Rule |
 |---|---|
 | Music | Start on the beat that puts the strongest drop 40 % into the montage (or the first beat); fade out over 1 s |
-| Rhythm | Cut on beats: every 4 where the music is quiet, 2 where lively (energy ≥ 0.45), 1 at its loudest (≥ 0.85), always at a drop, shots 0.8–4 s, snapped to frames; even shots of at most 2 s without a beat |
+| Rhythm | Cut on beats: every 4 where the music is quiet, 2 where lively (energy ≥ 0.45), 1 at its loudest (≥ 0.85), always at a drop (a shot is held to a drop rather than leave it too short a shot), shots 0.8–4 s, snapped to frames; even shots of at most 2 s without a beat |
 | Story | The opening shot is the calmest clean one, the drop gets the liveliest, the close the most expressive (description estimate); the rest match their liveliness to the music's energy; each segment is used once before any repeats, a file is not cut to itself, the ranking's selection is preferred and rejected segments are never used |
 | Range | A lively shot takes the most eventful stretch of its segment, a calm one the middle, away from ranges of the file already used |
 | Reframe | Crop the displayed picture to the output's aspect ratio, following the attention track when 60 % of the shot's samples are sure of it (confidence ≥ 0.35), smoothed and panning at most a quarter picture per second; otherwise, and for a file analysed before attention was measured, centred |

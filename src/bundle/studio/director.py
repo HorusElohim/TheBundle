@@ -26,8 +26,9 @@ into the timeline (`why` on each clip, `decisions` in its provenance):
 1. **Music.** The montage plays one stretch of the soundtrack, starting on a beat: the beat that puts its strongest
    drop `drop_at` of the way in, or, without a drop, its first beat. A soundtrack shorter than the montage is refused.
 2. **Rhythm.** Cuts fall on the soundtrack's beats, snapped to output frames: every `calm_beats` beats where the music
-   is quiet, every `lively_beats` where it is lively and every `peak_beats` at its loudest, always at a drop, and never
-   making a shot shorter than `min_shot_s` or longer than `max_shot_s`. Without a beat, even shots of at most
+   is quiet, every `lively_beats` where it is lively and every `peak_beats` at its loudest, always at a drop (a shot is
+   held to a drop that would otherwise open too short a shot), and never making a shot shorter than `min_shot_s` or
+   longer than `max_shot_s`. Without a beat, even shots of at most
    `fallback_shot_s`.
 3. **Story.** The opening shot is the calmest clean one, the drop gets the liveliest, the last shot the most expressive
    (by the local description estimate) or else the best; every other shot matches its liveliness to the music's energy
@@ -61,7 +62,7 @@ from .moments import Candidate, Footage, Ranking
 from .soundtrack import SoundtrackAnalysis
 from .timeline import TICKS, Asset, Clip, Crop, Marker, Output, Provenance, Reframe, Soundtrack, Timeline, seconds, ticks
 
-DIRECTOR_VERSION = 1
+DIRECTOR_VERSION = 2  # bumped whenever a rule changes, so a plan made under the old rules is not found again
 
 
 class DirectorError(Exception):
@@ -305,6 +306,8 @@ def _slots(
         cut = next((d for d in drops if position < d < cut), cut)  # a drop always opens a shot
         while cut - position < shortest and (later := [t for t in times if t > cut]):
             cut = later[0]
+        # A drop just after this cut would open a shot too short to keep: end this one at the drop instead.
+        cut = next((d for d in drops if cut < d < cut + shortest and d - position <= longest), cut)
         if cut - position > longest:
             cut = max((t for t in times if position < t <= position + longest), default=snap(position + longest))
         if cut - position < shortest or duration - cut < shortest:
