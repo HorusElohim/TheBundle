@@ -895,7 +895,7 @@ class JobService:
     async def _fetch_files(self, job: Job, entry: CatalogEntry, todo: list[ModelFile]) -> None:
         """Each file to its verified place, resuming after a dropped connection; it gives up after
         `DOWNLOAD_ATTEMPTS` failures in a row without a new byte."""
-        meter, done = _Meter(), entry.size - sum(file.size for file in todo)
+        meter, done = Meter(), entry.size - sum(file.size for file in todo)
         for file in todo:
             failures, headers = 0, credentials(file.url, self._tokens)
 
@@ -916,7 +916,7 @@ class JobService:
             self.inventory.record(file.path, digest)
             done += file.size
 
-    def _download_progress(self, job: Job, file: ModelFile, value: int, total: int, meter: _Meter) -> None:
+    def _download_progress(self, job: Job, file: ModelFile, value: int, total: int, meter: Meter) -> None:
         if meter.due(value, final=value == total):
             self._progress[job.id] = Progress(node=file.path, label=file.name, value=value, max=total, rate=meter.rate)
             self._publish(job)
@@ -954,11 +954,11 @@ class JobService:
         return self.budget_view()
 
 
-class _Meter:
-    """A download's latest byte count, and its rate over the last interval of at least `PROGRESS_PERIOD_S`."""
+class Meter:
+    """A download's latest byte count, and its rate over the last interval of at least `period_s`."""
 
-    def __init__(self) -> None:
-        self.latest, self.rate = 0, None
+    def __init__(self, period_s: float = PROGRESS_PERIOD_S) -> None:
+        self.latest, self.rate, self.period_s = 0, None, period_s
         self._at: float | None = None
         self._value = 0
 
@@ -970,7 +970,7 @@ class _Meter:
             self._at, self._value = moment, value
             return True
         elapsed = moment - self._at
-        if elapsed < PROGRESS_PERIOD_S and not final:
+        if elapsed < self.period_s and not final:
             return False
         if elapsed > 0:
             self.rate = max(value - self._value, 0) / elapsed

@@ -1,0 +1,40 @@
+{% extends "layout.html" %}
+{% block scripts %}
+  <script type="module" src="{{ url_for('static', path='montage.js') }}?v={{ asset_version }}"></script>
+{% endblock %}
+{% block title %}Montage · TheBundle Studio{% endblock %}
+{% block main %}
+  <main class="page" data-montage>
+    <div class="page-head">
+      <div>
+        <p class="eyebrow">Portalis</p>
+        <h1>Montage</h1>
+        <p class="sub" data-summary>—</p>
+      </div>
+    </div>
+
+    <section class="card link-card" aria-labelledby="link-title">
+      <div class="card-head"><div><p class="eyebrow">Media source</p><h2 id="link-title">Open a share link</h2></div></div>
+      <form class="form" method="post" data-link-form>
+        <label>Portalis share link
+          <textarea name="link" rows="3" required autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"
+            placeholder="https://portalis.live/c#…"></textarea>
+        </label>
+        <label>Project name <small>(optional)</small>
+          <input name="name" maxlength="120" autocomplete="off">
+        </label>
+        <div class="actions"><button type="submit" class="primary" data-submit>Open link</button></div>
+        <p class="status" data-status role="status"></p>
+      </form>
+      <p class="hint">Studio's Portalis receiver opens the link and shows the collection's files; nothing is downloaded
+        until you press <strong>Import</strong>. The same collection always opens the same project. The link goes only
+        to the receiver: it is never kept in this page, the address bar or a log.</p>
+    </section>
+
+    <section class="card" aria-labelledby="projects-title">
+      <div class="card-head"><div><p class="eyebrow">Library</p><h2 id="projects-title">Projects</h2></div></div>
+      <ul class="job-list" data-projects></ul>
+      <p class="hint" data-projects-empty hidden>No project yet: open a share link above.</p>
+    </section>
+  </main>
+{% endblock %}

@@ -1,0 +1,38 @@
+{% extends "layout.html" %}
+{% block scripts %}
+  <script type="module" src="{{ url_for('static', path='montage.js') }}?v={{ asset_version }}"></script>
+{% endblock %}
+{% block title %}Project · Montage · TheBundle Studio{% endblock %}
+{% block main %}
+  <main class="page" data-project="{{ project_id }}">
+    <div class="page-head">
+      <div>
+        <p class="eyebrow"><a href="/montage">Montage</a></p>
+        <h1 data-field="name">—</h1>
+        <p class="sub"><span class="chip" data-field="state">—</span><span data-field="progress"></span></p>
+        <div class="job-bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" data-progress-bar hidden><span></span></div>
+      </div>
+      <div class="actions">
+        <button type="button" class="primary" data-action="import" disabled>Import</button>
+      </div>
+    </div>
+    <p class="notice" data-field="message" role="status"></p>
+
+    <section class="card" aria-labelledby="library-title">
+      <div class="card-head">
+        <div><p class="eyebrow">Media</p><h2 id="library-title">Library</h2></div>
+        <span class="chip" data-field="counts">—</span>
+      </div>
+      <ul class="media-grid" data-media></ul>
+      <p class="hint" data-media-empty>The collection's files appear here once the sender's file list arrives.</p>
+    </section>
+
+    <dialog class="viewer" data-viewer aria-labelledby="viewer-title">
+      <div class="card-head">
+        <h2 id="viewer-title" data-viewer-title>—</h2>
+        <button type="button" data-viewer-close>Close</button>
+      </div>
+      <figure class="player" data-viewer-body></figure>
+    </dialog>
+  </main>
+{% endblock %}

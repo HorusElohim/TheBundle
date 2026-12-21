@@ -73,6 +73,8 @@ class StudioSettings(Data):
     higgsfield_poll_s: tuple[float, float] = (2.0, 10.0)  # first status poll, then x1.5 up to the second
     models_root: Path | None = None  # ComfyUI's models folder on this host (the pod's data/models)
     models_catalog: Path = CATALOG
+    # The Portalis receiver's private directory (mode 0700): Montage imports shared collections into it. None: off.
+    portalis_root: Path | None = None
     # Optional download tokens, from the environment: each is sent only to its own host.
     hf_token: SecretStr | None = None
     civitai_token: SecretStr | None = None
@@ -88,6 +90,7 @@ class StudioSettings(Data):
             "higgsfield_key_id": os.getenv("HF_API_KEY_ID"),
             "higgsfield_key_secret": os.getenv("HF_API_KEY_SECRET"),
             "models_root": os.getenv("BUNDLE_STUDIO_MODELS"),
+            "portalis_root": os.getenv("BUNDLE_STUDIO_PORTALIS"),
             "hf_token": os.getenv("HF_TOKEN"),
             "civitai_token": os.getenv("CIVITAI_TOKEN"),
         }

@@ -1,0 +1,120 @@
+# Copyright 2026 HorusElohim
+#
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+
+"""Montage: the projects page with its share-link form, each project's media library, their API and live stream.
+
+A share link travels only in a request body: never in a URL, a page, a log line or an answer.
+"""
+
+import json
+
+from fastapi import Depends, Request, WebSocket
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
+from pydantic import ConfigDict
+from starlette.requests import HTTPConnection
+
+from bundle.core.data import Data
+from bundle.studio.montage import MontageService
+from bundle.website.core.templating import PageModule, base_context
+
+from .origin import refuse_cross_site, same_origin
+from .stream import stream
+
+page = PageModule(__file__, "Montage", slug="montage")
+guarded = [Depends(refuse_cross_site)]
+
+
+class LinkRequest(Data):
+    """A pasted Portalis share link, and the name for a new project (an existing one keeps its name). Unknown fields
+    are ignored rather than refused, so no refusal can echo a link sent under another name."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    link: str = ""  # missing: refused like an empty paste, never echoed back
+    name: str = ""
+
+
+def montage(connection: HTTPConnection) -> MontageService:
+    return connection.app.state.studio_montage
+
+
+@page.router.get("/montage", response_class=HTMLResponse)
+async def montage_page(request: Request) -> HTMLResponse:
+    return page.templates.TemplateResponse(request, "montage.html", base_context(request, {"active": "montage"}))
+
+
+@page.router.get("/montage/{project_id}", response_class=HTMLResponse)
+async def project_page(request: Request, project_id: str) -> HTMLResponse:
+    montage(request).project(project_id)
+    context = base_context(request, {"active": "montage", "project_id": project_id})
+    return page.templates.TemplateResponse(request, "montage_project.html", context)
+
+
+@page.router.get("/api/montage", dependencies=guarded)
+async def overview(request: Request):
+    """Whether the receiver is open (and why not), and every project, newest first."""
+    service = montage(request)
+    return {**service.status(), "projects": [service.view(project) for project in service.store.projects()]}
+
+
+@page.router.post("/api/montage/links", dependencies=guarded)
+async def open_link(request: Request, body: LinkRequest) -> JSONResponse:
+    """Open the project of the collection the link invites to: `201` new, `200` the collection's existing project;
+    `422` a text the receiver refuses, `503` without a receiver. Nothing is downloaded until Import."""
+    service = montage(request)
+    project, created = await service.open_link(body.link, body.name)
+    return JSONResponse(service.view(project), status_code=201 if created else 200)
+
+
+@page.router.get("/api/montage/projects/{project_id}", dependencies=guarded)
+async def get_project(request: Request, project_id: str):
+    service = montage(request)
+    return service.view(service.project(project_id))
+
+
+@page.router.post("/api/montage/projects/{project_id}/import", dependencies=guarded)
+async def import_project(request: Request, project_id: str):
+    """Import every file of the collection; a repeat changes nothing. `409` when the receiver no longer holds it."""
+    service = montage(request)
+    return service.view(service.request_import(project_id))
+
+
+@page.router.get("/api/montage/media/{media_id}", dependencies=guarded)
+async def media_file(request: Request, media_id: str, download: bool = False) -> FileResponse:
+    """A verified original where the receiver put it, with range requests for seeking; `download` asks to save it."""
+    path, item = montage(request).media_file(media_id)
+    media_type = item.info.media_type if item.info and item.info.media_type else "application/octet-stream"
+    disposition = "attachment" if download else "inline"
+    return FileResponse(path, media_type=media_type, filename=item.name, content_disposition_type=disposition)
+
+
+@page.router.get("/api/montage/media/{media_id}/thumbnail", dependencies=guarded)
+async def media_thumbnail(request: Request, media_id: str) -> FileResponse:
+    return FileResponse(montage(request).thumbnail(media_id), media_type="image/jpeg")
+
+
+@page.router.websocket("/ws/montage")
+async def montage_events(websocket: WebSocket) -> None:
+    """Each change of any project, as the project view the API returns, until the client leaves."""
+    if not same_origin(websocket):
+        await websocket.close(code=1008)
+        return
+    async with montage(websocket).watch() as watcher:  # watching before the client hears it is accepted
+        await websocket.accept()
+        await stream(websocket, watcher, json.dumps)
