@@ -79,6 +79,24 @@
       <ol class="scene-list" data-timeline-clips></ol>
     </section>
 
+    <section class="card" aria-labelledby="renders-title" data-renders-card hidden>
+      <div class="card-head">
+        <div><p class="eyebrow">Render</p><h2 id="renders-title">Montage</h2><small class="hint" data-render-summary></small></div>
+      </div>
+      <p class="hint">FFmpeg on Atlas renders the timeline on screen: a preview at a third of its frame, or the final export at its full frame, with a restrained grade, on the hardware encoder Atlas proved or the CPU. Originals are only read. Each shot's encode is kept and reused by the next render, and a montage is published only once its codec, size, frames and sound are checked.</p>
+      <form class="reference-form" data-render-form>
+        <label>Transition <select name="transition"><option value="cut">Cut</option><option value="dip">Dip to black · 3 frames</option></select></label>
+        <button type="submit" data-profile="preview">Render preview</button>
+        <button type="submit" class="primary" data-profile="final">Render final</button>
+      </form>
+      <p class="notice" data-render-status role="status"></p>
+      <figure class="player" data-render-player hidden>
+        <video controls preload="metadata" playsinline></video>
+        <figcaption data-render-facts></figcaption>
+      </figure>
+      <ul class="job-list" data-renders></ul>
+    </section>
+
     <dialog class="viewer" data-viewer aria-labelledby="viewer-title">
       <div class="card-head">
         <h2 id="viewer-title" data-viewer-title>—</h2>

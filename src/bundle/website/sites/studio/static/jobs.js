@@ -22,6 +22,7 @@ const time = (iso) => (iso ? new Date(iso).toLocaleString() : DASH);
 const title = (job) => {
   if (job.provider === "download") return `Install ${job.model}`;
   if (job.provider === "analysis") return `Analyse ${job.model}`;
+  if (job.provider === "render") return `Render ${job.model}`;
   return job.workflow ?? job.model ?? (job.origin === "comfyui" ? "Queued in ComfyUI" : "API prompt");
 };
 const PROVIDER = {
@@ -29,6 +30,7 @@ const PROVIDER = {
   higgsfield: { request: "Higgsfield request", prompt: "Show the JSON sent to Higgsfield" },
   download: { request: "Download", prompt: "Show the catalog files requested" },
   analysis: { request: "Analysis", prompt: "Show the source and configuration analysed" },
+  render: { request: "Render", prompt: "Show the timeline, sources and parameters rendered" },
 };
 
 function runtime(job) {
@@ -264,7 +266,7 @@ function initDetail(root) {
     updateBar(root.querySelector("[data-progress-bar]"), job);
     for (const name of ["id", "provider", "provider_job_id", "model"]) setField(name, job[name]);
     setField("provider_job_label", PROVIDER[job.provider]?.request);
-    root.querySelector('[data-field="provider_job_id"]').parentElement.hidden = ["download", "analysis"].includes(job.provider);  // Studio is the provider
+    root.querySelector('[data-field="provider_job_id"]').parentElement.hidden = ["download", "analysis", "render"].includes(job.provider);  // Studio is the provider
     setField("prompt_label", PROVIDER[job.provider]?.prompt);
     for (const row of root.querySelectorAll("[data-paid]")) row.hidden = !paid;
     setField("charge", job.charge ? `${usd(job.charge.usd)} · ${job.charge.state}` : "nothing reserved");

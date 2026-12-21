@@ -2,7 +2,7 @@
 // Montage stream. Every value comes from the server; what it does not know renders as "—". A pasted link is sent in
 // a request body and dropped: it never reaches the address bar, storage or the page.
 
-import { api, element } from "./jobs.js";
+import { api, assetUrl, connect as connectJobs, element, jobRow } from "./jobs.js";
 import { bytes } from "./models.js";
 
 const DASH = "—";
@@ -387,6 +387,15 @@ function clipRow(clip, timeline, item, play) {
   return row;
 }
 
+// What render.json measured of a published montage.
+function renderFacts(record) {
+  const out = record.output;
+  const accel = record.acceleration;
+  const decode = accel.decoder ? ` · ${accel.decoder} decode` : "";
+  const units = record.units;
+  return `${record.profile.name} · ${out.codec} ${out.width}×${out.height} · ${out.frame_rate} fps · ${out.frames} frames · ${out.duration_s.toFixed(2)} s · ${out.audio.codec} ${out.audio.sample_rate / 1000} kHz ×${out.audio.channels} · ${accel.encoder}${decode} · ${units.reused} of ${units.total} shots reused · revision ${record.revision}`;
+}
+
 function mediaTile(item, open) {
   const fraction = item.bytes && item.verified_bytes != null ? item.verified_bytes / item.bytes : null;
   const children = [
@@ -417,6 +426,12 @@ function initProject(root) {
   const referenceForm = root.querySelector("[data-reference-form]");
   const timelineCard = root.querySelector("[data-timeline-card]");
   const directForm = root.querySelector("[data-direct-form]");
+  const rendersCard = root.querySelector("[data-renders-card]");
+  const renderForm = root.querySelector("[data-render-form]");
+  const renderList = root.querySelector("[data-renders]");
+  const renderPlayer = root.querySelector("[data-render-player]");
+  let renders = new Map();
+  let playing = null;
   let timeline = null;
   let directing = false;
   let media = new Map();
@@ -520,7 +535,62 @@ function initProject(root) {
     if (plan.soundtrack && [...form.soundtrack.options].some((option) => option.value === plan.soundtrack.asset)) form.soundtrack.value = plan.soundtrack.asset;
     if ([...form.shape.options].some((option) => option.value === `${out.width}x${out.height}`)) form.shape.value = `${out.width}x${out.height}`;
     form.duration_s.value = String(out.duration / plan.ticks_per_second);
+    rendersCard.hidden = false;
+    syncRender();
   }
+
+  // Renders: the project's render jobs, newest first, kept live from the jobs stream; the newest published montage plays.
+  function syncRender() {
+    root.querySelector("[data-render-summary]").textContent = timeline ? `Renders revision ${timeline.revision}` : "";
+    for (const button of renderForm.querySelectorAll("button")) button.disabled = timeline == null;
+  }
+
+  async function showRenders() {
+    const jobs = [...renders.values()].sort((a, b) => b.created_at.localeCompare(a.created_at));
+    rendersCard.hidden = timeline == null && !jobs.length;
+    renderList.replaceChildren(...jobs.map(jobRow));
+    const newest = jobs.find((job) => job.state === "succeeded" && job.assets.length === 2);
+    if (!newest || newest.id === playing) return;
+    playing = newest.id;
+    renderPlayer.querySelector("video").src = assetUrl(newest, 0);
+    renderPlayer.hidden = false;
+    try {
+      root.querySelector("[data-render-facts]").textContent = renderFacts(await api(assetUrl(newest, 1)));
+    } catch (error) {
+      root.querySelector("[data-render-facts]").textContent = error.message;
+    }
+  }
+
+  async function loadRenders() {
+    try {
+      renders = new Map((await api(`/api/montage/projects/${projectId}/renders`)).map((job) => [job.id, job]));
+      showRenders();
+    } catch (error) {
+      root.querySelector("[data-render-status]").textContent = error.message;
+    }
+  }
+
+  renderForm.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const status = root.querySelector("[data-render-status]");
+    const dip = renderForm.elements.transition.value === "dip";
+    const body = { revision: timeline.revision, profile: event.submitter.dataset.profile, transition: dip ? { kind: "dip", frames: 3 } : { kind: "cut", frames: 0 } };
+    status.textContent = "";
+    try {
+      const job = await api(`/api/montage/projects/${projectId}/renders`, { method: "POST", body: JSON.stringify(body) });
+      renders.set(job.id, job);
+      showRenders();
+    } catch (error) {
+      status.textContent = error.message;
+    }
+  });
+
+  connectJobs((job) => {
+    if (job.provider === "render" && job.parameters.project === projectId) {
+      renders.set(job.id, job);
+      showRenders();
+    }
+  });
 
   async function loadTimeline() {
     try {
@@ -629,6 +699,7 @@ function initProject(root) {
       render(await api(`/api/montage/projects/${projectId}`));
       await loadReference();
       if (timeline == null) await loadTimeline();
+      await loadRenders();
     } catch (error) {
       field("message").hidden = false;
       field("message").textContent = error.message;
