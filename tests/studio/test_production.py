@@ -97,7 +97,7 @@ def test_one_link_makes_a_playable_montage_and_an_alternative_reuses_every_analy
             analyses = {j["id"] for j in _jobs(app, "analysis")}
             again = _produce(app, project=project_id, profile="festival", duration_s=15, aspect="9:16")
             repeated = _finished(app, again["id"])
-            other = _produce(app, project=project_id, profile="cinematic", duration_s=5, aspect="1:1", engine="conventional")
+            other = _produce(app, project=project_id, profile="cinematic", duration_s=5, aspect="1:1", engine="local")
             alternative = _finished(app, other["id"])
             after = {j["id"] for j in _jobs(app, "analysis")}
             renders = _jobs(app, "render")
@@ -129,7 +129,7 @@ def test_one_link_makes_a_playable_montage_and_an_alternative_reuses_every_analy
     assert after == analyses  # neither the repeat nor the alternative analysed anything again
     assert alternative["checkpoints"][1]["result"]["jobs"] == stages["analysis"]["result"]["jobs"]
     assert alternative["checkpoints"][3]["result"]["revision"] != stages["direction"]["result"]["revision"]
-    assert len(renders) == 2 and alternative["checkpoints"][4]["result"]["generated"] is None
+    assert len(renders) == 2 and alternative["checkpoints"][4]["result"]["generated"]["status"] == "not used"
     assert [job["id"] for job in listed] == [other["id"], again["id"], job["id"]]
 
 

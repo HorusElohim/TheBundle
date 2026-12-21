@@ -513,7 +513,8 @@ the same video again is the same file. Only the link leaves this host. Use music
 
 **Engines** cost nothing and keep every file on this host: `local` (the default) adds the
 [local generated transition](#local-generated-transition) where it fits best and keeps the plain cut, with the reason,
-when it is refused or unavailable; `conventional` uses no model at all. A paid provider is never a production engine:
+when it is refused or unavailable; on Cinematic and Emotional, whose cuts dip through black, it keeps the dips and
+says so (a generated transition only replaces a plain cut); `conventional` uses no model at all. A paid provider is never a production engine:
 Montage media are never sent off this host.
 
 ## Paid generation (Higgsfield)

@@ -54,8 +54,9 @@ ASPECTS: dict[str, tuple[int, int]] = {"9:16": (1080, 1920), "1:1": (1080, 1080)
 DURATIONS = (15, 30, 60)
 Engine = Literal["local", "conventional"]
 ENGINES: dict[str, str] = {
-    "local": "Local AI on this host: one generated 25-frame transition at the cut where it fits best, a normal cut "
-    "when it is refused or unavailable; no cost, nothing leaves Atlas.",
+    "local": "Local AI on this host: one generated 25-frame transition at the plain cut where it fits best, a normal "
+    "cut when it is refused or unavailable (profiles that dip through black keep their dips); no cost, nothing leaves "
+    "Atlas.",
     "conventional": "Deterministic: cuts, grade and effects only, no model; the same inputs give the same file.",
 }
 
@@ -363,7 +364,7 @@ class Productions:
             profile=request.output,
             grade=profile.grade,
             transition=profile.transition,
-            generated=bridges.GeneratedTransition() if request.engine == "local" else None,
+            generated=bridges.GeneratedTransition() if request.engine == "local" and profile.transition.kind == "cut" else None,
         )
         started = _checkpoint(job, "render")
         child = self.jobs.store.get(started.result["job"]) if started else None
@@ -383,6 +384,11 @@ class Productions:
         record = json.loads(self.jobs.asset(child.id, 1)[0].read_text())
         video = child.assets[0]
         bridge = record.get("generated_transition")
+        if request.engine == "local" and render.generated is None:  # the profile's dips are its look: kept
+            bridge = {
+                "status": "not used",
+                "reason": f"{profile.label} dips through black at every cut; a generated transition only replaces a plain cut",
+            }
         result = {
             "job": child.id,
             "file": video.path,
