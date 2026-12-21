@@ -359,16 +359,20 @@ def test_a_timeline_covers_exactly_its_duration_at_any_rate_and_is_the_same_for_
     assert planned(sound, target, DirectorConfig(calm_beats=8)).provenance.key != plan.provenance.key
 
 
-def test_a_drop_opens_a_shot_even_off_the_bar_grid_and_gets_the_liveliest_segment():
-    # The music starts so the drop lands 12.5 s in: 25 beats, off the 4-beat grid the quiet part is cut on.
-    plan = planned(music(120.0, 60.0, drop=20.0), Target(), DirectorConfig(drop_at=12.5 / 30))
+@pytest.mark.parametrize(
+    ("lands", "last_before"),
+    [(13.0, 1.0), (12.5, 2.5)],  # 1 s after a cut: the shot is cut short; 0.5 s after: the shot is held to the drop
+)
+def test_a_drop_opens_a_shot_even_off_the_bar_grid_and_gets_the_liveliest_segment(lands, last_before):
+    # The music starts so the drop lands off the 4-beat grid the quiet part is cut on (every 2 s at 120 BPM).
+    plan = planned(music(120.0, 60.0, drop=20.0), Target(), DirectorConfig(drop_at=lands / 30))
     drop = next(m.t for m in plan.markers if m.kind == "drop")
-    assert drop == 12.5 * TICKS
+    assert drop == lands * TICKS
     landing = next(c for c in plan.video if c.start == drop)
     assert landing.why.startswith("on the drop") and landing.candidate == "one@0.000"  # the liveliest segment
     before = [c.end - c.start for c in plan.video if c.end <= drop]
-    assert before[:-1] and set(before[:-1]) == {2 * TICKS}  # quiet: 4 beats a shot...
-    assert before[-1] == 2.5 * TICKS  # ...the last one held to the drop rather than leave it a 0.5 s shot
+    assert before[:-1] and set(before[:-1]) == {2 * TICKS}  # quiet: 4 beats a shot, then one that ends on the drop
+    assert before[-1] == last_before * TICKS
 
 
 def test_a_soundtrack_shorter_than_the_montage_is_refused():
