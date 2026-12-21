@@ -352,8 +352,8 @@ its configuration, the ranking, analyses and soundtrack analysis it read, the ke
 timeline that breaks a rule (a gap or overlap, a cut off a frame, a range past its source's end, a crop off the picture
 or of another aspect ratio, music outside the output) does not load, and the refusal lists every broken rule.
 
-**The soundtrack** is analysed on its own (`soundtrack.py`), into `<data>/montage/soundtracks/<sha256>/`, never
-touching the footage's analysis: mono 22.05 kHz from FFmpeg; onsets by spectral flux over 24 log-spaced bands; the
+**The soundtrack** is analysed on its own (`soundtrack.py`), into `<data>/montage/soundtracks/<sha256>/` with its own
+identity cache beside them, never touching the footage's analysis: mono 22.05 kHz from FFmpeg; onsets by spectral flux over 24 log-spaced bands; the
 tempo by the onsets' autocorrelation over 60–200 BPM, weighted towards 120; beats by dynamic programming (Ellis 2007);
 each beat's loudness and its energy, 0–1 between the track's 10th and 95th percentiles; downbeats as every fourth
 beat on the strongest phase (an estimate); and drops, beats after which the next bar is 6 dB or more louder than the

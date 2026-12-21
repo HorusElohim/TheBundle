@@ -51,7 +51,7 @@ import numpy as np
 from bundle.core import logger
 from bundle.core.data import Data, Field
 
-from .analysis import AnalysisError, Stages, _key, read_probe, remove_partials, run_tool, tool_versions
+from .analysis import AnalysisError, Stages, _key, identify, read_probe, remove_partials, run_tool, tool_versions
 
 log = logger.get_logger(__name__)
 
@@ -256,6 +256,10 @@ class Soundtracks:
     def __init__(self, root: Path, config: SoundtrackConfig | None = None) -> None:
         self.root, self.config = root, config or SoundtrackConfig()
         self._turn = asyncio.Lock()  # one decode at a time: two requests for one track make one file
+
+    def identify(self, source: Path) -> str:
+        """The soundtrack's digest, cached in this root: identifying it never writes into the footage's analysis."""
+        return identify(source, self.root / "identities.json")
 
     def key(self, tools: dict[str, str]) -> str:
         return _key(

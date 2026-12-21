@@ -29,6 +29,7 @@ import hashlib
 import itertools
 import json
 import math
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -127,6 +128,11 @@ def seconds_decoded(original: Path, start: int, length: int) -> float:
     return len(pcm) / 2 / 48000
 
 
+def analyses_of(root: Path) -> dict[str, int]:
+    """The soundtrack analysis files under `root`, each with its mtime (its identity cache aside)."""
+    return {name: stamp for name, stamp in stage_files(root).items() if "/soundtrack-" in name}
+
+
 def centre(clip) -> float:
     crop = clip.reframe.keyframes[0]
     return crop.x + crop.w / 2
@@ -150,13 +156,16 @@ def test_ten_clips_and_a_soundtrack_make_a_valid_30_s_vertical_timeline_that_reu
             again = app.post(url, json={"soundtrack": ids["drums-120.m4a"]})
             analysis_files, ranking_files = stage_files(data / "analysis"), stage_files(data / "montage" / "moments")
             jobs, prompts = {item["id"]: item["analysis"]["job"] for item in view["media"]}, len(comfy.prompts)
-            music_files = stage_files(data / "montage" / "soundtracks")
+            music_files = analyses_of(data / "montage" / "soundtracks")
+            # The Portalis receiver touches a verified file's mtime when it re-checks its pieces after a restart: the
+            # soundtrack is identified again then, and that must not write into the footage's analysis either.
+            os.utime(receiver.output / KEY / "drums-100.m4a")
             other_music = app.post(url, json={"soundtrack": ids["drums-100.m4a"]})
-            music_after_change = stage_files(data / "montage" / "soundtracks")
+            music_after_change = analyses_of(data / "montage" / "soundtracks")
             square = app.post(
                 url, json={"soundtrack": ids["drums-120.m4a"], "target": {"width": 1080, "height": 1080, "duration_s": 20}}
             )
-            music_after_target = stage_files(data / "montage" / "soundtracks")
+            music_after_target = analyses_of(data / "montage" / "soundtracks")
             reused = {
                 "analysis": stage_files(data / "analysis") == analysis_files,
                 "ranking": stage_files(data / "montage" / "moments") == ranking_files,

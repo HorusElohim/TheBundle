@@ -663,6 +663,28 @@ def scene_metrics(
 # The analysis of one source
 
 
+def identify(source: Path, identities: Path) -> str:
+    """The SHA-256 of `source`'s bytes, cached in the `identities` file by where the file is and how it looks on disk
+    (size, mtime, inode): a file that was touched is read again."""
+    stat = source.stat()
+    mark = f"{source.resolve()}|{stat.st_size}|{stat.st_mtime_ns}|{stat.st_ino}"
+    known = {}
+    if identities.is_file():
+        try:
+            known = json.loads(identities.read_text())
+        except ValueError:
+            known = {}
+    if mark in known:
+        return known[mark]
+    digest = sha256(source)
+    known[mark] = digest
+    identities.parent.mkdir(parents=True, exist_ok=True)
+    partial = identities.with_name(f"identities.{uuid.uuid4().hex[:8]}.part")
+    partial.write_text(json.dumps(known, sort_keys=True))
+    partial.replace(identities)
+    return digest
+
+
 class Stages:
     """One source's analysis folder: each stage's file, written whole (via rename), and found again by its key."""
 
@@ -703,26 +725,8 @@ class Analyzer:
     def folder(self, digest: str) -> Path:
         return self.root / digest
 
-    # Identity: the digest of the bytes, cached by where the file is and how it looks on disk
-
     def identify(self, source: Path) -> str:
-        stat = source.stat()
-        mark = f"{source.resolve()}|{stat.st_size}|{stat.st_mtime_ns}|{stat.st_ino}"
-        known = {}
-        if self._identities.is_file():
-            try:
-                known = json.loads(self._identities.read_text())
-            except ValueError:
-                known = {}
-        if mark in known:
-            return known[mark]
-        digest = sha256(source)
-        known[mark] = digest
-        self.root.mkdir(parents=True, exist_ok=True)
-        partial = self._identities.with_name(f"identities.{uuid.uuid4().hex[:8]}.part")
-        partial.write_text(json.dumps(known, sort_keys=True))
-        partial.replace(self._identities)
-        return digest
+        return identify(source, self._identities)
 
     def _timeout(self, probe: Probe | None) -> float:
         duration = probe.duration_s if probe and probe.duration_s else 0.0

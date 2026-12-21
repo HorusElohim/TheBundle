@@ -887,7 +887,7 @@ class MontageService:
         path, item = self.media_file(item.id)
         footage, _ = await asyncio.to_thread(self._footage, project_id)
         ranking = await asyncio.to_thread(self._ranking, project_id, footage)
-        digest = await asyncio.to_thread(self.jobs.analyzer.identify, path)
+        digest = await asyncio.to_thread(self.soundtracks.identify, path)
         try:
             music = await self.soundtracks.analyze(path, digest, item.name)
         except AnalysisError as error:
