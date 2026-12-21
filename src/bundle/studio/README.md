@@ -339,18 +339,20 @@ unusable pick.
 moments cut to one of the project's sound files, and keeps it as the project's next revision (`201`). The same ranking,
 soundtrack analysis, target and director find the revision they made before (`200`), byte for byte; `GET …/timeline`
 reads the latest, `GET …/timelines` lists them and `GET …/timelines/{revision}` reads one. A refusal (`422`) says why:
-no usable segment, a soundtrack shorter than the montage, a file without sound. Nothing is rendered here.
+no usable segment that can fill a frame, a target that rounds to zero frames, a soundtrack shorter than the montage,
+or a file without sound. A refusal creates no revision. Nothing is rendered here.
 
 **The contract** (`timeline.py`, `kind` `bundle.studio.timeline`, `version` 1) counts every time in ticks, 30 000 to the
-second, so frames of 24, 25, 30, 50, 60 and 30000/1001 fps are whole numbers of ticks. `assets` name the immutable
+second. The `fps` field is a positive integer that divides 30 000 exactly (e.g. 24, 25, 30, 50 and 60). `assets` name the immutable
 sources by media id and SHA-256, with the displayed size and duration planned against; `video` is the ordered clips,
 which tile `[0, duration)` exactly on frame boundaries, each playing `[source_in, source_out)` of one asset at normal
 speed (a still holds), with crop keyframes over the displayed picture (fractions, linear between keyframes), its own
 sound's gain under the music (or muted) and why it was chosen; `soundtrack` places `[source_in, source_out)` of the
 music on the output with its fade; `markers` are the beats, downbeats, drop and cuts; `provenance` names the director,
 its configuration, the ranking, analyses and soundtrack analysis it read, the key over them and each decision. A
-timeline that breaks a rule (a gap or overlap, a cut off a frame, a range past its source's end, a crop off the picture
-or of another aspect ratio, music outside the output) does not load, and the refusal lists every broken rule.
+timeline that breaks a rule does not load: clips must tile whole frames, picture sources need positive displayed
+dimensions, used video and soundtrack ranges need positive source durations, crops must stay inside the picture
+at the target aspect ratio, and gains must be finite.
 
 **The soundtrack** is analysed on its own (`soundtrack.py`), into `<data>/montage/soundtracks/<sha256>/` with its own
 identity cache beside them, never touching the footage's analysis: mono 22.05 kHz from FFmpeg; onsets by spectral flux over 24 log-spaced bands; the
@@ -359,14 +361,14 @@ each beat's loudness and its energy, 0–1 between the track's 10th and 95th per
 beat on the strongest phase (an estimate); and drops, beats after which the next bar is 6 dB or more louder than the
 two bars before.
 
-**The director** (`director.py`, `director-2`) decides, by local rules over those facts, each written into the plan:
+**The director** (`director.py`, `director-3`) decides, by local rules over those facts, each written into the plan:
 
 | Decision | Rule |
 |---|---|
 | Music | Start on the beat that puts the strongest drop 40 % into the montage (or the first beat); fade out over 1 s |
 | Rhythm | Cut on beats: every 4 where the music is quiet, 2 where lively (energy ≥ 0.45), 1 at its loudest (≥ 0.85), always at a drop (a shot is held to a drop rather than leave it too short a shot), shots 0.8–4 s, snapped to frames; even shots of at most 2 s without a beat |
 | Story | The opening shot is the calmest clean one, the drop gets the liveliest, the close the most expressive (description estimate); the rest match their liveliness to the music's energy; each segment is used once before any repeats, a file is not cut to itself, the ranking's selection is preferred and rejected segments are never used |
-| Range | A lively shot takes the most eventful stretch of its segment, a calm one the middle, away from ranges of the file already used |
+| Range | Split a beat slot into whole-frame shots when no available segment is long enough to fill it. A lively shot takes the most eventful stretch of its segment, a calm one the middle, away from ranges of the file already used |
 | Reframe | Crop the displayed picture to the output's aspect ratio, following the attention track when 60 % of the shot's samples are sure of it (confidence ≥ 0.35), smoothed and panning at most a quarter picture per second; otherwise, and for a file analysed before attention was measured, centred |
 | Sound | Each shot's own sound 18 dB under the music; a silent or soundless file is muted |
 

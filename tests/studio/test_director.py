@@ -252,7 +252,7 @@ def test_ten_clips_and_a_soundtrack_make_a_valid_30_s_vertical_timeline_that_reu
     )
     # Provenance: the director, its inputs and why.
     provenance = plan.provenance
-    assert provenance.director == "director-2" and provenance.ranking["key"] == moments["key"]
+    assert provenance.director == "director-3" and provenance.ranking["key"] == moments["key"]
     assert provenance.soundtrack["sha256"] == hashlib.sha256(files["drums-120.m4a"]).hexdigest()
     assert len(provenance.decisions) == 3 and all(clip.why for clip in plan.video)
     # Another soundtrack, then another target: new revisions, the footage's analyses and ranking only read, the model
@@ -277,6 +277,35 @@ def test_ten_clips_and_a_soundtrack_make_a_valid_30_s_vertical_timeline_that_reu
     # Originals: never changed.
     for name, data_ in files.items():
         assert (receiver.output / KEY / name).read_bytes() == data_
+
+
+@ffmpeg
+@pytest.mark.parametrize(
+    ("pcm_length", "duration", "reason"),
+    [(2, 0.01, "at least one frame"), (0.1, 1, "shorter than the 1 s montage")],
+    ids=["sub_frame_target", "short_pcm"],
+)
+def test_studio_refuses_impossible_durations_without_saving_a_revision(tmp_path, receiver, pcm_length, duration, reason):
+    originals = tmp_path / "originals"
+    originals.mkdir()
+    _make(originals / "clip.mp4", "-f", "lavfi", "-i", "testsrc2=s=160x90:r=30", "-t", "2", "-c:v", "libx264")
+    _make(originals / "music.wav", "-f", "lavfi", "-i", f"sine=f=440:r=22050:d={pcm_length}")
+    files = {path.name: path.read_bytes() for path in originals.iterdir()}
+    receiver.offer(KEY, files, LINK)
+    comfy = FakeComfy(tmp_path / "comfy-output", [MODEL])
+    try:
+        with studio(tmp_path, comfy.port, receiver) as app:
+            project_id = imported(app, receiver, files)
+            view = analysed(app, project_id)
+            assert all(item["analysis"]["state"] == "succeeded" for item in view["media"]), view
+            music_id = next(item["id"] for item in view["media"] if item["name"] == "music.wav")
+            base = f"/api/montage/projects/{project_id}"
+            refused = app.post(f"{base}/timeline", json={"soundtrack": music_id, "target": {"duration_s": duration}})
+            assert refused.status_code == 422, refused.text
+            assert reason in refused.json()["detail"]
+            assert app.get(f"{base}/timelines").json() == []
+    finally:
+        comfy.stop()
 
 
 def synthetic_track(bpm: float, offset: float, drop: float, length: float, rate: int = 22050) -> np.ndarray:
@@ -384,6 +413,37 @@ def test_a_drop_opens_a_shot_even_off_the_bar_grid_and_gets_the_liveliest_segmen
     assert before[-1] == last_before * TICKS
 
 
+def test_director_splits_slots_to_fit_non_frame_aligned_segments():
+    shots = [footage("short", [(0, 1.025, 1, 15.0)])]
+    ranking = rank(shots)
+    assert ranking.candidates[0].rejected is None
+    sound = music(60 / 0.508333, 10.0)
+    plan = direct(shots, ranking, sound, soundtrack_asset("sound", sound.name, 1000, "audio", sound), Target(duration_s=6))
+    assert plan.output.duration == sum(c.end - c.start for c in plan.video) == 180_000
+    assert all(0 <= c.source_in < c.source_out <= 30_750 for c in plan.video)
+    assert all(0 < c.end - c.start <= 30 * plan.output.frame for c in plan.video)
+    assert 61 * plan.output.frame in {c.end for c in plan.video}  # original beat cut survives
+
+
+def test_director_refuses_when_no_segment_can_fill_one_output_frame():
+    shots = [footage("short", [(0, 1.025, 1, 15.0)])]
+    ranking = rank(shots)
+    assert ranking.candidates[0].rejected is None
+    # The ranked segment may end after the last presented picture, e.g. when the container outlasts video.
+    shots[0].manifest.probe.duration_s = 0.025
+    sound = music(None, 10.0)
+    with pytest.raises(DirectorError, match="one output frame"):
+        direct(shots, ranking, sound, soundtrack_asset("sound", sound.name, 1000, "audio", sound), Target(duration_s=6))
+
+
+def test_director_refuses_a_project_without_bounded_picture_sources():
+    shots = [footage("unmeasured", [(0, 4, 1, 15.0)])]
+    shots[0].manifest.probe.video.width = None
+    sound = music(None, 10.0)
+    with pytest.raises(DirectorError, match="No usable segment"):
+        direct(shots, rank(shots), sound, soundtrack_asset("sound", sound.name, 1000, "audio", sound), Target(duration_s=6))
+
+
 def test_a_soundtrack_shorter_than_the_montage_is_refused():
     with pytest.raises(DirectorError, match="shorter than the 30 s montage"):
         planned(music(120.0, 20.0), Target())
@@ -408,6 +468,44 @@ def test_a_broken_timeline_is_refused_with_every_rule_it_breaks():
     ):
         assert rule in message, (rule, message)
     assert Timeline.model_validate(good).model_dump(mode="json") == good
+
+
+@pytest.mark.parametrize(
+    ("section", "field", "value", "message"),
+    [
+        ("output", "fps", 30_001, "ticks per frame"),
+        ("output", "fps", 29, "ticks per frame"),
+        ("picture", "duration", None, "no positive source duration"),
+        ("picture", "width", None, "no positive display dimensions"),
+        ("picture", "height", 0, "no positive display dimensions"),
+        ("music asset", "duration", None, "no positive source duration"),
+        ("music asset", "duration", 0, "no positive source duration"),
+        ("soundtrack", "gain_db", math.inf, "finite"),
+        ("clip", "audio_gain_db", -math.inf, "finite"),
+        ("reframe", "confidence", math.nan, "finite"),
+        ("soundtrack", "tempo_bpm", math.nan, "finite"),
+    ],
+)
+def test_timeline_load_requires_renderable_source_metadata_and_values(section, field, value, message):
+    plan = planned(music(120.0, 60.0), Target()).model_dump(mode="json")
+    clip = plan["video"][0]
+    by_id = {a["id"]: a for a in plan["assets"]}
+    sections = {
+        "output": plan["output"],
+        "picture": by_id[clip["asset"]],
+        "music asset": by_id[plan["soundtrack"]["asset"]],
+        "soundtrack": plan["soundtrack"],
+        "clip": clip,
+        "reframe": clip["reframe"],
+    }
+    if section == "picture" and field == "duration":
+        clip["source_in"] += 10**9
+        clip["source_out"] += 10**9  # the span length still matches, but the source range is unbounded
+    if section == "clip":
+        by_id[clip["asset"]]["audio"] = True  # this isolates invalid gain from a missing audio stream
+    sections[section][field] = value
+    with pytest.raises(ValueError, match=message):
+        Timeline.model_validate_json(json.dumps(plan))
 
 
 if __name__ == "__main__":  # pragma: no cover - make the fixture for a live run: python test_director.py <folder>

@@ -35,7 +35,7 @@ from starlette.responses import Response
 from test_analysis import KEY, LINK, MODEL, FakeComfy, analysed, imported, studio
 from test_montage import ffmpeg
 
-from bundle.studio.analysis import AnalysisConfig, Fingerprints, Manifest, Probe, Sample, Scene, Signals, SourceRef
+from bundle.studio.analysis import AnalysisConfig, Fingerprints, Manifest, Probe, Sample, Scene, Signals, SourceRef, VideoStream
 from bundle.studio.moments import Annotation, Footage, MomentsConfig, Pick, Reference, compare, rank
 from bundle.studio.montage import MontageStore, StaleReference
 
@@ -245,7 +245,7 @@ def footage(media_id: str, scenes: list[tuple[float, float, int, float]]) -> Foo
         source=SourceRef(sha256=hashlib.sha256(media_id.encode()).hexdigest(), bytes=1, name="as-first-analysed.bin"),
         tools={},
         config=AnalysisConfig(),
-        probe=Probe(kind="video", duration_s=duration),
+        probe=Probe(kind="video", duration_s=duration, video=VideoStream(width=640, height=360)),
         scenes=[Scene(index=i, start_s=s, end_s=e) for i, (s, e, _, _) in enumerate(scenes)],
         signals=Signals(width=320, height=180, fps=4, samples=samples),
         fingerprints=Fingerprints(file="prints.npy", fps=2, count=len(frames)),

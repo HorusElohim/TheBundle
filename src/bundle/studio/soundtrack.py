@@ -131,7 +131,10 @@ def onset_strength(pcm: np.ndarray, config: SoundtrackConfig) -> np.ndarray:
     bands = np.add.reduceat(magnitude, edges[:-1], axis=1) / np.diff(edges)
     spectra = np.log1p(100 * bands)
     flux = np.clip(np.diff(spectra, axis=0, prepend=spectra[:1]), 0, None).sum(axis=1)
-    trend = np.convolve(flux, np.ones(31) / 31, mode="same")  # about 0.36 s at the defaults
+    kernel = np.ones(31) / 31  # about 0.36 s at the defaults
+    middle = len(kernel) // 2
+    # Centre on the flux, even when it is shorter than the smoothing kernel.
+    trend = np.convolve(flux, kernel, mode="full")[middle : middle + len(flux)]
     return np.clip(flux - trend, 0, None)
 
 

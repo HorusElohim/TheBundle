@@ -62,7 +62,7 @@ from .moments import Candidate, Footage, Ranking
 from .soundtrack import SoundtrackAnalysis
 from .timeline import TICKS, Asset, Clip, Crop, Marker, Output, Provenance, Reframe, Soundtrack, Timeline, seconds, ticks
 
-DIRECTOR_VERSION = 2  # bumped whenever a rule changes, so a plan made under the old rules is not found again
+DIRECTOR_VERSION = 3  # bumped whenever a rule changes, so a plan made under the old rules is not found again
 
 
 class DirectorError(Exception):
@@ -165,15 +165,19 @@ def direct(
     target, config = target or Target(), config or DirectorConfig()
     frame = TICKS // target.fps
     duration = round(target.duration_s * target.fps) * frame
+    if not duration:
+        raise DirectorError(f"The montage must last at least one frame at {target.fps} fps.")
     by_id = {item.media_id: item for item in footage}
     decisions: list[str] = []
     music_in = _music_start(music, music_asset, duration, config, decisions)
     shots = _shots(ranking, by_id)
     if not shots:
-        raise DirectorError("No usable segment: analyse the footage, and keep at least one segment the ranking did not reject.")
+        raise DirectorError("No usable segment with measured source bounds and picture dimensions. Check the footage analysis.")
     slots = _slots(music, music_in, duration, frame, config, decisions)
-    slots = _fit(slots, max(shot.length for shot in shots), frame)
-    cast = _cast(slots, shots, config)
+    fitted = _fit(slots, max(shot.length for shot in shots), frame)
+    if added := len(fitted) - len(slots):
+        decisions.append(f"Source fit: added {added} cuts to stay inside the available source ranges.")
+    cast = _cast(fitted, shots, config)
     used: dict[str, list[tuple[int, int]]] = {}
     clips = [_clip(index, slot, shot, why, used, target, config) for index, (slot, shot, why) in enumerate(cast)]
     out = Output(width=target.width, height=target.height, fps=target.fps, duration=duration)
@@ -336,10 +340,16 @@ def _slots(
 
 def _fit(slots: list[Slot], longest: float, frame: int) -> list[Slot]:
     """Split, on frames, any place longer than the longest usable segment, so every place has a shot that fills it."""
+    if not math.isfinite(longest):
+        return slots  # a still can fill any slot
+    capacity = int(longest) // frame
+    if capacity < 1:
+        raise DirectorError("No usable segment can fill one output frame at the requested frame rate.")
     fitted: list[Slot] = []
     for slot in slots:
-        pieces = max(1, math.ceil(slot.length / longest)) if math.isfinite(longest) else 1
-        edges = [slot.start + round(slot.length * i / pieces / frame) * frame for i in range(pieces)] + [slot.end]
+        frames = slot.length // frame
+        pieces = (frames + capacity - 1) // capacity
+        edges = [slot.start + round(frames * i / pieces) * frame for i in range(pieces)] + [slot.end]
         for i, (a, b) in enumerate(itertools.pairwise(edges)):
             keeps = (i == 0 and slot.role in ("open", "drop")) or (i == pieces - 1 and slot.role == "close")
             fitted.append(Slot(a, b, slot.energy, slot.drop and i == 0, slot.role if keeps else ""))
@@ -355,10 +365,15 @@ def _shots(ranking: Ranking, footage: dict[str, Footage]) -> list[Shot]:
         item = footage.get(candidate.media_id)
         if candidate.rejected is not None or item is None:
             continue
-        limit = int(item.manifest.probe.duration_s * TICKS) if item.manifest.probe.duration_s else None
-        end = (
-            None if candidate.end_s is None else ticks(candidate.end_s) if limit is None else min(ticks(candidate.end_s), limit)
-        )
+        probe = item.manifest.probe
+        picture = probe.video
+        if picture is None or min(picture.width or 0, picture.height or 0) <= 0:
+            continue
+        end = None
+        if probe.kind != "image":
+            if not probe.duration_s or probe.duration_s <= 0 or candidate.end_s is None:
+                continue
+            end = min(ticks(candidate.end_s), int(probe.duration_s * TICKS))
         action, moment = candidate.components.get("action") or 0.0, candidate.components.get("moment") or 0.0
         shots.append(Shot(candidate, item, preference, ticks(candidate.start_s), end, round(0.7 * action + 0.3 * moment, 4)))
     return shots
@@ -470,7 +485,7 @@ def _range(shot: Shot, slot: Slot, used: list[tuple[int, int]], config: Director
 def _reframe(item: Footage, source_in: int, source_out: int, length: int, target: Target, config: DirectorConfig) -> Reframe:
     """The output's frame on the source picture: follow its attention when it is sure, else stay centred."""
     video = item.manifest.probe.video
-    width, height = (video.width, video.height) if video and video.width and video.height else (target.width, target.height)
+    width, height = video.width, video.height  # _shots admits only measured picture sources
     wanted, shown = target.width / target.height, width / height
     if abs(shown - wanted) * height < 1:
         return Reframe(

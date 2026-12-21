@@ -19,8 +19,8 @@
 
 """The edit plan: a versioned, serializable timeline that a renderer turns into a montage, without touching a source.
 
-**Timebase.** Every time is a whole number of ticks, `TICKS` (30 000) to the second. A frame of 24, 25, 30, 50 or 60
-fps, and of NTSC's 30000/1001, is a whole number of ticks, so cuts land exactly on frames and no rounding builds up.
+**Timebase.** Every time is a whole number of ticks, `TICKS` (30 000) to the second. The output frame rate is a
+positive integer divisor of `TICKS`, so cuts land exactly on frames and no rounding builds up.
 Output times run from 0 at the montage's first frame; source times from 0 at the source's first presented frame (the
 analysis' source time; `probe.start_s` maps it to the container's timestamps).
 
@@ -32,13 +32,14 @@ the last) and the source's own sound, under the music or muted. `soundtrack` pla
 `markers` are what the plan was cut to (beats, downbeats, drops, cuts); `provenance` names the director, its
 configuration, the ranking, analyses and soundtrack analysis it read, the key over all of them, and each decision.
 
-**Validation.** A `Timeline` that loads is renderable as written: `problems` lists every broken rule and loading
-refuses a timeline with any. Nothing here renders; FFmpeg rendering reads this contract.
+**Validation.** A `Timeline` refuses to load for an unsupported version or timebase, or when its spans, source
+bounds, reframes or audio placements fail validation. Nothing here renders; FFmpeg rendering reads this contract.
 """
 
 from __future__ import annotations
 
 import itertools
+import math
 import re
 from typing import Literal
 
@@ -173,7 +174,7 @@ def problems(timeline: Timeline) -> list[str]:
             f"version {timeline.version} at {timeline.ticks_per_second} ticks/s is not version {TIMELINE_VERSION} at {TICKS}"
         ]
     if TICKS % out.fps:
-        found.append(f"{out.fps} fps is not a whole number of ticks per frame")
+        return [f"{out.fps} fps is not a whole number of ticks per frame"]
     if out.width % 2 or out.height % 2:
         found.append(f"output {out.width}x{out.height} is not of even size")
     if out.duration % out.frame:
@@ -217,10 +218,12 @@ def _clip_problems(clip: Clip, position: int, cursor: int, asset: Asset | None, 
     else:
         if clip.source_out - clip.source_in != clip.end - clip.start:
             found.append(f"{name} plays {clip.source_out - clip.source_in} source ticks in {clip.end - clip.start}")
-        if asset.duration is not None and clip.source_out > asset.duration:
-            found.append(f"{name} ends at {clip.source_out}, past {asset.name}'s end ({asset.duration})")
-    if clip.audio_gain_db is not None and not asset.audio:
-        found.append(f"{name} plays the sound of {asset.name}, which has none")
+        found += _source_end_problems(name, clip.source_out, asset)
+    if clip.audio_gain_db is not None:
+        if not math.isfinite(clip.audio_gain_db):
+            found.append(f"{name} must have finite audio gain")
+        if not asset.audio:
+            found.append(f"{name} plays the sound of {asset.name}, which has none")
     return found + _reframe_problems(clip, asset, out)
 
 
@@ -229,6 +232,11 @@ def _reframe_problems(clip: Clip, asset: Asset, out: Output) -> list[str]:
     if not frames:
         return [f"{name} has no reframe keyframe"]
     found = []
+    has_geometry = (asset.width or 0) > 0 and (asset.height or 0) > 0
+    if not has_geometry:
+        found.append(f"{name} source {asset.name} has no positive display dimensions")
+    if clip.reframe.confidence is not None and not math.isfinite(clip.reframe.confidence):
+        found.append(f"{name} must have finite reframe confidence")
     if frames[0].t != 0 or any(b.t <= a.t for a, b in itertools.pairwise(frames)):
         found.append(f"{name}'s keyframes do not start at 0 and rise")
     if frames[-1].t > clip.end - clip.start:
@@ -237,7 +245,7 @@ def _reframe_problems(clip: Clip, asset: Asset, out: Output) -> list[str]:
         inside = crop.w > 0 and crop.h > 0 and crop.x >= -1e-6 and crop.y >= -1e-6
         if not inside or crop.x + crop.w > 1 + 1e-6 or crop.y + crop.h > 1 + 1e-6:
             found.append(f"{name}'s crop at {crop.t} leaves the picture")
-        elif asset.width and asset.height:
+        elif has_geometry:
             width, height = crop.w * asset.width, crop.h * asset.height
             if abs(width - height * out.width / out.height) > ASPECT_TOLERANCE_PX:
                 found.append(f"{name}'s crop at {crop.t} is {width:.1f}x{height:.1f}, not {out.width}:{out.height}")
@@ -254,8 +262,19 @@ def _soundtrack_problems(music: Soundtrack, asset: Asset | None, out: Output) ->
         found.append(f"the soundtrack [{music.start}, {music.end}) is not inside the output")
     if music.source_out - music.source_in != music.end - music.start:
         found.append("the soundtrack's source range and its place differ in length")
-    if asset.duration is not None and music.source_out > asset.duration:
-        found.append(f"the soundtrack ends at {music.source_out}, past {asset.name}'s end ({asset.duration})")
+    found += _source_end_problems("the soundtrack", music.source_out, asset)
+    if not math.isfinite(music.gain_db):
+        found.append("the soundtrack must have finite gain")
+    if music.tempo_bpm is not None and not math.isfinite(music.tempo_bpm):
+        found.append("the soundtrack must have finite tempo")
     if music.fade_in + music.fade_out > music.end - music.start:
         found.append("the soundtrack's fades are longer than it")
     return found
+
+
+def _source_end_problems(placement: str, end: int, asset: Asset) -> list[str]:
+    if asset.duration is None or asset.duration <= 0:
+        return [f"{placement} source {asset.name} has no positive source duration"]
+    if end > asset.duration:
+        return [f"{placement} ends at {end}, past {asset.name}'s end ({asset.duration})"]
+    return []
