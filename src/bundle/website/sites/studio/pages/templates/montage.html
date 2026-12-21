@@ -1,6 +1,7 @@
 {% extends "layout.html" %}
 {% block scripts %}
   <script type="module" src="{{ url_for('static', path='montage.js') }}?v={{ asset_version }}"></script>
+  <script type="module" src="{{ url_for('static', path='production.js') }}?v={{ asset_version }}"></script>
 {% endblock %}
 {% block title %}Montage · TheBundle Studio{% endblock %}
 {% block main %}
@@ -13,22 +14,48 @@
       </div>
     </div>
 
-    <section class="card link-card" aria-labelledby="link-title">
-      <div class="card-head"><div><p class="eyebrow">Media source</p><h2 id="link-title">Open a share link</h2></div></div>
-      <form class="form" method="post" data-link-form>
-        <label>Portalis share link
-          <textarea name="link" rows="3" required autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"
-            placeholder="https://portalis.live/c#…"></textarea>
-        </label>
-        <label>Project name <small>(optional)</small>
-          <input name="name" maxlength="120" autocomplete="off">
-        </label>
-        <div class="actions"><button type="submit" class="primary" data-submit>Open link</button></div>
+    <section class="card link-card" aria-labelledby="produce-title">
+      <div class="card-head"><div><p class="eyebrow">One click</p><h2 id="produce-title">New montage</h2></div>
+        <span class="chip" data-produce-summary>—</span></div>
+      <form class="form produce" method="post" data-link-form>
+        <fieldset><legend>Media source</legend>
+          <label>Portalis share link
+            <textarea name="link" rows="3" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"
+              placeholder="https://portalis.live/c#…"></textarea>
+          </label>
+          <div class="row">
+            <label>Project name <small>(optional)</small><input name="name" maxlength="120" autocomplete="off"></label>
+            <label>Or a project already open<select name="project" data-project-choice><option value="">—</option></select></label>
+          </div>
+        </fieldset>
+        <fieldset><legend>Creative direction</legend><div class="choices" data-profiles></div></fieldset>
+        <div class="row">
+          <fieldset><legend>Duration</legend><div class="segmented" data-durations></div></fieldset>
+          <fieldset><legend>Aspect ratio</legend><div class="segmented" data-aspects></div></fieldset>
+        </div>
+        <fieldset><legend>Generation engine</legend><div class="choices" data-engines></div>
+          <p class="hint">Paid providers are off for Montage: your media never leave Atlas. Both engines cost nothing.</p>
+        </fieldset>
+        <fieldset><legend>Soundtrack</legend>
+          <label>YouTube link <small>(optional; otherwise the collection's own music, else a video's sound)</small>
+            <input name="soundtrack_link" type="url" autocomplete="off" placeholder="https://youtu.be/…">
+          </label>
+        </fieldset>
+        <div class="actions">
+          <button type="submit" class="primary" data-submit>Produce montage</button>
+          <button type="button" data-open-only>Open link only</button>
+        </div>
         <p class="status" data-status role="status"></p>
       </form>
-      <p class="hint">Studio's Portalis receiver opens the link and shows the collection's files; nothing is downloaded
-        until you press <strong>Import</strong>. The same collection always opens the same project. The link goes only
-        to the receiver: it is never kept in this page, the address bar or a log.</p>
+      <p class="hint">Studio's Portalis receiver opens the link, imports every file and makes the montage in one job on
+        Atlas: import, analysis, soundtrack, direction, render. Each finished stage is kept, so a restart or another
+        version reuses it. The link goes only to the receiver: it is never kept in this page, the address bar or a log.</p>
+    </section>
+
+    <section class="card" aria-labelledby="productions-title">
+      <div class="card-head"><div><p class="eyebrow">Atlas</p><h2 id="productions-title">Productions</h2></div></div>
+      <ul class="job-list" data-productions></ul>
+      <p class="hint" data-productions-empty hidden>No production yet.</p>
     </section>
 
     <section class="card" aria-labelledby="projects-title">

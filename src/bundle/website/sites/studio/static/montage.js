@@ -154,6 +154,7 @@ function initMontage(root) {
         ? `Portalis receiver ${overview.backend} · ${overview.projects.length} project${overview.projects.length === 1 ? "" : "s"}`
         : overview.reason;
       form.querySelector("[data-submit]").disabled = !overview.available;
+      form.querySelector("[data-open-only]").disabled = !overview.available;
       projects.clear();
       for (const project of overview.projects) projects.set(project.id, project);
       render();
@@ -167,7 +168,7 @@ function initMontage(root) {
     if (!link.trim()) return;
     status.classList.remove("failed");
     status.textContent = "Opening the link…";
-    form.querySelector("[data-submit]").disabled = true;
+    form.querySelector("[data-open-only]").disabled = true;
     try {
       const project = await api("/api/montage/links", { method: "POST", body: JSON.stringify({ link, name: form.elements.name.value }) });
       form.reset();
@@ -175,15 +176,11 @@ function initMontage(root) {
     } catch (error) {
       status.classList.add("failed");
       status.textContent = error.message;
-      form.querySelector("[data-submit]").disabled = false;
+      form.querySelector("[data-open-only]").disabled = false;
     }
   }
 
-  form.addEventListener("submit", (event) => {
-    event.preventDefault();
-    open();
-  });
-  form.elements.link.addEventListener("paste", () => setTimeout(open, 0));  // a paste is the whole link
+  form.querySelector("[data-open-only]").addEventListener("click", open);  // Produce is production.js's
 
   connect((project) => {
     projects.set(project.id, project);

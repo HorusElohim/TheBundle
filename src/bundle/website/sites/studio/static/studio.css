@@ -363,6 +363,23 @@ img.media-preview { padding: 0; }
 .crop-frame { position: absolute; box-sizing: border-box; border: 2px solid var(--warn); box-shadow: 0 0 0 999px rgb(0 0 0 / 45%); }
 .viewer h2 { overflow-wrap: anywhere; font-size: 1rem; }
 
+/* One-click production: the New montage form and the productions list. */
+.link-card:has(.produce) { max-width: 60rem; }
+.produce fieldset { border: 1px solid var(--panel-edge); border-radius: 12px; margin: 0; padding: .7rem .8rem .8rem; display: grid; gap: .6rem; min-width: 0; }
+.produce legend { color: var(--text); font-weight: 600; font-size: .9rem; padding: 0 .3rem; }
+.produce .row { display: grid; grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr)); gap: .8rem; }
+.choices { display: grid; grid-template-columns: repeat(auto-fill, minmax(13rem, 1fr)); gap: .5rem; }
+.segmented { display: flex; flex-wrap: wrap; gap: .4rem; }
+.form label.choice { display: flex; align-items: flex-start; gap: .55rem; padding: .55rem .65rem; border: 1px solid var(--panel-edge); border-radius: 10px; cursor: pointer; color: var(--text); }
+.form label.choice:has(input:checked) { border-color: var(--util); background: color-mix(in srgb, var(--util) 10%, transparent); }
+.choice input { margin-top: .2rem; }
+.choice span { display: grid; gap: .2rem; }
+.choice small { color: var(--muted); font-size: .78rem; line-height: 1.35; }
+.production .stages { list-style: none; margin: .5rem 0; padding: 0; display: grid; gap: .3rem; }
+.production .stage { display: flex; flex-wrap: wrap; align-items: baseline; gap: .5rem; }
+.production .stage small { color: var(--muted); overflow-wrap: anywhere; }
+.montage-player { width: min(100%, 22rem); max-height: 70vh; border-radius: 10px; background: #000; display: block; }
+
 @media (max-width: 1000px) {
   .shot { grid-template-columns: minmax(0, 1fr); }
   .gpus, .host, .comfy, .pods, .models, .recent, .spend { grid-column: span 12; grid-row: auto; }
