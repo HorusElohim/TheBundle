@@ -31,7 +31,7 @@ from starlette.requests import HTTPConnection
 
 from bundle.core.data import Data
 from bundle.studio.moments import Reference
-from bundle.studio.montage import MontageService
+from bundle.studio.montage import DirectRequest, MontageService
 from bundle.website.core.templating import PageModule, base_context
 
 from .origin import refuse_cross_site, same_origin
@@ -127,6 +127,31 @@ async def put_reference(request: Request, project_id: str, body: Reference):
     """Replace the owner's reference selection, edited from `revision` (`409` when it has changed since, `422` for a
     range of no verified file of the project)."""
     return montage(request).set_reference(project_id, body)
+
+
+@page.router.post("/api/montage/projects/{project_id}/timeline", dependencies=guarded)
+async def direct(request: Request, project_id: str, body: DirectRequest) -> JSONResponse:
+    """Plan the montage: the ranked moments cut to the project's sound file `soundtrack`, for `target` (1080x1920 at
+    30 fps for 30 s by default). `201` a new revision, `200` the revision the same inputs made before; `422` with why
+    it cannot be planned (no usable segment, a soundtrack shorter than the montage, no sound in it)."""
+    saved, created = await montage(request).direct(project_id, body)
+    return JSONResponse(saved.model_dump(mode="json"), status_code=201 if created else 200)
+
+
+@page.router.get("/api/montage/projects/{project_id}/timeline", dependencies=guarded)
+async def latest_timeline(request: Request, project_id: str):
+    """The project's latest timeline revision (`404` before the first)."""
+    return montage(request).timeline(project_id)
+
+
+@page.router.get("/api/montage/projects/{project_id}/timelines", dependencies=guarded)
+async def timeline_revisions(request: Request, project_id: str):
+    return montage(request).timeline_revisions(project_id)
+
+
+@page.router.get("/api/montage/projects/{project_id}/timelines/{revision}", dependencies=guarded)
+async def timeline_revision(request: Request, project_id: str, revision: int):
+    return montage(request).timeline(project_id, revision)
 
 
 @page.router.get("/api/montage/media/{media_id}/keyframes/{index}", dependencies=guarded)

@@ -249,6 +249,10 @@ senders (the backend's `python_test_seeder` fixture) when `PORTALIS_TEST_SEEDER`
 | `POST /api/montage/projects/{id}/analyze` | Analyse every verified picture and sound file as jobs; files already analysed or being analysed are kept |
 | `GET /api/montage/projects/{id}/analysis` | The project's versioned analysis manifest (below) |
 | `GET /api/montage/media/{id}/keyframes/{n}` | Scene `n`'s keyframe, a JPEG from the proxy |
+| `GET /api/montage/projects/{id}/moments` | The ranked segments, the reference selection and their comparison ([Best moments](#best-moments)) |
+| `GET`, `PUT /api/montage/projects/{id}/reference` | The owner's reference selection and its revision; a `PUT` names the revision it edits (`409` otherwise) |
+| `POST /api/montage/projects/{id}/timeline` | `{"soundtrack": <media id>, "target": {...}}`: plan a montage ([Timeline](#timeline)); `201` a new revision, `200` the one the same inputs made, `422` why not |
+| `GET /api/montage/projects/{id}/timeline`, `…/timelines`, `…/timelines/{n}` | The latest timeline revision, the list of revisions, revision `n` |
 | `WS /ws/montage` | Every project change, as the project view above |
 
 ### Analysis
@@ -327,6 +331,47 @@ another save came first, so an edit from an unloaded or stale copy cannot drop s
 page compares the ranked picks and a cue-free baseline (as many segments, evenly spaced over all footage) in the same
 dimensions: highlights hit, coverage, precision, duplicates and unusable picks, listing each miss, duplicate and
 unusable pick.
+
+### Timeline
+
+**Direct** on a project page (`POST /api/montage/projects/{id}/timeline` with `{"soundtrack": <media id>, "target":
+{"width": 1080, "height": 1920, "fps": 30, "duration_s": 30}}`, those being the defaults) plans a montage of the ranked
+moments cut to one of the project's sound files, and keeps it as the project's next revision (`201`). The same ranking,
+soundtrack analysis, target and director find the revision they made before (`200`), byte for byte; `GET …/timeline`
+reads the latest, `GET …/timelines` lists them and `GET …/timelines/{revision}` reads one. A refusal (`422`) says why:
+no usable segment, a soundtrack shorter than the montage, a file without sound. Nothing is rendered here.
+
+**The contract** (`timeline.py`, `kind` `bundle.studio.timeline`, `version` 1) counts every time in ticks, 30 000 to the
+second, so frames of 24, 25, 30, 50, 60 and 30000/1001 fps are whole numbers of ticks. `assets` name the immutable
+sources by media id and SHA-256, with the displayed size and duration planned against; `video` is the ordered clips,
+which tile `[0, duration)` exactly on frame boundaries, each playing `[source_in, source_out)` of one asset at normal
+speed (a still holds), with crop keyframes over the displayed picture (fractions, linear between keyframes), its own
+sound's gain under the music (or muted) and why it was chosen; `soundtrack` places `[source_in, source_out)` of the
+music on the output with its fade; `markers` are the beats, downbeats, drop and cuts; `provenance` names the director,
+its configuration, the ranking, analyses and soundtrack analysis it read, the key over them and each decision. A
+timeline that breaks a rule (a gap or overlap, a cut off a frame, a range past its source's end, a crop off the picture
+or of another aspect ratio, music outside the output) does not load, and the refusal lists every broken rule.
+
+**The soundtrack** is analysed on its own (`soundtrack.py`), into `<data>/montage/soundtracks/<sha256>/`, never
+touching the footage's analysis: mono 22.05 kHz from FFmpeg; onsets by spectral flux over 24 log-spaced bands; the
+tempo by the onsets' autocorrelation over 60–200 BPM, weighted towards 120; beats by dynamic programming (Ellis 2007);
+each beat's loudness and its energy, 0–1 between the track's 10th and 95th percentiles; downbeats as every fourth
+beat on the strongest phase (an estimate); and drops, beats after which the next bar is 6 dB or more louder than the
+two bars before.
+
+**The director** (`director.py`, `director-1`) decides, by local rules over those facts, each written into the plan:
+
+| Decision | Rule |
+|---|---|
+| Music | Start on the beat that puts the strongest drop 40 % into the montage (or the first beat); fade out over 1 s |
+| Rhythm | Cut on beats: every 4 where the music is quiet, 2 where lively (energy ≥ 0.45), 1 at its loudest (≥ 0.85), always at a drop, shots 0.8–4 s, snapped to frames; even shots of at most 2 s without a beat |
+| Story | The opening shot is the calmest clean one, the drop gets the liveliest, the close the most expressive (description estimate); the rest match their liveliness to the music's energy; each segment is used once before any repeats, a file is not cut to itself, the ranking's selection is preferred and rejected segments are never used |
+| Range | A lively shot takes the most eventful stretch of its segment, a calm one the middle, away from ranges of the file already used |
+| Reframe | Crop the displayed picture to the output's aspect ratio, following the attention track when 60 % of the shot's samples are sure of it (confidence ≥ 0.35), smoothed and panning at most a quarter picture per second; otherwise, and for a file analysed before attention was measured, centred |
+| Sound | Each shot's own sound 18 dB under the music; a silent or soundless file is muted |
+
+Only the soundtrack is ever analysed for a plan: a new soundtrack or target reads the footage's analyses and ranking as
+they are, so no stage, job or model prompt runs again.
 
 ## Paid generation (Higgsfield)
 

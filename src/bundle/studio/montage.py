@@ -34,6 +34,10 @@ analysis manifest gathers its sources' manifests under their media ids, each sce
 Moments: the project's analysed footage ranked into source-time segments (`moments.rank`), cached by the manifests it
 read and the scorer's version and configuration, and compared with the owner's reference selection. The reference is
 kept in its own table and never reaches the ranker.
+
+Timelines: the director's edit plan of the ranked moments cut to one of the project's sound files, for a target frame
+and duration (`director.direct`). The soundtrack is analysed on its own (`soundtrack.Soundtracks`), and every plan is
+kept as a numbered revision; the same inputs find the revision they made before.
 """
 
 from __future__ import annotations
@@ -52,12 +56,14 @@ import numpy as np
 from bundle.core import logger
 from bundle.core.data import Data, Field
 
-from . import media, moments
-from .analysis import MANIFEST_VERSION, Manifest, Stages
+from . import director, media, moments
+from .analysis import MANIFEST_VERSION, AnalysisError, Manifest, Stages
 from .assets import inside
 from .hub import StudioSettings
 from .jobs import Job, now
 from .service import JobService, Meter, stop_tasks
+from .soundtrack import Soundtracks
+from .timeline import Timeline
 
 log = logger.get_logger(__name__)
 
@@ -124,6 +130,10 @@ class InvalidReference(MontageError):
 
 class StaleReference(MontageError):
     status = 409
+
+
+class TimelineRefused(MontageError):
+    status = 422
 
 
 class MediaNotVerified(MontageError):
@@ -255,6 +265,19 @@ class Media(Data):
     analysis_job: str | None = None  # the latest analysis asked for this file
 
 
+class DirectRequest(Data):
+    """A montage to plan: the project's sound file to cut it to, and the frame, rate and duration it should have."""
+
+    soundtrack: str  # media id
+    target: director.Target = Field(default_factory=director.Target)
+
+
+class SavedTimeline(Data):
+    revision: int  # counted per project from 1; a saved timeline is never changed
+    created_at: datetime
+    timeline: Timeline
+
+
 class MontageStore:
     """Projects and their media in one SQLite file. A collection's identity is unique, and so is each of its files
     within its project, so no request, repeated or concurrent, can make a second record of either."""
@@ -274,6 +297,10 @@ class MontageStore:
         self._db.execute(  # the owner's reference selection: compared with the ranking, never read by the ranker
             "CREATE TABLE IF NOT EXISTS reference_selections (project_id TEXT PRIMARY KEY REFERENCES projects (id),"
             " record TEXT NOT NULL)"
+        )
+        self._db.execute(  # the director's plans, each a revision kept as it was made
+            "CREATE TABLE IF NOT EXISTS timelines (project_id TEXT NOT NULL REFERENCES projects (id), revision INTEGER NOT NULL,"
+            " key TEXT NOT NULL, created_at TEXT NOT NULL, record TEXT NOT NULL, PRIMARY KEY (project_id, revision))"
         )
 
     def close(self) -> None:
@@ -382,6 +409,44 @@ class MontageStore:
             )
             return saved
 
+    def add_timeline(self, project_id: str, timeline: Timeline) -> tuple[SavedTimeline, bool]:
+        """Keep the plan as the project's next revision (True), or find the revision the same inputs made before."""
+        with self._transaction() as db:
+            key = timeline.provenance.key
+            row = db.execute(
+                "SELECT revision, created_at, record FROM timelines WHERE project_id = ? AND key = ?", (project_id, key)
+            ).fetchone()
+            if row:
+                return self._saved(row), False
+            revision = db.execute("SELECT COALESCE(MAX(revision), 0) + 1 FROM timelines WHERE project_id = ?", (project_id,))
+            saved = SavedTimeline(revision=revision.fetchone()[0], created_at=now(), timeline=timeline)
+            db.execute(
+                "INSERT INTO timelines (project_id, revision, key, created_at, record) VALUES (?, ?, ?, ?, ?)",
+                (project_id, saved.revision, key, saved.created_at.isoformat(), timeline.model_dump_json()),
+            )
+            return saved, True
+
+    def timeline(self, project_id: str, revision: int | None = None) -> SavedTimeline | None:
+        """Revision `revision` of the project's plans; the latest without one."""
+        query = "SELECT revision, created_at, record FROM timelines WHERE project_id = ?"
+        if revision is None:
+            row = self._db.execute(query + " ORDER BY revision DESC LIMIT 1", (project_id,)).fetchone()
+        else:
+            row = self._db.execute(query + " AND revision = ?", (project_id, revision)).fetchone()
+        return self._saved(row) if row else None
+
+    def timeline_revisions(self, project_id: str) -> list[dict[str, Any]]:
+        rows = self._db.execute(
+            "SELECT revision, created_at, key FROM timelines WHERE project_id = ? ORDER BY revision", (project_id,)
+        ).fetchall()
+        return [{"revision": revision, "created_at": created, "key": key} for revision, created, key in rows]
+
+    @staticmethod
+    def _saved(row: tuple) -> SavedTimeline:
+        return SavedTimeline(
+            revision=row[0], created_at=datetime.fromisoformat(row[1]), timeline=Timeline.model_validate_json(row[2])
+        )
+
 
 class MontageService:
     """The receiver's one owner in Studio: it opens it with Studio, follows each project's collection while there is
@@ -402,6 +467,7 @@ class MontageService:
         self._opener = opener or open_receiver
         self._thumbnails = derived / "thumbnails"
         self._rankings = derived / "moments"
+        self.soundtracks = Soundtracks(derived / "soundtracks")
         self.receiver: Receiver | None = None
         self.unavailable: str | None = NOT_CONFIGURED if root is None else STARTING
         self._handles: dict[str, int] = {}  # project id -> its collection's handle in this receiver session
@@ -805,6 +871,52 @@ class MontageService:
             if annotation.end_s is not None and annotation.end_s <= annotation.start_s:
                 raise InvalidReference(f"A range of {known[annotation.media_id].name} ends before it starts")
         return self.store.set_reference(project_id, reference)
+
+    # Timelines
+
+    async def direct(self, project_id: str, request: DirectRequest) -> tuple[SavedTimeline, bool]:
+        """Plan the montage of the project's ranked moments, cut to `request.soundtrack`, for `request.target`: a new
+        revision (True), or the one the same ranking, soundtrack analysis, target and director made before. The
+        footage's analyses are only read; only the soundtrack is analysed, once."""
+        self.project(project_id)
+        if self.jobs is None:
+            raise ReceiverUnavailable(NO_JOBS)
+        item = self.store.medium(request.soundtrack)
+        if item is None or item.project_id != project_id or item.path is None:
+            raise TimelineRefused(f"No verified file {request.soundtrack} in this project to use as the soundtrack")
+        path, item = self.media_file(item.id)
+        footage, _ = await asyncio.to_thread(self._footage, project_id)
+        ranking = await asyncio.to_thread(self._ranking, project_id, footage)
+        digest = await asyncio.to_thread(self.jobs.analyzer.identify, path)
+        try:
+            music = await self.soundtracks.analyze(path, digest, item.name)
+        except AnalysisError as error:
+            raise TimelineRefused(f"The soundtrack could not be analysed: {error}") from None
+        kind = item.info.kind if item.info else "audio"
+        asset = director.soundtrack_asset(item.id, item.name, item.bytes, kind, music)
+        try:
+            timeline = await asyncio.to_thread(director.direct, footage, ranking, music, asset, request.target)
+        except director.DirectorError as error:
+            raise TimelineRefused(str(error)) from None
+        saved, created = self.store.add_timeline(project_id, timeline)
+        log.info(
+            "project %s: timeline revision %d %s (%d clips)",
+            project_id,
+            saved.revision,
+            "planned" if created else "found",
+            len(timeline.video),
+        )
+        return saved, created
+
+    def timeline(self, project_id: str, revision: int | None = None) -> SavedTimeline:
+        self.project(project_id)
+        if (saved := self.store.timeline(project_id, revision)) is None:
+            raise NotFound(f"No timeline {'yet' if revision is None else revision} in this project")
+        return saved
+
+    def timeline_revisions(self, project_id: str) -> list[dict[str, Any]]:
+        self.project(project_id)
+        return self.store.timeline_revisions(project_id)
 
     # Watchers
 
