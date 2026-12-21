@@ -239,11 +239,13 @@ function sceneFacts(metrics) {
   ].map(([name, value]) => element("span", {}, [element("small", { textContent: name }), element("b", { textContent: value })]));
 }
 
-function sceneRow(item, scene, play) {
+function sceneRow(item, scene, play, mark) {
   const range = scene.end_s == null ? "Still" : `${clock(scene.start_s)} – ${clock(scene.end_s)}`;
   const still = scene.keyframe ? element("img", { className: "scene-still", src: scene.keyframe, alt: "", loading: "lazy" }) : element("span", { className: "scene-still empty", textContent: DASH });
   const button = element("button", { type: "button", textContent: item.info?.kind === "image" ? "Open" : "Play" });
   button.addEventListener("click", () => play(item, scene));
+  const marker = element("button", { type: "button", textContent: "Mark highlight", title: "Add this scene to the reference selection" });
+  marker.addEventListener("click", () => mark({ media_id: item.id, start_s: scene.start_s, end_s: scene.end_s, label: "highlight" }));
   const row = element("li", { className: "scene" }, [
     still,
     element("div", { className: "scene-main" }, [
@@ -251,13 +253,13 @@ function sceneRow(item, scene, play) {
       element("p", { className: "scene-text", textContent: scene.description ?? "No description." }),
       element("div", { className: "scene-facts" }, sceneFacts(scene.metrics ?? {})),
     ]),
-    button,
+    element("div", { className: "scene-actions" }, [button, marker]),
   ]);
   row.dataset.start = String(scene.start_s);
   return row;
 }
 
-function analysisBlock(item, play) {
+function analysisBlock(item, play, mark) {
   const analysis = item.analysis;
   const state = element("span", { className: "chip", textContent: ANALYSIS_LABEL[analysis.state] ?? analysis.state });
   state.dataset.state = analysis.state === "unsupported" ? "interrupted" : analysis.state;
@@ -272,10 +274,58 @@ function analysisBlock(item, play) {
   const children = [head];
   if (analysis.error) children.push(element("p", { className: "notice failed", textContent: analysis.error }));
   for (const missing of analysis.unavailable ?? []) children.push(element("p", { className: "hint", textContent: `Unavailable · ${missing.field}: ${missing.reason}` }));
-  if (analysis.scenes) children.push(element("ol", { className: "scene-list" }, analysis.scenes.map((scene) => sceneRow(item, scene, play))));
+  if (analysis.scenes) children.push(element("ol", { className: "scene-list" }, analysis.scenes.map((scene) => sceneRow(item, scene, play, mark))));
   const block = element("article", { className: "analysis" }, children);
   block.dataset.id = item.id;
   return block;
+}
+
+// Best moments: the ranked segments with what scored them, the reference selection, and how both selections compare.
+const COMPONENT_LABEL = { action: "Action", sound: "Sound", expression: "Expression", moment: "Moment", distinct: "Distinct" };
+const percent = (value) => (value == null ? DASH : `${Math.round(value * 100)}%`);
+const span = (start, end) => (end == null ? "Still" : `${clock(start)} – ${clock(end)}`);
+
+function momentRow(candidate, item, play) {
+  const facts = [["Score", percent(candidate.score)], ["Quality", percent(candidate.quality)], ["Interest", percent(candidate.interest)]];
+  for (const [name, label] of Object.entries(COMPONENT_LABEL)) facts.push([label, percent(candidate.components[name])]);
+  const state = element("span", { className: "chip", textContent: candidate.selected ? `Pick ${candidate.rank}` : candidate.rejected ? "Rejected" : "Not picked" });
+  state.dataset.state = candidate.selected ? "succeeded" : candidate.rejected ? "failed" : "queued";
+  const still = element("img", { className: "scene-still", src: `/api/montage/media/${candidate.media_id}/keyframes/${candidate.scene}`, alt: "", loading: "lazy" });
+  const children = [
+    element("strong", { textContent: `${candidate.name} · ${span(candidate.start_s, candidate.end_s)}` }),
+    element("div", { className: "scene-facts" }, facts.map(([name, value]) => element("span", {}, [element("small", { textContent: name }), element("b", { textContent: value })]))),
+    element("p", { className: "scene-text", textContent: candidate.cues.join(" · ") }),
+  ];
+  if (candidate.rejection) children.push(element("p", { className: "notice", textContent: candidate.rejection }));
+  const button = element("button", { type: "button", textContent: "Play", disabled: !item });
+  button.addEventListener("click", () => play(item, { index: candidate.scene, start_s: candidate.start_s, end_s: candidate.end_s }));
+  const row = element("li", { className: "scene moment" }, [still, element("div", { className: "scene-main" }, children), element("div", { className: "scene-actions" }, [state, button])]);
+  row.dataset.id = candidate.id;
+  row.dataset.selected = String(candidate.selected);
+  return row;
+}
+
+function comparisonTable(comparison) {
+  const rows = [
+    ["Highlights hit", (m) => `${m.hits} of ${m.highlights}`],
+    ["Coverage", (m) => percent(m.coverage)],
+    ["Precision", (m) => percent(m.precision)],
+    ["Duplicates", (m) => String(m.duplicates)],
+    ["Unusable picks", (m) => String(m.unusable)],
+    ["Picks", (m) => String(m.selected)],
+  ];
+  const head = element("tr", {}, ["", "Ranked", "Baseline"].map((text) => element("th", { textContent: text })));
+  const body = rows.map(([name, value]) => element("tr", {}, [element("th", { textContent: name }), element("td", { textContent: value(comparison.auto) }), element("td", { textContent: value(comparison.baseline) })]));
+  return element("table", { className: "comparison" }, [element("thead", {}, [head]), element("tbody", {}, body)]);
+}
+
+function findingList(findings, names) {
+  const label = { missed: "Missed", duplicate: "Duplicate", unusable: "Unusable", unmatched: "Not a highlight" };
+  return element("ul", { className: "findings" }, findings.map((finding) => {
+    const node = element("li", { textContent: `${label[finding.kind]} · ${names.get(finding.media_id) ?? finding.media_id} ${span(finding.start_s, finding.end_s)} · ${finding.detail}` });
+    node.dataset.kind = finding.kind;
+    return node;
+  }));
 }
 
 function mediaTile(item, open) {
@@ -304,6 +354,11 @@ function initProject(root) {
   const analyzeButton = root.querySelector('[data-action="analyze"]');
   const analyses = root.querySelector("[data-analyses]");
   const blocks = new Map();
+  const momentsCard = root.querySelector("[data-moments-card]");
+  const referenceForm = root.querySelector("[data-reference-form]");
+  let media = new Map();
+  let reference = null;
+  let rankedFor = null;
   const viewer = root.querySelector("[data-viewer]");
   const field = (name) => root.querySelector(`[data-field="${name}"]`);
   const tiles = new Map();
@@ -337,8 +392,75 @@ function initProject(root) {
     analyzeButton.disabled = analysable.every((item) => item.analysis && !["failed", "interrupted", "cancelled"].includes(item.analysis.state));
     const analysed = project.media.filter((item) => item.analysis);
     root.querySelector("[data-scenes-card]").hidden = analysed.length === 0;
-    analyses.replaceChildren(...keyed(blocks, analysed, (item) => analysisBlock(item, openViewer)));
+    analyses.replaceChildren(...keyed(blocks, analysed, (item) => analysisBlock(item, openViewer, mark)));
+    media = new Map(project.media.map((item) => [item.id, item]));
+    // Rank again whenever an analysis finished or changed; nothing ranks while one is still running.
+    const settled = analysed.every((item) => !["queued", "submitted", "running"].includes(item.analysis.state));
+    const signature = JSON.stringify(analysed.map((item) => [item.id, item.analysis.job, item.analysis.state]));
+    if (settled && analysed.length && signature !== rankedFor) {
+      rankedFor = signature;
+      loadMoments();
+    }
   }
+
+  function renderMoments(found) {
+    reference = found.reference;
+    const names = new Map([...media.values()].map((item) => [item.id, item.name]));
+    const { ranking, comparison } = found;
+    momentsCard.hidden = false;
+    const picked = ranking.candidates.filter((candidate) => candidate.selected).length;
+    root.querySelector("[data-moments-summary]").textContent = `${ranking.scorer} · ${picked} picked of ${ranking.candidates.length} segments · ${ranking.candidates.filter((c) => c.rejected).length} rejected`;
+    const notes = [...ranking.unavailable, ...found.skipped.map((skip) => `${skip.name}: not ranked (${skip.reason})`)];
+    root.querySelector("[data-moments-notes]").replaceChildren(...notes.map((text) => element("p", { className: "hint", textContent: text })));
+    const compared = root.querySelector("[data-comparison]");
+    compared.replaceChildren(
+      ...(comparison
+        ? [comparisonTable(comparison), element("p", { className: "eyebrow", textContent: "Ranked selection against the reference" }), findingList(comparison.auto.findings, names)]
+        : [element("p", { className: "hint", textContent: "No reference yet: mark the highlights below (or on a scene) to compare the ranking with them." })]),
+    );
+    root.querySelector("[data-moments]").replaceChildren(...ranking.candidates.map((candidate) => momentRow(candidate, media.get(candidate.media_id), openViewer)));
+    root.querySelector("[data-reference-author]").textContent = reference.annotations.length ? `${reference.annotations.length} ranges · by ${reference.author}` : "Empty";
+    root.querySelector("[data-reference]").replaceChildren(...reference.annotations.map((annotation, index) => {
+      const remove = element("button", { type: "button", textContent: "Remove" });
+      remove.addEventListener("click", () => saveReference(reference.annotations.filter((_, other) => other !== index)));
+      const text = `${annotation.label === "unusable" ? "Unusable" : "Highlight"} · ${names.get(annotation.media_id) ?? annotation.media_id} ${span(annotation.start_s, annotation.end_s)}${annotation.group ? ` · ${annotation.group}` : ""}`;
+      return element("li", {}, [element("span", { textContent: text }), remove]);
+    }));
+    const select = referenceForm.elements.media_id;
+    const chosen = select.value;
+    select.replaceChildren(...[...media.values()].filter((item) => item.analysis?.state === "succeeded").map((item) => element("option", { value: item.id, textContent: item.name })));
+    if (chosen) select.value = chosen;
+  }
+
+  async function loadMoments() {
+    try {
+      renderMoments(await api(`/api/montage/projects/${projectId}/moments`));
+    } catch (error) {
+      momentsCard.hidden = false;
+      root.querySelector("[data-moments-summary]").textContent = error.message;
+    }
+  }
+
+  async function saveReference(annotations) {
+    const status = root.querySelector("[data-reference-status]");
+    status.textContent = "";
+    try {
+      renderMoments(await api(`/api/montage/projects/${projectId}/reference`, { method: "PUT", body: JSON.stringify({ annotations, author: reference?.author ?? "owner" }) }));
+    } catch (error) {
+      status.textContent = error.message;
+    }
+  }
+
+  function mark(annotation) {
+    saveReference([...(reference?.annotations ?? []), annotation]);
+  }
+
+  referenceForm.addEventListener("submit", (event) => {
+    event.preventDefault();
+    const form = referenceForm.elements;
+    const end = form.end_s.value === "" ? null : Number(form.end_s.value);
+    mark({ media_id: form.media_id.value, start_s: Number(form.start_s.value || 0), end_s: end, label: form.label.value, group: form.group.value.trim() || null });
+  });
 
   async function load() {
     try {

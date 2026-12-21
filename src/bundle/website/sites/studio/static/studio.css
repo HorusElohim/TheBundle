@@ -334,6 +334,16 @@ img.media-preview { padding: 0; }
 .viewer { width: min(96vw, 1100px); max-height: 94vh; padding: 1rem; border: 1px solid var(--panel-edge); border-radius: var(--radius); background: var(--panel); color: var(--text); }
 .viewer::backdrop { background: rgb(0 0 0 / 70%); }
 .viewer .card-head { margin-bottom: .8rem; }
+.scene-actions { display: grid; gap: .35rem; justify-items: end; }
+.moment[data-selected="true"] { border-left: 3px solid var(--ok); padding-left: .5rem; }
+.comparison { border-collapse: collapse; font-variant-numeric: tabular-nums; margin: .5rem 0; }
+.comparison th, .comparison td { text-align: left; padding: .25rem .9rem .25rem 0; border-bottom: 1px solid var(--panel-edge); font-size: .85rem; }
+.findings, .reference-list { list-style: none; margin: 0 0 1rem; padding: 0; display: grid; gap: .3rem; font-size: .85rem; overflow-wrap: anywhere; }
+.findings li[data-kind="missed"], .findings li[data-kind="unusable"], .findings li[data-kind="duplicate"] { color: var(--bad); }
+.reference-head { margin: 1.2rem 0 .5rem; }
+.reference-list li { display: flex; justify-content: space-between; gap: .7rem; align-items: center; }
+.reference-form { display: flex; flex-wrap: wrap; gap: .5rem .8rem; align-items: end; }
+.reference-form label { display: grid; gap: .2rem; font-size: .8rem; color: var(--muted); }
 .viewer h2 { overflow-wrap: anywhere; font-size: 1rem; }
 
 @media (max-width: 1000px) {
