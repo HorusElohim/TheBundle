@@ -731,9 +731,10 @@ class MontageService:
             record is None or record.key != probe_key(manifest.tools.get("ffprobe", "missing"))
         )
 
-    async def analyze(self, project_id: str) -> Project:
+    async def analyze(self, project_id: str, retry_failed: bool = True) -> Project:
         """The owner's Analyze: an analysis job for every verified picture or sound file of the project that has
-        none running or finished, or whose video analysis predates stream bounds."""
+        none running or finished, or whose video analysis predates stream bounds. A file whose analysis was
+        cancelled or interrupted is analysed again; one that failed, only when `retry_failed`."""
         project = self.project(project_id)
         if self.jobs is None:
             raise ReceiverUnavailable(NO_JOBS)
@@ -741,7 +742,8 @@ class MontageService:
             if item.path is None or item.info is None or item.info.kind not in ANALYSABLE or item.origin != "portalis":
                 continue  # a fetched soundtrack is analysed as music only, when it is directed
             current = self.jobs.store.get(item.analysis_job) if item.analysis_job else None
-            if current is not None and current.state not in ("failed", "interrupted", "cancelled"):
+            again = ("failed", "interrupted", "cancelled") if retry_failed else ("interrupted", "cancelled")
+            if current is not None and current.state not in again:
                 manifest = self._manifest(current)
                 if manifest is None or not self._needs_picture_reprobe(manifest):
                     continue

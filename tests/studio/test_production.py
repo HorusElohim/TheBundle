@@ -170,6 +170,38 @@ def test_a_restart_resumes_after_the_last_checkpoint_without_a_second_job_or_exp
     assert len(productions) == 1 and len(_jobs_of(tmp_path)) == 1
 
 
+@ffmpeg
+def test_a_production_analyses_again_a_file_whose_analysis_was_cancelled(tmp_path, receiver):
+    files = _sources(tmp_path / "originals")
+    receiver.offer(KEY, files, LINK)
+    comfy = FakeComfy(tmp_path / "comfy-output", [MODEL])
+    try:
+        with studio(tmp_path, comfy.port, receiver) as app:
+            ready(app)
+            job = _produce(app, link=LINK, profile="travel", duration_s=5, engine="conventional")
+            receiver.reveal(KEY)
+            _delivered(app, receiver, job["id"], len(files))
+            first = _finished(app, job["id"])
+            project_id = first["parameters"]["project"]
+            analysed = first["checkpoints"][1]["result"]["jobs"]
+            media_id, analysis_id = next(iter(analysed.items()))
+            rerun = app.post(f"/api/jobs/{analysis_id}/rerun")
+            assert rerun.status_code == 201, rerun.text
+            cancelled = app.post(f"/api/jobs/{rerun.json()['id']}/cancel")
+            assert cancelled.status_code == 200 and cancelled.json()["state"] == "cancelled", cancelled.text
+            view = app.get(f"/api/montage/projects/{project_id}").json()
+            assert next(m for m in view["media"] if m["id"] == media_id)["analysis"]["state"] == "cancelled"
+            again = _produce(app, project=project_id, profile="cinematic", duration_s=5, engine="conventional")
+            second = _finished(app, again["id"], 120)
+    finally:
+        comfy.stop()
+    assert first["state"] == "succeeded", first["error"]
+    assert second["state"] == "succeeded", second["error"]
+    result = second["checkpoints"][1]["result"]
+    assert result["jobs"][media_id] not in (analysis_id, rerun.json()["id"])  # analysed once more, to the end
+    assert result["left_out"] == []
+
+
 def _jobs_of(tmp_path) -> list:
     """The published montages on disk: one per render job."""
     return sorted((tmp_path / "studio" / "renders").glob("*/montage-*.mp4"))

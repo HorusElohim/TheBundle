@@ -23,7 +23,8 @@ The job runs Montage's own steps in order (import, analysis, soundtrack, directi
 service call the project page makes, and writes a checkpoint on the job after each: the stage's key (its version and
 the configuration it read) and what it made. A restarted Studio resumes the job after its last checkpoint, and a
 stage that started a job of its own (the analyses, the render) records it before waiting for it, so a restart follows
-that job rather than starting another. Nothing leaves this host: the engines are local or conventional.
+that job rather than starting another. A production resumes on the stages it recorded: a Studio upgraded between
+two stages does not revisit the ones already done. Nothing leaves this host: the engines are local or conventional.
 """
 
 from __future__ import annotations
@@ -50,6 +51,7 @@ log = logger.get_logger(__name__)
 VERSION = "production-1"
 POLL_S = 1.0
 STAGES = ("import", "analysis", "soundtrack", "direction", "render")
+SETTLED = ("succeeded", "failed", "unsupported", "cancelled", "interrupted")  # an analysis no longer running
 ASPECTS: dict[str, tuple[int, int]] = {"9:16": (1080, 1920), "1:1": (1080, 1080), "4:5": (1080, 1350), "16:9": (1920, 1080)}
 DURATIONS = (15, 30, 60)
 Engine = Literal["local", "conventional"]
@@ -265,16 +267,17 @@ class Productions:
             await asyncio.sleep(self.poll_s)
 
     async def _analysis(self, job: Job, request: ProductionRequest) -> tuple[str, dict[str, Any]]:
-        """Every verified picture and sound file analysed; a file already analysed is kept as it is. A file that
-        fails is left out with why, and not analysed again by the next production (Analyze or Re-run on the project
-        retries it); with no footage at all, the production stops."""
+        """Every verified picture and sound file analysed; a file already analysed is kept as it is, one whose
+        analysis was cancelled or interrupted is analysed again. A file that fails is left out with why, and not
+        analysed again by the next production (Analyze or Re-run on the project retries it); one cancelled while
+        the production waits is left out too. With no footage at all, the production stops."""
         items = self.montage.view(self.montage.project(request.project))["media"]
-        if any(_analysable(item) and item["analysis"] is None for item in items):  # a failure is not retried here
-            await self.montage.analyze(request.project)
+        if any(_analysable(item) and _unsettled(item["analysis"]) for item in items):
+            await self.montage.analyze(request.project, retry_failed=False)
         while True:
             items = self.montage.view(self.montage.project(request.project))["media"]
             analyses = {item["id"]: item["analysis"] for item in items if item["analysis"] is not None}
-            pending = [a for a in analyses.values() if a["state"] not in ("succeeded", "failed", "unsupported")]
+            pending = [a for a in analyses.values() if a["state"] not in SETTLED]
             if not pending:
                 break
             finished = len(analyses) - len(pending)
@@ -429,6 +432,11 @@ class Productions:
 
 def _checkpoint(job: Job, stage: str) -> Checkpoint | None:
     return next((entry for entry in job.checkpoints if entry.stage == stage), None)
+
+
+def _unsettled(analysis: dict[str, Any] | None) -> bool:
+    """No analysis yet, or one that was stopped before it finished: what a production analyses."""
+    return analysis is None or analysis["state"] in ("cancelled", "interrupted")
 
 
 def _analysable(item: dict[str, Any]) -> bool:
