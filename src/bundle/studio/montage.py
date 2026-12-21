@@ -59,7 +59,7 @@ import numpy as np
 from bundle.core import logger
 from bundle.core.data import Data, Field, model_validator
 
-from . import director, media, moments
+from . import director, media, moments, youtube
 from .analysis import MANIFEST_VERSION, AnalysisError, Manifest, Stages, probe_key
 from .assets import inside
 from .hub import StudioSettings
@@ -268,6 +268,8 @@ class Media(Data):
     info: media.MediaInfo | None = None
     preview: bool | None = None  # None: not derived yet; False: nothing on this host can draw one
     analysis_job: str | None = None  # the latest analysis asked for this file
+    origin: Literal["portalis", "youtube"] = "portalis"  # youtube: a soundtrack Studio fetched, under `fetched_dir`
+    link: str | None = None  # the YouTube link it was fetched from
 
 
 class DirectRequest(Data):
@@ -380,6 +382,27 @@ class MontageStore:
                     (item.id, project_id, entry.id, item.model_dump_json()),
                 )
 
+    def add_fetched(self, project_id: str, name: str, path: str, size: int, link: str) -> Media:
+        """Record a file Studio fetched for the project itself, verified as it landed, after the collection's own."""
+        with self._transaction() as db:
+            (lowest,) = db.execute("SELECT MIN(entry) FROM media WHERE project_id = ?", (project_id,)).fetchone()
+            entry = min(lowest or 0, 0) - 1
+            item = Media(
+                project_id=project_id,
+                entry=entry,
+                name=name,
+                bytes=size,
+                path=path,
+                verified_at=now(),
+                origin="youtube",
+                link=link,
+            )
+            db.execute(
+                "INSERT INTO media (id, project_id, entry, record) VALUES (?, ?, ?, ?)",
+                (item.id, project_id, entry, item.model_dump_json()),
+            )
+        return item
+
     def media(self, project_id: str | None = None) -> list[Media]:
         """A project's files in the collection's order; every project's without `project_id`."""
         query, parameters = "SELECT record FROM media", ()
@@ -479,8 +502,10 @@ class MontageService:
         opener: Callable[[Path], Receiver] | None = None,
         poll_s: float = POLL_S,
         jobs: JobService | None = None,
+        fetched: Path | None = None,
     ) -> None:
         self.store, self.root, self.poll_s, self.jobs = store, root, poll_s, jobs
+        self.fetched = fetched or derived / "fetched"  # soundtracks fetched from a YouTube link
         self._manifests: dict[str, Manifest] = {}  # analysis job id -> the manifest it wrote
         self._opener = opener or open_receiver
         self._thumbnails = derived / "thumbnails"
@@ -503,7 +528,8 @@ class MontageService:
     @classmethod
     def from_settings(cls, settings: StudioSettings, jobs: JobService | None = None) -> MontageService:
         data = settings.data_dir
-        return cls(MontageStore(data / "montage.sqlite3"), settings.portalis_root, data / "montage", jobs=jobs)
+        store = MontageStore(data / "montage.sqlite3")
+        return cls(store, settings.portalis_root, data / "montage", jobs=jobs, fetched=settings.fetched_dir)
 
     @property
     def output(self) -> Path | None:
@@ -670,7 +696,7 @@ class MontageService:
             item = self.store.medium(media_id)
             if item is None or item.path is None or self._derived(item):
                 continue
-            source = inside(self.output, item.path)
+            source = self._located(item)
             if source is None or not source.is_file():
                 continue
             info = await media.describe(source, item.name)
@@ -712,8 +738,8 @@ class MontageService:
         if self.jobs is None:
             raise ReceiverUnavailable(NO_JOBS)
         for item in self.store.media(project_id):
-            if item.path is None or item.info is None or item.info.kind not in ANALYSABLE:
-                continue
+            if item.path is None or item.info is None or item.info.kind not in ANALYSABLE or item.origin != "portalis":
+                continue  # a fetched soundtrack is analysed as music only, when it is directed
             current = self.jobs.store.get(item.analysis_job) if item.analysis_job else None
             if current is not None and current.state not in ("failed", "interrupted", "cancelled"):
                 manifest = self._manifest(current)
@@ -968,6 +994,8 @@ class MontageService:
             if item.project_id != project_id:
                 raise TimelineRefused(f"{item.name} is not a file of this project")
             sources[asset.id] = {"name": item.name, "path": item.path, "bytes": item.bytes, "sha256": asset.sha256}
+            if item.origin != "portalis":
+                sources[asset.id]["origin"] = item.origin
         prompt = {
             "renderer": RENDERER,
             "project": project_id,
@@ -1123,11 +1151,37 @@ class MontageService:
             raise NotFound(f"No media {media_id}")
         if item.path is None:
             raise MediaNotVerified(f"{item.name} is not verified yet")
-        if (path := inside(self.output, item.path) if self.output else None) is None:
+        if (path := self._located(item)) is None:
             raise MediaRefused(f"{item.name} resolves outside the receiver's output folder")
         if not path.is_file() or path.stat().st_size != item.bytes:
             raise MediaGone(f"{item.name} is no longer where the receiver verified it")
         return path, item
+
+    def _located(self, item: Media) -> Path | None:
+        """Where a verified file is: inside the receiver's output folder, or for a fetched one inside `fetched`."""
+        root = self.fetched if item.origin == "youtube" else self.output
+        return inside(root, item.path) if root else None
+
+    async def fetch_soundtrack(self, project_id: str, link: str) -> Media:
+        """The audio of a YouTube video as a sound file of the project, fetched once: the same video again is the same
+        file. Only the link leaves this host."""
+        self.project(project_id)
+        try:
+            video = youtube.video_id(link)
+            for item in self.store.media(project_id):
+                if item.origin == "youtube" and item.link and youtube.video_id(item.link) == video:
+                    if (path := self._located(item)) is not None and path.is_file():
+                        return item
+            fetched = await youtube.fetch(link, self.fetched / project_id)
+        except youtube.FetchRefused as error:
+            raise MediaRefused(str(error)) from None
+        relative = fetched.path.relative_to(self.fetched).as_posix()
+        name = f"{fetched.title[:100]}.m4a"
+        item = self.store.add_fetched(project_id, name, relative, fetched.path.stat().st_size, link.strip())
+        log.info("project %s: soundtrack %s fetched from YouTube", project_id, item.id)
+        self._derive.put_nowait(item.id)
+        self._publish(self.project(project_id))
+        return item
 
     def thumbnail(self, media_id: str) -> Path:
         _, item = self.media_file(media_id)

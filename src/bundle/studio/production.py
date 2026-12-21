@@ -35,9 +35,9 @@ from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Any, Literal
 
 from bundle.core import logger
-from bundle.core.data import Data, Field
+from bundle.core.data import Data, Field, model_validator
 
-from . import bridges, director
+from . import bridges, director, youtube
 from .effects import EffectsConfig
 from .jobs import Checkpoint, Job, Progress, now
 from .render import Grade, RenderRequest, Transition
@@ -142,7 +142,8 @@ PROFILES: dict[str, CreativeProfile] = {
 
 class ProductionRequest(Data):
     """What to make of a project: the creative direction, length, frame, engine and soundtrack. `soundtrack` is a
-    sound file of the project, or `auto`: its longest sound file, else its longest video with sound."""
+    sound file of the project, or `auto`: its longest sound file, else its longest video with sound; a
+    `soundtrack_link` (a YouTube video) is fetched as a sound file of the project and used instead."""
 
     project: str
     profile: Literal["cinematic", "festival", "travel", "emotional", "commercial"] = "festival"
@@ -150,8 +151,18 @@ class ProductionRequest(Data):
     aspect: Literal["9:16", "1:1", "4:5", "16:9"] = "9:16"
     engine: Engine = "local"
     soundtrack: str = "auto"
+    soundtrack_link: str | None = Field(default=None, max_length=300)
     output: Literal["preview", "final"] = "final"
     title: str | None = Field(default=None, max_length=80)
+
+    @model_validator(mode="after")
+    def _youtube(self) -> ProductionRequest:
+        if self.soundtrack_link:
+            try:
+                youtube.video_id(self.soundtrack_link)
+            except youtube.FetchRefused as error:
+                raise ValueError(str(error)) from None
+        return self
 
     @property
     def summary(self) -> str:
@@ -284,6 +295,12 @@ class Productions:
 
     async def _soundtrack(self, job: Job, request: ProductionRequest) -> tuple[str, dict[str, Any]]:
         """The music: the one asked for, or the project's longest sound file, else its longest video with sound."""
+        if request.soundtrack_link:
+            self._report(job, "soundtrack", 2, "Fetching the soundtrack from YouTube")
+            fetched = await self.montage.fetch_soundtrack(request.project, request.soundtrack_link)
+            request = request.model_copy(update={"soundtrack": fetched.id})
+            while self.montage.store.medium(fetched.id).info is None:  # described like any other file, for its length
+                await asyncio.sleep(self.poll_s)
         items = [
             item for item in self.montage.view(self.montage.project(request.project))["media"] if item["state"] == "verified"
         ]
@@ -291,13 +308,13 @@ class Productions:
             chosen = next((item for item in items if item["id"] == request.soundtrack), None)
             if chosen is None:
                 raise ProductionFailed(f"No verified file {request.soundtrack} in this project to use as the soundtrack.")
-            reason = "chosen"
+            reason = "fetched from its YouTube link" if request.soundtrack_link else "chosen"
         else:
             chosen, reason = _music(items, request.duration_s)
             if chosen is None:
                 raise ProductionFailed("No sound to cut to: share a music file in the collection or choose a soundtrack.")
-        result = {"media": chosen["id"], "name": chosen["name"], "reason": reason}
-        return stage_key("soundtrack", request.soundtrack, chosen["id"], chosen["bytes"]), result
+        result = {"media": chosen["id"], "name": chosen["name"], "reason": reason, "link": request.soundtrack_link}
+        return stage_key("soundtrack", request.soundtrack_link, chosen["id"], chosen["bytes"]), result
 
     async def _direction(self, job: Job, request: ProductionRequest) -> tuple[str, dict[str, Any]]:
         """The plan, directed by the profile's rules; the same inputs find the revision they made before."""

@@ -507,8 +507,8 @@ def _streams(facts: dict[str, Any], kind: str) -> list[dict[str, Any]]:
 class Renderer:
     """Render units and published montages under `root`; FFmpeg does the work, this decides what and checks it."""
 
-    def __init__(self, root: Path, pictures: Pictures | None = None) -> None:
-        self.root = root
+    def __init__(self, root: Path, pictures: Pictures | None = None, fetched: Path | None = None) -> None:
+        self.root, self.fetched = root, fetched  # fetched: the soundtracks Montage fetched itself, if any
         self.units = root / "units"
         self.pictures = pictures or Pictures(root.parent / "pictures")  # HEIF stills, decoded for FFmpeg
         self._acceleration: Acceleration | None = None
@@ -733,11 +733,13 @@ class Renderer:
         return derived
 
     async def _sources(self, sources: dict[str, dict[str, Any]], root: Path) -> dict[str, Path]:
-        """What FFmpeg reads for each source: the original where the receiver verified it, still of its verified size
-        and never outside the root, or for a HEIF still its decoded picture."""
+        """What FFmpeg reads for each source: the original where the receiver verified it (or a fetched soundtrack where
+        Montage fetched it), still of its verified size and never outside its root, or for a HEIF still its decoded
+        picture."""
         paths = {}
         for asset_id, source in sources.items():
-            path = inside(root, source["path"])
+            base = root if source.get("origin", "portalis") == "portalis" else self.fetched
+            path = inside(base, source["path"]) if base else None
             if path is None or not path.is_file() or path.stat().st_size != source["bytes"]:
                 raise RenderError(f"{source['name']} is no longer where the receiver verified it")
             try:

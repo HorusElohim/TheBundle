@@ -79,6 +79,12 @@ class StudioSettings(Data):
     hf_token: SecretStr | None = None
     civitai_token: SecretStr | None = None
 
+    @property
+    def fetched_dir(self) -> Path:
+        """Where Montage keeps the soundtracks Studio fetched itself (a YouTube link's audio), apart from the
+        receiver's files."""
+        return self.data_dir / "montage" / "fetched"
+
     @classmethod
     def from_env(cls) -> StudioSettings:
         overrides = {

@@ -484,7 +484,7 @@ productions, newest first.
 |---|---|---|
 | import | **Import**, then waits until every non-empty file is verified and described | each file's media id and size |
 | analysis | **Analyze**: an analysis job per file not analysed yet; a file that fails is left out with why; no analysable picture at all fails the production | the analysis job of each file, under the analysis configuration |
-| soundtrack | The file asked for, or `auto`: the longest sound file, else the longest video with sound | the file and why it was chosen |
+| soundtrack | The file asked for, or `auto`: the longest sound file, else the longest video with sound; or `soundtrack_link`, a YouTube video whose audio is fetched (below) | the file, why it was chosen, and the link |
 | direction | **Direct** with the profile's director configuration, frame and length; a soundtrack shorter than asked plans the longest whole-second montage it carries, and says so | the revision and its timeline key |
 | render | **Render** with the profile's grade and transition, `generated` for the local engine; an identical render that succeeded is the result | the render job, recorded before it is waited for; then the MP4's path, digest, units reused and the generated transition's verdict |
 
@@ -503,6 +503,12 @@ render; Re-run from the Jobs page is refused, because Produce already resumes fr
 | Travel | 0.8–3.5 s, the director's default pacing, up to 4 pulses | cut, brightness 0.02, contrast 1.05, saturation 1.15 |
 | Emotional | 1.2–6 s, a cut every 8 beats when calm, four beats of slow motion at the drop, no pulses | dip (10 frames), contrast 0.95, saturation 0.9, gamma 1.05 |
 | Commercial | 0.6–2 s, every other beat when lively, up to 6 pulses and 2 zooms through cuts | cut, contrast 1.15, saturation 1.15 |
+
+**A soundtrack from YouTube**: with `soundtrack_link` (a `youtube.com/watch?v=`, `youtu.be/` or shorts link; any
+other text is refused with `422`), the host's `yt-dlp` fetches the video's audio only, at most 15 minutes and 50 MB,
+as `<data>/montage/fetched/<project>/<video id>.m4a`. It joins the project's library as a verified sound file (origin
+`youtube`, with its link and title), is described and analysed as music like any other, and is never fetched twice:
+the same video again is the same file. Only the link leaves this host. Use music you have the right to use.
 
 **Engines** cost nothing and keep every file on this host: `local` (the default) adds the
 [local generated transition](#local-generated-transition) where it fits best and keeps the plain cut, with the reason,
