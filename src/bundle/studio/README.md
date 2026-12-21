@@ -312,10 +312,10 @@ after a penalty for likeness to what is already picked (from half alike) and 0.0
 file; a segment 85 % alike to a picked one is rejected as its near-copy. Up to 12 are picked while the penalised score
 stays at 0.35 or more; nothing orders them as an edit.
 
-The ranking (`scorer` `moments-1`) names each source's manifest file and lists every segment by a stable id (the
-source's digest and start), its range of source time, score components, cues, rank and rejection. It is written to
-`<data>/montage/moments/<project>/` under a key over the scorer version, its configuration and those manifests, so the
-same analysis gives the same file and a re-analysis gives a new one.
+The ranking (`scorer` `moments-2`) names each source's manifest file and lists every segment by a stable id (the file's
+media id and start, unique even for the same bytes imported twice), its range of source time, score components, cues,
+rank and rejection. It is written to `<data>/montage/moments/<project>/` under a key over the scorer version, its
+configuration and those manifests, so the same analysis gives the same file and a re-analysis gives a new one.
 
 The owner's reference selection (`PUT /api/montage/projects/{id}/reference`: ranges of a project's files marked
 `highlight` or `unusable`, with a `group` for ranges that are one moment) is kept in its own table and never read by

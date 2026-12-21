@@ -47,7 +47,7 @@ from bundle.core.data import Data, Field
 
 from .analysis import Manifest, Scene, SceneMetrics, _key, scene_metrics
 
-SCORER_VERSION = 1
+SCORER_VERSION = 2
 STILL_S = 1.0  # how long a still counts for, wherever a duration is needed
 COMPONENTS = ("action", "sound", "expression", "moment", "distinct")
 # Words of the describer's answer (the analysis asks for who is there, what they do, the light and the mood).
@@ -107,7 +107,7 @@ Rejection = Literal["too_short", "blurry", "dark", "overexposed", "duplicate"]
 class Candidate(Data):
     """A segment of one source, `start_s` to `end_s` seconds of its own time (`end_s` None: a still)."""
 
-    id: str  # stable: the source's digest and the segment's start
+    id: str  # stable and unique in the project: the file's media id and the segment's start
     media_id: str
     name: str
     sha256: str
@@ -243,7 +243,7 @@ def _score(footage: Footage, scene: Scene, start: float, end: float | None, conf
     components["expression"], expression_cues = _expression(scene.description)
     cues += expression_cues
     candidate = Candidate(
-        id=f"{manifest.source.sha256[:16]}@{start:.3f}",
+        id=f"{footage.media_id}@{start:.3f}",
         media_id=footage.media_id,
         name=footage.name,
         sha256=manifest.source.sha256,
@@ -343,7 +343,7 @@ def _select(candidates: list[Candidate], alike: np.ndarray, config: MomentsConfi
     near-copy of a picked segment is rejected as a duplicate. Returns every index: picked first, then by score."""
 
     def tie(i: int) -> tuple:
-        return (-candidates[i].score, candidates[i].sha256, candidates[i].start_s)
+        return (-candidates[i].score, candidates[i].sha256, candidates[i].media_id, candidates[i].start_s)
 
     pool = sorted((i for i, c in enumerate(candidates) if c.rejected is None), key=tie)
     chosen: list[int] = []

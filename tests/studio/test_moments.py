@@ -25,6 +25,7 @@ import hashlib
 import json
 import subprocess
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -162,11 +163,11 @@ def test_moments_reject_unusable_and_repeated_footage_keep_still_highlights_and_
     # Deterministic and persisted: the same ranking on every read, after a restart, with or without a reference.
     assert again["ranking"] == ranking and restarted["ranking"] == ranking and compared["ranking"] == ranking
     assert len(written) == 1 and {p.name: p.read_bytes() for p in rankings.rglob("ranking-*.json")} == written
-    assert ranking["scorer"] == "moments-1" and ranking["time_basis"] == "source seconds"
+    assert ranking["scorer"] == "moments-2" and ranking["time_basis"] == "source seconds"
     assert set(ranking["sources"]) == set(ids.values()) and first["skipped"] == []
     for candidate in candidates:  # stable references and explainable scores
         assert candidate["sha256"] == hashlib.sha256(files[candidate["name"]]).hexdigest()
-        assert candidate["id"] == f"{candidate['sha256'][:16]}@{candidate['start_s']:.3f}"
+        assert candidate["id"] == f"{candidate['media_id']}@{candidate['start_s']:.3f}"
         assert set(candidate["components"]) == {"action", "sound", "expression", "moment", "distinct"} and candidate["cues"]
     assert [c["rank"] for c in candidates] == list(range(1, len(candidates) + 1))
     # Segments, not files: the 12 s takes are cut into three; each party shot is its own.
@@ -245,6 +246,21 @@ def test_selection_spreads_over_sources_and_is_the_same_for_the_same_input():
     again = rank([other, busy], config)  # the same footage, listed the other way round
     assert again.model_dump_json() == ranking.model_dump_json() and again.key == ranking.key
     assert rank([busy, other], MomentsConfig(max_selected=3)).key != ranking.key  # the key covers the configuration
+
+
+def test_the_same_bytes_imported_twice_rank_as_two_sources_with_unique_ids_one_the_copy_of_the_other():
+    take = footage("take", [(0, 4, 1, 15.0), (4, 8, 2, 14.0)])  # two lively, distinct shots
+    again = replace(take, media_id="take-again", name="take-again.mp4")  # the same manifest: byte-identical
+    ranking = rank([take, again])
+    ids = [c.id for c in ranking.candidates]
+    assert len(set(ids)) == len(ids) == 4
+    by_id = {c.id: c for c in ranking.candidates}
+    copies = [c for c in ranking.candidates if c.rejected == "duplicate"]
+    assert len(copies) == 2 and all(c.media_id == "take-again" for c in copies)
+    for copy in copies:  # each copy points at the other import's segment of the same range
+        twin = by_id[copy.duplicate_of]
+        assert twin.selected and twin.media_id == "take" and twin.start_s == copy.start_s
+    assert rank([again, take]).model_dump_json() == ranking.model_dump_json()
 
 
 def test_comparison_counts_hits_coverage_duplicates_and_unusable_picks():
