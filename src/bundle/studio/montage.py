@@ -1170,9 +1170,9 @@ class MontageService:
         try:
             video = youtube.video_id(link)
             for item in self.store.media(project_id):
-                if item.origin == "youtube" and item.link and youtube.video_id(item.link) == video:
-                    if (path := self._located(item)) is not None and path.is_file():
-                        return item
+                same = item.origin == "youtube" and item.link and youtube.video_id(item.link) == video
+                if same and (path := self._located(item)) is not None and path.is_file():
+                    return item
             fetched = await youtube.fetch(link, self.fetched / project_id)
         except youtube.FetchRefused as error:
             raise MediaRefused(str(error)) from None
