@@ -349,9 +349,35 @@ function timelineTrack(timeline, names) {
     mark.dataset.kind = marker.kind;
     return mark;
   });
+  const cues = (timeline.effects ?? []).map((effect) => {
+    const mark = element("span", { className: "tl-marker", title: `${effect.kind} · ${clock(effectTime(effect, timeline) / tick)}` });
+    mark.style.left = at(effectTime(effect, timeline));
+    mark.dataset.kind = effect.kind;
+    return mark;
+  });
   const sound = timeline.soundtrack;
   const music = element("span", { className: "tl-music", textContent: sound ? `${names.get(sound.asset) ?? sound.asset} · from ${clock(sound.source_in / tick)}${sound.tempo_bpm ? ` · ${sound.tempo_bpm.toFixed(1)} BPM` : ""}` : "No soundtrack" });
-  return [element("div", { className: "tl-row" }, clips), element("div", { className: "tl-row tl-beats" }, marks), music];
+  return [element("div", { className: "tl-row" }, clips), element("div", { className: "tl-row tl-beats" }, marks), element("div", { className: "tl-row tl-beats tl-effects" }, cues), music];
+}
+
+// Effects: when each starts on the output, and the line that says what it is, what it is cued to and why.
+function effectTime(effect, timeline) {
+  if (effect.cue) return effect.cue.t;
+  if (effect.keys) return effect.keys[0].t;
+  if (effect.words) return effect.words[0].t;
+  return effect.t ?? timeline.video[effect.clip]?.start ?? 0;
+}
+
+function effectLines(timeline) {
+  const tick = timeline.ticks_per_second;
+  const shot = (index) => (index == null ? "" : ` · shot ${index + 1}`);
+  const placed = (timeline.effects ?? []).map((effect) => {
+    const cue = effect.cue ? ` · on the ${effect.cue.kind} at ${clock(effect.cue.t / tick)}` : "";
+    return element("li", { textContent: `${clock(effectTime(effect, timeline) / tick)} · ${effect.kind}${shot(effect.clip)}${cue} · ${effect.why}` });
+  });
+  const plain = (timeline.fallbacks ?? []).map((fallback) => element("li", { textContent: `Conventional · ${fallback.effect}${shot(fallback.clip)} · ${fallback.reason}` }));
+  for (const line of plain) line.dataset.kind = "unusable";
+  return [...placed, ...plain];
 }
 
 function clipRow(clip, timeline, item, play) {
@@ -371,6 +397,9 @@ function clipRow(clip, timeline, item, play) {
     ["Reframe", `${MODE_LABEL[clip.reframe.mode] ?? clip.reframe.mode}${clip.reframe.keyframes.length > 1 ? ` · ${clip.reframe.keyframes.length} keyframes` : ""}`],
     ["Own sound", clip.audio_gain_db == null ? "muted" : `${clip.audio_gain_db} dB`],
   ];
+  if (clip.match != null) facts.push(["Camera move", `${Math.round(clip.match * 100)}% like the last shot's`]);
+  const speed = (timeline.effects ?? []).find((effect) => effect.kind === "speed" && effect.clip === clip.index);
+  if (speed) facts.push(["Speed", speed.why]);
   const button = element("button", { type: "button", textContent: "Play", disabled: !item || clip.source_out === clip.source_in });
   button.addEventListener("click", () => play(item, { index: clip.index, start_s: clip.source_in / tick, end_s: clip.source_out / tick }));
   const row = element("li", { className: "scene" }, [
@@ -528,6 +557,7 @@ function initProject(root) {
     track.hidden = false;
     track.replaceChildren(...timelineTrack(plan, names));
     root.querySelector("[data-timeline-decisions]").replaceChildren(...plan.provenance.decisions.map((text) => element("li", { textContent: text })));
+    root.querySelector("[data-timeline-effects]").replaceChildren(...effectLines(plan));
     root.querySelector("[data-timeline-clips]").replaceChildren(...plan.video.map((clip) => clipRow(clip, plan, media.get(clip.asset), openViewer)));
     syncDirect();
     // The form shows what the plan on screen was asked for, so Direct again repeats or varies it knowingly.
@@ -535,6 +565,8 @@ function initProject(root) {
     if (plan.soundtrack && [...form.soundtrack.options].some((option) => option.value === plan.soundtrack.asset)) form.soundtrack.value = plan.soundtrack.asset;
     if ([...form.shape.options].some((option) => option.value === `${out.width}x${out.height}`)) form.shape.value = `${out.width}x${out.height}`;
     form.duration_s.value = String(out.duration / plan.ticks_per_second);
+    const title = (plan.effects ?? []).find((effect) => effect.kind === "title");
+    form.title.value = title ? title.words.map((word) => word.text).join(" ") : "";
     rendersCard.hidden = false;
     syncRender();
   }
@@ -677,6 +709,7 @@ function initProject(root) {
     status.textContent = "Directing…";
     try {
       const body = { soundtrack: form.soundtrack.value, target: { width, height, duration_s: Number(form.duration_s.value) } };
+      if (form.title.value.trim()) body.title = form.title.value.trim();
       renderTimeline(await api(`/api/montage/projects/${projectId}/timeline`, { method: "POST", body: JSON.stringify(body) }));
       status.textContent = "";
     } catch (error) {
