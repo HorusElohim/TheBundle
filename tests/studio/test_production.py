@@ -21,7 +21,9 @@
 real FFmpeg; an alternative reuses the analyses; a restart resumes after the last checkpoint without a second job."""
 
 import io
+import sqlite3
 import subprocess
+from pathlib import Path
 
 import pytest
 from test_analysis import KEY, LINK, MODEL, FakeComfy, studio
@@ -78,8 +80,21 @@ def _jobs(app, provider: str) -> list[dict]:
     return [job for job in app.get("/api/jobs").json() if job["provider"] == provider]
 
 
+@pytest.fixture
+def owner_thread_sqlite(monkeypatch):
+    """Keep the job and Montage stores on their owning thread during production and job polling."""
+    connect = sqlite3.connect
+
+    def connect_on_owner(database, *args, **kwargs):
+        if Path(database).name in {"jobs.sqlite3", "montage.sqlite3"}:
+            kwargs["check_same_thread"] = True
+        return connect(database, *args, **kwargs)
+
+    monkeypatch.setattr(sqlite3, "connect", connect_on_owner)
+
+
 @ffmpeg
-def test_one_link_makes_a_playable_montage_and_an_alternative_reuses_every_analysis(tmp_path, receiver):
+def test_one_link_makes_a_playable_montage_and_an_alternative_reuses_every_analysis(tmp_path, receiver, owner_thread_sqlite):
     files = _files(tmp_path / "originals")
     receiver.offer(KEY, files, LINK)
     comfy = FakeComfy(tmp_path / "comfy-output", [MODEL])

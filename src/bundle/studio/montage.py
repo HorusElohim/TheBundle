@@ -304,7 +304,7 @@ class MontageStore:
 
     def __init__(self, path: Path) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
-        self._db = sqlite3.connect(path, isolation_level=None, check_same_thread=False)
+        self._db = sqlite3.connect(path, isolation_level=None)
         self._db.execute("PRAGMA journal_mode=WAL")
         self._db.execute(
             "CREATE TABLE IF NOT EXISTS projects (id TEXT PRIMARY KEY, collection_key TEXT NOT NULL UNIQUE,"
@@ -848,13 +848,18 @@ class MontageService:
 
     # Moments
 
-    def _footage(self, project_id: str) -> tuple[list[moments.Footage], list[dict[str, Any]]]:
-        """The project's footage with a finished analysis, and every other verified file with why it is not ranked."""
+    def _footage_inputs(self, project_id: str) -> list[tuple[Media, Job | None]]:
+        """Snapshot verified media and their job records on the SQLite-owning event loop."""
+        return [
+            (item, self.jobs.store.get(item.analysis_job) if item.analysis_job else None)
+            for item in self.store.media(project_id)
+            if item.path is not None
+        ]
+
+    def _footage(self, inputs: list[tuple[Media, Job | None]]) -> tuple[list[moments.Footage], list[dict[str, Any]]]:
+        """Load footage artifacts off-thread, with no reads from the job or Montage stores."""
         footage, skipped = [], []
-        for item in self.store.media(project_id):
-            if item.path is None:
-                continue
-            job = self.jobs.store.get(item.analysis_job) if self.jobs and item.analysis_job else None
+        for item, job in inputs:
             manifest = self._manifest(job) if job else None
             if manifest is None or manifest.probe.video is None:
                 if item.info is not None and item.info.kind not in ANALYSABLE:
@@ -891,7 +896,7 @@ class MontageService:
         self.project(project_id)
         if self.jobs is None:
             raise ReceiverUnavailable(NO_JOBS)
-        footage, skipped = await asyncio.to_thread(self._footage, project_id)
+        footage, skipped = await asyncio.to_thread(self._footage, self._footage_inputs(project_id))
         ranking = await asyncio.to_thread(self._ranking, project_id, footage)
         reference = self.store.reference(project_id)
         picks = [moments.Pick(media_id=c.media_id, start_s=c.start_s, end_s=c.end_s) for c in ranking.candidates if c.selected]
@@ -942,7 +947,7 @@ class MontageService:
         if item is None or item.project_id != project_id or item.path is None:
             raise TimelineRefused(f"No verified file {request.soundtrack} in this project to use as the soundtrack")
         path, item = self.media_file(item.id)
-        footage, _ = await asyncio.to_thread(self._footage, project_id)
+        footage, _ = await asyncio.to_thread(self._footage, self._footage_inputs(project_id))
         ranking = await asyncio.to_thread(self._ranking, project_id, footage)
         digest = await asyncio.to_thread(self.soundtracks.identify, path)
         try:
