@@ -260,6 +260,48 @@ def test_unreadable_history_publishes_the_conventional_cut_and_allows_a_fresh_at
 
 
 @ffmpeg
+@pytest.mark.parametrize(
+    ("event", "timestamp", "child_state", "reason"),
+    [
+        ("execution_start", -62135596800001, "succeeded", None),
+        ("execution_success", 253402300800000, "succeeded", None),
+        ("execution_error", 10**400, "failed", "Provider could not generate the clip"),
+        ("execution_interrupted", 1e300, "interrupted", "Interrupted in ComfyUI."),
+    ],
+    ids=["start", "success", "error", "interrupted"],
+)
+def test_bridge_ignores_invalid_event_timestamps(bridge_project, receiver, event, timestamp, child_state, reason):
+    class BridgeHistoryWithInvalidTimestamp(BridgeComfy):
+        async def _history(self, request):
+            job = request.path_params["prompt_id"]
+            entry = self.history.get(job)
+            if not entry or "save" not in entry["outputs"]:
+                return await super()._history(request)
+            status = dict(entry["status"])
+            if reason:
+                status.update(status_str="error", completed=False)
+            data = {"timestamp": timestamp}
+            if event == "execution_error":
+                data["exception_message"] = reason
+            status["messages"] = [[event, data]]
+            return JSONResponse({job: {**entry, "status": status}})
+
+    client, files, _ = bridge_project(BridgeHistoryWithInvalidTimestamp)
+    with client as app:
+        _, url = _project(app, receiver, files, 3)
+        _, plain_mp4 = _render(app, url)
+        record, mp4 = _render(app, url, {})
+        transition = record["generated_transition"]
+        if reason:
+            assert transition["status"] == "fallback" and mp4 == plain_mp4
+            assert transition["reason"] == record["fallbacks"][-1]["reason"] == reason
+        else:
+            assert transition["status"] == "accepted" and mp4 != plain_mp4
+        child = app.get(f"/api/jobs/{transition['job']}").json()
+        assert child["state"] == child_state and child["error"] == reason
+
+
+@ffmpeg
 def test_bridge_paces_pending_history_until_success(bridge_project, receiver):
     polls = []
 

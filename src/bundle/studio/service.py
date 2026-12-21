@@ -178,7 +178,13 @@ async def stop_tasks(*tasks: asyncio.Task[Any] | None) -> None:
 
 
 def _from_ms(value: Any) -> datetime | None:
-    return datetime.fromtimestamp(value / 1000, timezone.utc) if isinstance(value, (int, float)) else None
+    """Treat unreadable ComfyUI timestamps as missing telemetry, not job failures."""
+    if not isinstance(value, (int, float)) or isinstance(value, bool):
+        return None
+    try:
+        return datetime.fromtimestamp(value / 1000, timezone.utc)
+    except (ValueError, OverflowError, OSError):
+        return None
 
 
 def _error_text(error: dict[str, Any]) -> str:

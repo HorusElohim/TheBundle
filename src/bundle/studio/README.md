@@ -466,6 +466,7 @@ setting (`"generated": {}`); ordinary cut and dip renders still work as before. 
 attempt runs at a time through the render worker, with a two-minute wait for the local generation job. While the
 job is pending, the render worker waits at least half a second between history polls. Unreadable history fails only
 the generation job; the montage publishes the conventional cut with the reason, and a later render can try again.
+An unusable event timestamp is treated as missing metadata; it does not change the provider's recorded outcome.
 
 ## Paid generation (Higgsfield)
 
