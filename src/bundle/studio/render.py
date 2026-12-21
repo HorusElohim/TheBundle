@@ -56,7 +56,7 @@ from .timeline import TICKS, TIMELINE_VERSION, Asset, Clip, Output, Timeline
 
 log = logger.get_logger(__name__)
 
-RENDERER = "renderer-1"
+RENDERER = "renderer-2"  # 2: the sound is mixed on its own pass (renderer-1 ended it ~0.1 s early)
 SAMPLE_RATE = 48000
 AUDIO_BITRATE = "192k"
 DURATION_TOLERANCE_S = 0.05  # AAC frames round the container's duration up by a few milliseconds
@@ -291,7 +291,7 @@ def _ramp(points: list[tuple[float, float]]) -> str:
 def _crop(clip: Clip, asset: Asset) -> str:
     frames = clip.reframe.keyframes
     if len({(crop.w, crop.h) for crop in frames}) > 1:
-        raise RenderError(f"clip {clip.index} changes its crop's size; renderer-1 only pans")
+        raise RenderError(f"clip {clip.index} changes its crop's size; the renderer only pans")
     width, height = asset.width, asset.height
     w, h = round(frames[0].w * width), round(frames[0].h * height)
     x = _ramp([(k.t / TICKS, k.x * width) for k in frames])
@@ -478,8 +478,10 @@ class Renderer:
         profile: Profile,
         progress: Callable[[int], None],
     ) -> dict[str, Any]:
-        """Join the units, mix in the soundtrack, encode the sound, check the result, then publish it as `video`."""
-        out, part = timeline.output, video.with_suffix(".part.mp4")
+        """Join the units, mix in the soundtrack, encode the sound, check the result, then publish it as `video`. The sound
+        is mixed and encoded on its own, then muxed with the copied picture: mixed in the same pass as a picture copy,
+        FFmpeg 6.1 ends the sound about 0.1 s early."""
+        out, part, sound = timeline.output, video.with_suffix(".part.mp4"), video.with_suffix(".part.m4a")
         frames = sum(unit.frames for unit in units)
         listing = video.with_suffix(".units.txt")
         listing.write_text("".join(f"file '{self._unit_path(unit)}'\n" for unit in units))
@@ -505,17 +507,20 @@ class Renderer:
             graph = f"[1:a:0]{','.join(chain)}[music];[0:a:0][music]{mix},atrim=end_sample={total}[a]"
         else:
             graph = f"[0:a:0]atrim=end_sample={total}[a]"
-        argv += ["-filter_complex", graph, "-map", "0:v:0", "-map", "[a]", "-c:v", "copy"]
-        argv += ["-c:a", "aac", "-b:a", AUDIO_BITRATE, "-ar", str(SAMPLE_RATE), "-movflags", "+faststart"]
-        argv += ["-video_track_timescale", str(TICKS), "-f", "mp4", str(part)]
+        argv += ["-filter_complex", graph, "-map", "[a]", "-c:a", "aac", "-b:a", AUDIO_BITRATE, "-ar", str(SAMPLE_RATE)]
+        mux = ["ffmpeg", "-nostdin", "-v", "error", "-y", "-f", "concat", "-safe", "0", "-i", str(listing), "-i", str(sound)]
+        mux += ["-map", "0:v:0", "-map", "1:a:0", "-c", "copy", "-movflags", "+faststart"]
+        mux += ["-video_track_timescale", str(TICKS), "-f", "mp4", str(part)]
         try:
-            await _ffmpeg(argv, lambda us: progress(min(frames, us * out.fps // 1_000_000)))
+            await _ffmpeg([*argv, "-f", "mp4", str(sound)], lambda us: progress(min(frames, us * out.fps // 1_000_000)))
+            await _ffmpeg(mux)
             facts = self._checked(await _probe(part), profile.size(out), frames, frames / out.fps)
         except BaseException:
             part.unlink(missing_ok=True)
             raise
         finally:
             listing.unlink(missing_ok=True)
+            sound.unlink(missing_ok=True)
         part.replace(video)
         return {**facts, "path": video.name, "bytes": video.stat().st_size}
 
@@ -546,6 +551,7 @@ class Renderer:
             raise RenderError(f"the montage came out with {', '.join(wrong)}")
         if (measured["audio"]["codec"], measured["audio"]["sample_rate"]) != ("aac", SAMPLE_RATE):
             raise RenderError(f"the montage's sound is {measured['audio']['codec']} at {measured['audio']['sample_rate']} Hz")
-        if abs(measured["duration_s"] - duration_s) > DURATION_TOLERANCE_S:
-            raise RenderError(f"the montage lasts {measured['duration_s']} s, not {duration_s:.3f} s")
+        for what, seconds in (("montage", measured["duration_s"]), ("sound", measured["audio"]["duration_s"])):
+            if abs(seconds - duration_s) > DURATION_TOLERANCE_S:
+                raise RenderError(f"the {what} lasts {seconds} s, not {duration_s:.3f} s")
         return measured

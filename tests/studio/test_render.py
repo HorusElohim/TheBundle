@@ -34,12 +34,12 @@ from bundle.studio.render import PROFILES, Acceleration, Grade, Transition, plan
 
 
 def _sources(folder: Path) -> dict[str, bytes]:
-    """Two 4 s clips with their own sound (a 440 Hz tone) and a 6 s soundtrack (a 660 Hz tone)."""
+    """Two 4 s clips with their own sound (a 440 Hz tone) and a 6 s AAC soundtrack (a 660 Hz tone)."""
     folder.mkdir(parents=True, exist_ok=True)
     tone = ["-f", "lavfi", "-i", "sine=f=440:r=48000:d=4", "-map", "0:v", "-map", "1:a", "-c:v", "libx264", "-c:a", "aac"]
     _make(folder / "pattern.mp4", "-f", "lavfi", "-i", "testsrc2=s=320x180:r=30:d=4", *tone)
     _make(folder / "fractal.mp4", "-f", "lavfi", "-i", "mandelbrot=s=320x180:r=30,trim=0:4", *tone)
-    _make(folder / "score.wav", "-f", "lavfi", "-i", "sine=f=660:r=48000:d=6")
+    _make(folder / "score.m4a", "-f", "lavfi", "-i", "sine=f=660:r=48000:d=6", "-c:a", "aac")
     return {path.name: path.read_bytes() for path in sorted(folder.iterdir())}
 
 
@@ -47,7 +47,7 @@ def _project(app, receiver, files: dict[str, bytes], duration_s: float) -> tuple
     """The fixtures' project, analysed and directed for `duration_s` at 1080x1920: its id and its API root."""
     project = imported(app, receiver, files)
     view = analysed(app, project)
-    score = next(item["id"] for item in view["media"] if item["name"] == "score.wav")
+    score = next(item["id"] for item in view["media"] if item["name"] == "score.m4a")
     url = f"/api/montage/projects/{project}"
     directed = app.post(f"{url}/timeline", json={"soundtrack": score, "target": {"duration_s": duration_s}})
     assert directed.status_code == 201, directed.text
@@ -140,7 +140,7 @@ def test_a_saved_timeline_renders_a_graded_preview_with_its_sound_live_progress_
         video, audio = facts["streams"]
         assert (video["codec_name"], video["width"], video["height"], int(video["nb_read_packets"])) == ("h264", 360, 640, 60)
         assert (audio["codec_name"], int(audio["sample_rate"]), audio["channels"]) == ("aac", 48000, 2)
-        assert abs(float(facts["format"]["duration"]) - 2.0) < 0.05
+        assert abs(float(facts["format"]["duration"]) - 2.0) < 0.05 and abs(float(audio["duration"]) - 2.0) < 0.05
         clip_tone, music = _tone_levels(preview, (440.0, 660.0))
         assert music == 1.0 and 0.03 < clip_tone < 0.5  # the clips' own sound 18 dB under the soundtrack, both heard
         assert provenance["output"]["frames"] == 60 and provenance["revision"] == 1
