@@ -34,7 +34,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from bundle.studio import StudioSettings, montage
+from bundle.studio import StudioSettings
 from bundle.studio.montage import NOT_CONFIGURED, CollectionFacts, EntryFacts
 from bundle.website.core import create_app
 from bundle.website.sites.studio import site_manifest
@@ -160,13 +160,6 @@ class FakeReceiver:
 
     def close(self) -> None:
         self.closed = True
-
-
-@pytest.fixture
-def receiver(tmp_path, monkeypatch) -> FakeReceiver:
-    fake = FakeReceiver(tmp_path / "receiver")
-    monkeypatch.setattr(montage, "open_receiver", lambda root: fake)
-    return fake
 
 
 def studio(tmp_path: Path, receiver_root: Path | None = None) -> TestClient:

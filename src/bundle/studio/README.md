@@ -267,6 +267,7 @@ container's timestamps.
 | proxy | A small upright H.264 copy (640 px, at most 30 fps, mono AAC) on the source's clock, or a JPEG for a still |
 | scenes | FFmpeg's `scdet` on the proxy (threshold 10); a cut within 0.5 s of the last one does not open a scene |
 | signals | Frames sampled at 4 fps, 320 px gray: mean luma, crushed and clipped fractions, Laplacian variance (sharpness), the camera's move by phase correlation (unknown, not still, when the correlation peak is below 0.1), the residual change once that move is undone (motion), and its jitter (shake, stability) |
+| fingerprints | The proxy at 2 fps as 16×9 RGB thumbnails (`.npy`, uint8), to tell whether two ranges show the same picture |
 | audio | The original's sound, mono 16 kHz, aligned to source timestamps. Windows are up to 0.5 s, split at scene boundaries, and carry RMS and peak dBFS and spectral centroid. A delayed start or internal gap is silence; a scene beyond the decoded audio has no audio measurement. |
 | keyframes | One still per scene, at its middle |
 | semantics | Each keyframe described by `qwen3vl_8b_int8_convrot.safetensors` through ComfyUI's `TextGenerate` (greedy), and the description embedded: the mean of that model's `CLIPTextEncode` hidden states, L2-normalized (4096 dims) |
@@ -287,6 +288,40 @@ The project manifest (`version` 1) lists every verified file by `media_id` and `
 stage's key and what is `unavailable` (no sound stream, descriptions off or failing). The per-source manifest it names
 also holds the sampled signals and audio windows; `embeddings` names the `.npy` file (float32, one row per described
 scene).
+
+### Best moments
+
+Once a project's analyses have finished, its page ranks the footage (`moments.py`, `GET
+/api/montage/projects/{id}/moments`). Each scene up to 6 s is one segment; a longer one is cut into equal segments of
+about 4 s, so a long take is scored piece by piece. Sound files are not shots and are left out, with that reason.
+
+| Score | From |
+|---|---|
+| quality | sharpness (log scale, 20 → 400), exposure near the middle, camera steadiness (unknown counts as 0.7) |
+| action | the 75th percentile of residual motion in the segment, full at 15 |
+| sound | the segment's loudness against its clip's median window, ±6 dB; left out for silent or soundless files |
+| expression | faces, people, expressions and mood words in the local description: an estimate, and its cues say so |
+| moment | a sound onset (3 → 12 dB jump between windows) or a burst of motion against the clip's typical motion |
+| distinct | 1 − the mean fingerprint likeness to every other segment |
+
+A segment's score is 0.35 × quality + 0.65 × interest, where interest is the weighted mean (0.25, 0.2, 0.2, 0.2,
+0.15) of the components it has evidence for; a still, quiet shot is not scored zero for having no motion or sound.
+Segments under 1 s, blurry or featureless (sharpness below 20), too dark (mean luma below 8 % or 85 % crushed) or
+overexposed (above 92 % or 60 % clipped) are rejected with that measurement. The selection is greedy: the best segment
+after a penalty for likeness to what is already picked (from half alike) and 0.08 per pick already taken from the same
+file; a segment 85 % alike to a picked one is rejected as its near-copy. Up to 12 are picked while the penalised score
+stays at 0.35 or more; nothing orders them as an edit.
+
+The ranking (`scorer` `moments-1`) names each source's manifest file and lists every segment by a stable id (the
+source's digest and start), its range of source time, score components, cues, rank and rejection. It is written to
+`<data>/montage/moments/<project>/` under a key over the scorer version, its configuration and those manifests, so the
+same analysis gives the same file and a re-analysis gives a new one.
+
+The owner's reference selection (`PUT /api/montage/projects/{id}/reference`: ranges of a project's files marked
+`highlight` or `unusable`, with a `group` for ranges that are one moment) is kept in its own table and never read by
+the ranker. With highlights in it, the page compares the ranked picks and a cue-free baseline (as many segments,
+evenly spaced over all footage) in the same dimensions: highlights hit, coverage, precision, duplicates and unusable
+picks, listing each miss, duplicate and unusable pick.
 
 ## Paid generation (Higgsfield)
 

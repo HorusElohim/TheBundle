@@ -30,6 +30,10 @@ never stored, logged or sent back.
 Analysis: on the owner's Analyze, each verified picture or sound file of the project gets an analysis job in Studio's
 job runtime (`JobService.analyze`), which writes one manifest per source, cached by the source's bytes. A project's
 analysis manifest gathers its sources' manifests under their media ids, each scene a range of that source's own time.
+
+Moments: the project's analysed footage ranked into source-time segments (`moments.rank`), cached by the manifests it
+read and the scorer's version and configuration, and compared with the owner's reference selection. The reference is
+kept in its own table and never reaches the ranker.
 """
 
 from __future__ import annotations
@@ -43,11 +47,13 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Literal, Protocol, get_args
 
+import numpy as np
+
 from bundle.core import logger
 from bundle.core.data import Data, Field
 
-from . import media
-from .analysis import MANIFEST_VERSION, Manifest
+from . import media, moments
+from .analysis import MANIFEST_VERSION, Manifest, Stages
 from .assets import inside
 from .hub import StudioSettings
 from .jobs import Job, now
@@ -91,6 +97,7 @@ STARTING = "The Portalis receiver is starting; try again in a moment."
 DETACHED = "The receiver no longer holds this collection: paste its link again to reopen it."
 NO_JOBS = "Media analysis needs Studio's job runtime."
 ANALYSABLE = frozenset({"video", "image", "audio"})
+SOUND_ONLY = "a sound file is soundtrack material, not a shot"
 
 
 class MontageError(Exception):
@@ -109,6 +116,10 @@ class NotFound(MontageError):
 
 class ProjectDetached(MontageError):
     status = 409
+
+
+class InvalidReference(MontageError):
+    status = 422
 
 
 class MediaNotVerified(MontageError):
@@ -256,6 +267,10 @@ class MontageStore:
             "CREATE TABLE IF NOT EXISTS media (id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects (id),"
             " entry INTEGER NOT NULL, record TEXT NOT NULL, UNIQUE (project_id, entry))"
         )
+        self._db.execute(  # the owner's reference selection: compared with the ranking, never read by the ranker
+            "CREATE TABLE IF NOT EXISTS reference_selections (project_id TEXT PRIMARY KEY REFERENCES projects (id),"
+            " record TEXT NOT NULL)"
+        )
 
     def close(self) -> None:
         self._db.close()
@@ -335,6 +350,17 @@ class MontageStore:
             db.execute("UPDATE media SET record = ? WHERE id = ?", (item.model_dump_json(), media_id))
             return item
 
+    def reference(self, project_id: str) -> moments.Reference:
+        row = self._db.execute("SELECT record FROM reference_selections WHERE project_id = ?", (project_id,)).fetchone()
+        return moments.Reference.model_validate_json(row[0]) if row else moments.Reference()
+
+    def set_reference(self, project_id: str, reference: moments.Reference) -> None:
+        self._db.execute(
+            "INSERT INTO reference_selections (project_id, record) VALUES (?, ?)"
+            " ON CONFLICT (project_id) DO UPDATE SET record = excluded.record",
+            (project_id, reference.model_dump_json()),
+        )
+
 
 class MontageService:
     """The receiver's one owner in Studio: it opens it with Studio, follows each project's collection while there is
@@ -354,6 +380,7 @@ class MontageService:
         self._manifests: dict[str, Manifest] = {}  # analysis job id -> the manifest it wrote
         self._opener = opener or open_receiver
         self._thumbnails = derived / "thumbnails"
+        self._rankings = derived / "moments"
         self.receiver: Receiver | None = None
         self.unavailable: str | None = NOT_CONFIGURED if root is None else STARTING
         self._handles: dict[str, int] = {}  # project id -> its collection's handle in this receiver session
@@ -674,6 +701,84 @@ class MontageService:
                 )
             sources.append(entry)
         return {"version": MANIFEST_VERSION, "project_id": project.id, "time_basis": "source seconds", "sources": sources}
+
+    # Moments
+
+    def _footage(self, project_id: str) -> tuple[list[moments.Footage], list[dict[str, Any]]]:
+        """The project's footage with a finished analysis, and every other verified file with why it is not ranked."""
+        footage, skipped = [], []
+        for item in self.store.media(project_id):
+            if item.path is None:
+                continue
+            job = self.jobs.store.get(item.analysis_job) if self.jobs and item.analysis_job else None
+            manifest = self._manifest(job) if job else None
+            if manifest is None or manifest.probe.video is None:
+                if item.info is not None and item.info.kind not in ANALYSABLE:
+                    reason = "no picture or sound to analyse"
+                else:
+                    reason = SOUND_ONLY if manifest else f"analysis {job.state}" if job else "not analysed"
+                skipped.append({"media_id": item.id, "name": item.name, "reason": reason})
+                continue
+            folder = self.jobs.analyzer.folder(manifest.source.sha256)
+            prints = inside(folder, manifest.fingerprints.file) if manifest.fingerprints else None
+            frames = np.load(prints) if prints is not None and prints.is_file() else None
+            footage.append(moments.Footage(item.id, manifest, Path(job.assets[0].path).name, frames))
+        return footage, skipped
+
+    def _ranking(self, project_id: str, footage: list[moments.Footage]) -> moments.Ranking:
+        """The ranking of this footage, read back when the same manifests were ranked by the same scorer before."""
+        config = moments.MomentsConfig()
+        stages, key = Stages(self._rankings / project_id), moments.ranking_key(footage, config)
+        if (found := stages.load("ranking", key, moments.Ranking)) is not None:
+            return found
+        ranking = moments.rank(footage, config)
+        stages.save("ranking", key, ranking)
+        log.info(
+            "project %s: %d moments ranked, %d selected",
+            project_id,
+            len(ranking.candidates),
+            sum(c.selected for c in ranking.candidates),
+        )
+        return ranking
+
+    async def moments(self, project_id: str) -> dict[str, Any]:
+        """The project's ranked moments, its reference selection, and how the ranked selection and the cue-free
+        baseline compare with that reference."""
+        self.project(project_id)
+        if self.jobs is None:
+            raise ReceiverUnavailable(NO_JOBS)
+        footage, skipped = await asyncio.to_thread(self._footage, project_id)
+        ranking = await asyncio.to_thread(self._ranking, project_id, footage)
+        reference = self.store.reference(project_id)
+        picks = [moments.Pick(media_id=c.media_id, start_s=c.start_s, end_s=c.end_s) for c in ranking.candidates if c.selected]
+        comparison = None
+        if any(a.label == "highlight" for a in reference.annotations):
+            even = moments.baseline(footage, len(picks), ranking.config.segment_s)
+            comparison = {
+                "auto": moments.compare(picks, reference).model_dump(mode="json"),
+                "baseline": {
+                    **moments.compare(even, reference).model_dump(mode="json"),
+                    "picks": [p.model_dump() for p in even],
+                },
+            }
+        return {
+            "ranking": ranking.model_dump(mode="json"),
+            "skipped": skipped,
+            "reference": reference.model_dump(mode="json"),
+            "comparison": comparison,
+        }
+
+    async def set_reference(self, project_id: str, reference: moments.Reference) -> dict[str, Any]:
+        """Keep the owner's reference selection: every range must be of a verified file of this project."""
+        self.project(project_id)
+        known = {item.id: item for item in self.store.media(project_id) if item.path is not None}
+        for annotation in reference.annotations:
+            if annotation.media_id not in known:
+                raise InvalidReference(f"No verified file {annotation.media_id} in this project")
+            if annotation.end_s is not None and annotation.end_s <= annotation.start_s:
+                raise InvalidReference(f"A range of {known[annotation.media_id].name} ends before it starts")
+        self.store.set_reference(project_id, reference)
+        return await self.moments(project_id)
 
     # Watchers
 

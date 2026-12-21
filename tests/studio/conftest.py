@@ -18,6 +18,9 @@
 # under the License.
 
 import pytest
+from test_montage import FakeReceiver
+
+from bundle.studio import montage
 
 
 @pytest.fixture(autouse=True)
@@ -28,3 +31,11 @@ def studio_home(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("USERPROFILE", str(home))
     return home
+
+
+@pytest.fixture
+def receiver(tmp_path, monkeypatch) -> FakeReceiver:
+    """Montage's receiver, as the fake the media tests transfer through."""
+    fake = FakeReceiver(tmp_path / "receiver")
+    monkeypatch.setattr(montage, "open_receiver", lambda root: fake)
+    return fake

@@ -42,7 +42,7 @@ from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 from test_montage import FakeReceiver, ffmpeg, project, ready, until
 
-from bundle.studio import StudioSettings, analysis, montage
+from bundle.studio import StudioSettings, analysis
 from bundle.studio.analysis import DescriberUnavailable, read_cuts, scene_ranges
 from bundle.studio.describer import described
 from bundle.website.core import create_app
@@ -180,13 +180,6 @@ def studio(tmp_path: Path, comfy_port: int, receiver: FakeReceiver) -> TestClien
         comfy_output=tmp_path / "comfy-output",
     )
     return TestClient(create_app(site_manifest(settings)))
-
-
-@pytest.fixture
-def receiver(tmp_path, monkeypatch) -> FakeReceiver:
-    fake = FakeReceiver(tmp_path / "receiver")
-    monkeypatch.setattr(montage, "open_receiver", lambda root: fake)
-    return fake
 
 
 def imported(app: TestClient, receiver: FakeReceiver, files: dict[str, bytes]) -> str:

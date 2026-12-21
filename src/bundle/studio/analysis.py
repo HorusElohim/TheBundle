@@ -27,7 +27,8 @@ stopped resumes at the first stage without one.
 
 The stages: `identity` (the digest), `probe` (ffprobe: streams, display size after rotation, duration), `proxy` (a
 small H.264 file, already turned upright, on the source's own clock), `scenes` (FFmpeg's scdet on the proxy),
-`signals` (sampled frames: exposure, clipping, sharpness, residual motion, camera motion and shake), `audio` (the
+`signals` (sampled frames: exposure, clipping, sharpness, residual motion, camera motion and shake), `fingerprints`
+(tiny colour thumbnails of the proxy, sampled, to tell whether two ranges show the same picture), `audio` (the
 original's sound: loudness, peaks, spectral centroid), `keyframes` (one still per scene) and `semantics` (each
 keyframe described, and that description embedded, by a local model through ComfyUI). Every time is in seconds from
 the start of the source as a player presents it; `probe.start_s` maps it back to the container's timestamps. Nothing
@@ -65,12 +66,14 @@ STAGE_VERSIONS = {
     "proxy": 1,
     "scenes": 1,
     "signals": 2,
+    "fingerprints": 1,
     "audio": 2,
     "keyframes": 1,
     "semantics": 1,
 }
 SAMPLE_EDGE = 320  # sampled frames' longest side, in pixels
 KEYFRAME_EDGE = 640
+FINGERPRINT_SIZE = (16, 9)  # a fingerprint's width and height, in pixels (RGB); portrait pictures are squeezed too
 DARK, BRIGHT = 16, 235  # luma at or below / at or above: crushed shadows, clipped highlights
 SHAKE_FULL = 0.02  # camera jitter, as a fraction of the frame per sample, at which stability reaches 0
 MIN_PEAK = 0.1  # phase correlation below this finds no camera move: flat frames, flashing light, a new picture
@@ -96,6 +99,7 @@ class AnalysisConfig(Data):
     proxy_edge: int = Field(default=640, ge=64, le=1920)  # the proxy's longest side
     proxy_max_fps: float = Field(default=30.0, gt=0, le=120)
     sample_fps: float = Field(default=4.0, gt=0, le=30)  # frames per second sampled for the picture's signals
+    fingerprint_fps: float = Field(default=2.0, gt=0, le=30)
     scene_threshold: float = Field(default=10.0, gt=0, le=100)  # scdet's score, in percent, at which a cut is called
     min_scene_s: float = Field(default=0.5, ge=0)  # a cut closer than this to the previous one is not a new scene
     audio_rate: int = Field(default=16000, ge=8000, le=48000)
@@ -175,6 +179,14 @@ class Signals(Data):
     height: int
     fps: float
     samples: list[Sample]
+
+
+class Fingerprints(Data):
+    """Frame `i` of the .npy `file` (uint8, frames x height x width x RGB) is the proxy at `i / fps` s of source time."""
+
+    file: str  # relative to the source's analysis folder
+    fps: float
+    count: int
 
 
 class AudioWindow(Data):
@@ -266,6 +278,7 @@ class Manifest(Data):
     proxy: str | None = None  # relative to the source's analysis folder
     scenes: list[Scene] = Field(default_factory=list)
     signals: Signals | None = None
+    fingerprints: Fingerprints | None = None
     audio: AudioSignals | None = None
     semantics: Semantics | None = None
     stages: dict[str, StageRecord] = Field(default_factory=dict)
@@ -726,6 +739,21 @@ class Analyzer:
                 "signals", STAGE_VERSIONS["signals"], tools["ffmpeg"], tools["numpy"], proxy_key, config.sample_fps
             )
             signals = await stage("signals", signals_key, Signals, lambda: self._signals(proxy, probe))
+            prints_key = _key(
+                "fingerprints",
+                STAGE_VERSIONS["fingerprints"],
+                tools["ffmpeg"],
+                tools["numpy"],
+                proxy_key,
+                config.fingerprint_fps,
+            )
+            prints = stages.path("fingerprints", prints_key, ".npy")
+            if not prints.is_file():
+                report("fingerprints", None, None)
+                await self._fingerprints(proxy, probe, prints)
+            records["fingerprints"] = StageRecord(key=prints_key, file=prints.name, computed_at=_mtime(prints))
+            fps = config.fingerprint_fps if probe.kind == "video" else 1.0
+            manifest.fingerprints = Fingerprints(file=prints.name, fps=fps, count=len(np.load(prints, mmap_mode="r")))
             if probe.kind == "video":
                 scenes_key = _key(
                     "scenes", STAGE_VERSIONS["scenes"], tools["ffmpeg"], proxy_key, config.scene_threshold, config.min_scene_s
@@ -857,6 +885,22 @@ class Analyzer:
         if not meter.samples:
             raise AnalysisError("FFmpeg decoded no frame of the proxy")
         return Signals(width=width, height=height, fps=fps, samples=meter.samples)
+
+    async def _fingerprints(self, proxy: Path, probe: Probe, target: Path) -> None:
+        """The proxy as RGB thumbnails of FINGERPRINT_SIZE, sampled on the signals' clock; written whole, via rename."""
+        config, (width, height) = self.config, FINGERPRINT_SIZE
+        frames: list[np.ndarray] = []
+        sampled = "" if probe.kind == "image" else f"fps={config.fingerprint_fps:.6g}:round=down,"
+        argv = ["ffmpeg", "-nostdin", "-v", "error", "-threads", str(config.threads), "-i", str(proxy)]
+        argv += ["-vf", f"{sampled}scale={width}:{height}:flags=area", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"]
+        await _frames(
+            argv, width * height * 3, self._timeout(probe), lambda frame: frames.append(frame.copy()), (height, width, 3)
+        )
+        if not frames:
+            raise AnalysisError("FFmpeg decoded no frame of the proxy")
+        partial = target.with_name(f"{target.stem}.{uuid.uuid4().hex[:8]}.part.npy")
+        np.save(partial, np.stack(frames))
+        partial.replace(target)
 
     async def _scenes(self, proxy: Path, probe: Probe) -> SceneCuts:
         config = self.config

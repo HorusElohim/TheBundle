@@ -30,6 +30,7 @@ from pydantic import ConfigDict
 from starlette.requests import HTTPConnection
 
 from bundle.core.data import Data
+from bundle.studio.moments import Reference
 from bundle.studio.montage import MontageService
 from bundle.website.core.templating import PageModule, base_context
 
@@ -106,6 +107,19 @@ async def analyze_project(request: Request, project_id: str):
 async def project_analysis(request: Request, project_id: str):
     """The project's versioned analysis manifest: its sources by media id, each scene a range of source time."""
     return montage(request).analysis_manifest(project_id)
+
+
+@page.router.get("/api/montage/projects/{project_id}/moments", dependencies=guarded)
+async def project_moments(request: Request, project_id: str):
+    """The ranked source-time segments with their score components, cues and rejections; the reference selection;
+    and, once the reference has highlights, how the ranked selection and the cue-free baseline compare with it."""
+    return await montage(request).moments(project_id)
+
+
+@page.router.put("/api/montage/projects/{project_id}/reference", dependencies=guarded)
+async def put_reference(request: Request, project_id: str, body: Reference):
+    """Replace the owner's reference selection (`422` for a range of no verified file of the project)."""
+    return await montage(request).set_reference(project_id, body)
 
 
 @page.router.get("/api/montage/media/{media_id}/keyframes/{index}", dependencies=guarded)
