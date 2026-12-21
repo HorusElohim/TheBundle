@@ -191,14 +191,89 @@ function initMontage(root) {
   }, load);
 }
 
-function viewerBody(item) {
+// `scene` opens the original on that scene: a media fragment plays its range of the file's own time.
+function viewerBody(item, scene = null) {
   const kind = item.info?.kind;
   const original = element("a", { className: "open", href: `${item.url}?download=1`, textContent: "Save original" });
-  const caption = element("figcaption", {}, [element("span", { textContent: facts(item) }), original]);
-  if (kind === "video") return [element("video", { src: item.url, controls: true, playsInline: true, preload: "metadata" }), caption];
+  const range = scene && scene.end_s != null ? `Scene ${scene.index + 1} · ${clock(scene.start_s)} – ${clock(scene.end_s)} of the original` : null;
+  const caption = element("figcaption", {}, [element("span", { textContent: range ?? facts(item) }), original]);
+  const fragment = scene && scene.end_s != null ? `#t=${scene.start_s},${scene.end_s}` : "";
+  if (kind === "video") return [element("video", { src: `${item.url}${fragment}`, controls: true, autoplay: Boolean(fragment), playsInline: true, preload: "metadata" }), caption];
   if (kind === "image") return [element("img", { src: item.url, alt: item.name }), caption];
-  if (kind === "audio") return [element("audio", { src: item.url, controls: true, preload: "metadata" }), caption];
+  if (kind === "audio") return [element("audio", { src: `${item.url}${fragment}`, controls: true, autoplay: Boolean(fragment), preload: "metadata" }), caption];
   return [element("p", { className: "hint", textContent: "Studio cannot show this file; save the original to open it." }), caption];
+}
+
+// Analysis: each analysed file's scenes, every one a range of the file's own time.
+const ANALYSIS_LABEL = {
+  queued: "Queued",
+  submitted: "Starting",
+  running: "Analysing",
+  succeeded: "Analysed",
+  failed: "Failed",
+  interrupted: "Interrupted",
+  cancelled: "Cancelled",
+  unsupported: "Not analysable",
+};
+const ANALYSABLE = new Set(["video", "image", "audio"]);
+
+function clock(seconds) {
+  if (seconds == null) return DASH;
+  const minutes = Math.floor(seconds / 60);
+  return `${minutes}:${(seconds - minutes * 60).toFixed(1).padStart(4, "0")}`;
+}
+
+const fixed = (value, digits, suffix = "") => (value == null ? DASH : `${value.toFixed(digits)}${suffix}`);
+
+function sceneFacts(metrics) {
+  const sound = metrics.silent ? "silent" : metrics.audio_rms_db != null ? `${fixed(metrics.audio_rms_db, 0)} dB` : null;
+  return [
+    ["Exposure", metrics.exposure == null ? DASH : `${Math.round(metrics.exposure * 100)}%`],
+    ["Clipped", metrics.bright == null ? DASH : `${(metrics.bright * 100).toFixed(1)}% · ${(metrics.dark * 100).toFixed(1)}% dark`],
+    ["Sharpness", fixed(metrics.sharpness, 0)],
+    ["Motion", fixed(metrics.motion, 1)],
+    ["Stability", metrics.stability == null ? DASH : `${Math.round(metrics.stability * 100)}%`],
+    ["Sound", sound ?? DASH],
+  ].map(([name, value]) => element("span", {}, [element("small", { textContent: name }), element("b", { textContent: value })]));
+}
+
+function sceneRow(item, scene, play) {
+  const range = scene.end_s == null ? "Still" : `${clock(scene.start_s)} – ${clock(scene.end_s)}`;
+  const still = scene.keyframe ? element("img", { className: "scene-still", src: scene.keyframe, alt: "", loading: "lazy" }) : element("span", { className: "scene-still empty", textContent: DASH });
+  const button = element("button", { type: "button", textContent: item.info?.kind === "image" ? "Open" : "Play" });
+  button.addEventListener("click", () => play(item, scene));
+  const row = element("li", { className: "scene" }, [
+    still,
+    element("div", { className: "scene-main" }, [
+      element("strong", { textContent: `Scene ${scene.index + 1} · ${range}` }),
+      element("p", { className: "scene-text", textContent: scene.description ?? "No description." }),
+      element("div", { className: "scene-facts" }, sceneFacts(scene.metrics ?? {})),
+    ]),
+    button,
+  ]);
+  row.dataset.start = String(scene.start_s);
+  return row;
+}
+
+function analysisBlock(item, play) {
+  const analysis = item.analysis;
+  const state = element("span", { className: "chip", textContent: ANALYSIS_LABEL[analysis.state] ?? analysis.state });
+  state.dataset.state = analysis.state === "unsupported" ? "interrupted" : analysis.state;
+  const progress = analysis.progress;
+  const step = progress?.label ? `${progress.label}${progress.max ? ` ${progress.value ?? 0}/${progress.max}` : ""}` : "";
+  const facts = [analysis.orientation, analysis.duration_s != null ? duration(analysis.duration_s) : null, analysis.rotation ? `rotated ${analysis.rotation}°` : null];
+  if (analysis.semantics) facts.push(`described by ${analysis.semantics.model} on ${analysis.semantics.runtime}`);
+  const head = element("div", { className: "card-head" }, [
+    element("div", {}, [element("strong", { textContent: item.name }), element("small", { className: "hint", textContent: facts.filter(Boolean).join(" · ") || step })]),
+    state,
+  ]);
+  const children = [head];
+  if (analysis.error) children.push(element("p", { className: "notice failed", textContent: analysis.error }));
+  for (const missing of analysis.unavailable ?? []) children.push(element("p", { className: "hint", textContent: `Unavailable · ${missing.field}: ${missing.reason}` }));
+  if (analysis.scenes) children.push(element("ol", { className: "scene-list" }, analysis.scenes.map((scene) => sceneRow(item, scene, play))));
+  const block = element("article", { className: "analysis" }, children);
+  block.dataset.id = item.id;
+  return block;
 }
 
 function mediaTile(item, open) {
@@ -224,13 +299,16 @@ function initProject(root) {
   const projectId = root.dataset.project;
   const grid = root.querySelector("[data-media]");
   const importButton = root.querySelector('[data-action="import"]');
+  const analyzeButton = root.querySelector('[data-action="analyze"]');
+  const analyses = root.querySelector("[data-analyses]");
+  const blocks = new Map();
   const viewer = root.querySelector("[data-viewer]");
   const field = (name) => root.querySelector(`[data-field="${name}"]`);
   const tiles = new Map();
 
-  function openViewer(item) {
+  function openViewer(item, scene = null) {
     root.querySelector("[data-viewer-title]").textContent = item.name;
-    root.querySelector("[data-viewer-body]").replaceChildren(...viewerBody(item));
+    root.querySelector("[data-viewer-body]").replaceChildren(...viewerBody(item, scene));
     viewer.showModal();
   }
   root.querySelector("[data-viewer-close]").addEventListener("click", () => viewer.close());
@@ -252,6 +330,12 @@ function initProject(root) {
     importButton.disabled = imported || !project.attached;
     grid.replaceChildren(...keyed(tiles, project.media, (item) => mediaTile(item, openViewer)));
     root.querySelector("[data-media-empty]").hidden = project.media.length > 0;
+    const analysable = project.media.filter((item) => item.state === "verified" && ANALYSABLE.has(item.info?.kind));
+    analyzeButton.hidden = analysable.length === 0;
+    analyzeButton.disabled = analysable.every((item) => item.analysis && !["failed", "interrupted", "cancelled"].includes(item.analysis.state));
+    const analysed = project.media.filter((item) => item.analysis);
+    root.querySelector("[data-scenes-card]").hidden = analysed.length === 0;
+    analyses.replaceChildren(...keyed(blocks, analysed, (item) => analysisBlock(item, openViewer)));
   }
 
   async function load() {
@@ -262,6 +346,17 @@ function initProject(root) {
       field("message").textContent = error.message;
     }
   }
+
+  analyzeButton.addEventListener("click", async () => {
+    analyzeButton.disabled = true;
+    try {
+      render(await api(`/api/montage/projects/${projectId}/analyze`, { method: "POST" }));
+    } catch (error) {
+      analyzeButton.disabled = false;
+      field("message").hidden = false;
+      field("message").textContent = error.message;
+    }
+  });
 
   importButton.addEventListener("click", async () => {
     importButton.disabled = true;
