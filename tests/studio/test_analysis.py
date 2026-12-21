@@ -56,7 +56,7 @@ MODEL = "qwen3vl_8b_int8_convrot.safetensors"
 DIMS = 8
 
 
-def fixtures(folder: Path) -> dict[str, bytes]:
+def fixtures(folder: Path, cuts: tuple[float, float, float] = CUTS) -> dict[str, bytes]:
     """Four shots cut at CUTS (moving test pattern, zooming fractal, noisy bars, a still color card), as a landscape
     file, as the same pixels displayed portrait by rotation metadata, without sound, with silence; a still; a file no
     tool reads; and a truncated video."""
@@ -68,7 +68,7 @@ def fixtures(folder: Path) -> dict[str, bytes]:
         "smptebars=size=320x180:rate=30",
         "color=c=0x305080:size=320x180:rate=30",
     ]
-    lengths = [CUTS[0], CUTS[1] - CUTS[0], CUTS[2] - CUTS[1], 1.5]
+    lengths = [cuts[0], cuts[1] - cuts[0], cuts[2] - cuts[1], 6 - cuts[2]]
     inputs = [arg for shot in shots for arg in ("-f", "lavfi", "-i", shot)]
     chains = ";".join(f"[{i}:v]trim=0:{length},setpts=PTS-STARTPTS[s{i}]" for i, length in enumerate(lengths))
     graph = f"{chains};{''.join(f'[s{i}]' for i in range(4))}concat=n=4:v=1:a=0,format=yuv420p[v]"
@@ -310,6 +310,56 @@ def test_analysis_finds_the_labeled_cuts_upright_and_reuses_every_stage_after_a_
     # Originals: never changed.
     for name, data in files.items():
         assert (receiver.output / KEY / name).read_bytes() == data
+
+
+@ffmpeg
+@pytest.mark.parametrize(
+    ("selector", "expected"),
+    [("between(t,2.31,3.3)+between(t,4.7,5.3)", (True, False, True, False)), ("lt(t,1.8)", (False, None, None, None))],
+    ids=["delayed-and-sparse", "ends-before-later-shots"],
+)
+def test_scene_audio_follows_the_original_clock(tmp_path, receiver, selector, expected):
+    originals = tmp_path / "originals"
+    cuts = (2.3, 3.4, 4.4)  # Deliberately off the 0.5 s audio grid.
+    fixtures(originals, cuts)
+    source = originals / "timed.mkv"
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-nostdin",
+            "-v",
+            "error",
+            "-i",
+            str(originals / "landscape.mp4"),
+            "-af",
+            f"aselect='{selector}'",
+            "-c:v",
+            "copy",
+            "-c:a",
+            "pcm_s16le",
+            str(source),
+        ],
+        check=True,
+    )
+    files = {source.name: source.read_bytes()}
+    receiver.offer(KEY, files, LINK)
+    with studio(tmp_path, 9, receiver) as app:
+        project_id = imported(app, receiver, files)
+        analysed(app, project_id)
+        result = app.get(f"/api/montage/projects/{project_id}/analysis").json()["sources"][0]
+    assert result["state"] == "succeeded", result.get("error")
+    assert [scene["start_s"] for scene in result["scenes"]] == pytest.approx([0.0, *cuts], abs=FRAME)
+    metrics = [scene["metrics"] for scene in result["scenes"]]
+    assert tuple(m["silent"] for m in metrics) == expected, metrics
+    for metric, silent in zip(metrics, expected, strict=True):
+        rms = metric["audio_rms_db"]
+        if silent is None:
+            assert rms is None
+        elif silent:
+            assert rms < -80
+        else:
+            assert -30 < rms < -18
+    assert (receiver.output / KEY / source.name).read_bytes() == files[source.name]
 
 
 @ffmpeg

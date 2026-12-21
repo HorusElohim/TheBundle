@@ -65,7 +65,7 @@ STAGE_VERSIONS = {
     "proxy": 1,
     "scenes": 1,
     "signals": 2,
-    "audio": 1,
+    "audio": 2,
     "keyframes": 1,
     "semantics": 1,
 }
@@ -179,6 +179,7 @@ class Signals(Data):
 
 class AudioWindow(Data):
     t: float
+    end_s: float | None = None  # absent in manifests made before audio respected scene edges
     rms_db: float
     peak_db: float
     centroid_hz: float | None = None  # None for a silent window
@@ -524,23 +525,28 @@ def _db(value: float) -> float:
     return round(20 * math.log10(value), 2) if value > 1e-10 else -200.0
 
 
-def audio_windows(pcm: np.ndarray, rate: int, window_s: float, silence_db: float) -> AudioSignals:
-    """Loudness, peak and spectral centroid of mono `pcm` (floats in [-1, 1]) over consecutive windows."""
+def audio_windows(pcm: np.ndarray, rate: int, window_s: float, silence_db: float, scene_edges: list[float]) -> AudioSignals:
+    """Measure source-aligned mono PCM without letting a window straddle a shot boundary."""
     size = max(1, round(rate * window_s))
+    edges = sorted({0, len(pcm), *(min(len(pcm), round(t * rate)) for t in scene_edges)})
+    spans = (
+        (start, min(start + size, stop)) for first, stop in itertools.pairwise(edges) for start in range(first, stop, size)
+    )
     windows = []
-    for start in range(0, len(pcm), size):
-        chunk = pcm[start : start + size]
-        if len(chunk) < size // 4:  # a sliver at the very end says nothing
-            break
-        rms = float(np.sqrt(np.mean(np.square(chunk, dtype=np.float64))))
+    total_energy = 0.0
+    for start, stop in spans:
+        chunk = pcm[start:stop]
+        energy = float(np.square(chunk, dtype=np.float64).sum())
+        total_energy += energy
+        rms = math.sqrt(energy / len(chunk))
         peak = float(np.max(np.abs(chunk)))
         centroid = None
         if _db(rms) > silence_db:
             spectrum = np.abs(np.fft.rfft(chunk * np.hanning(len(chunk))))
             frequencies = np.fft.rfftfreq(len(chunk), 1 / rate)
             centroid = round(float((spectrum * frequencies).sum() / (spectrum.sum() + 1e-12)), 1)
-        windows.append(AudioWindow(t=round(start / rate, 4), rms_db=_db(rms), peak_db=_db(peak), centroid_hz=centroid))
-    overall = float(np.sqrt(np.mean(np.square(pcm, dtype=np.float64)))) if len(pcm) else 0.0
+        windows.append(AudioWindow(t=start / rate, end_s=stop / rate, rms_db=_db(rms), peak_db=_db(peak), centroid_hz=centroid))
+    overall = math.sqrt(total_energy / len(pcm)) if len(pcm) else 0.0
     return AudioSignals(
         rate=rate,
         window_s=window_s,
@@ -576,14 +582,19 @@ def scene_metrics(
             shake=shake,
             stability=None if shake is None else round(max(0.0, 1 - shake / SHAKE_FULL), 4),
         )
-    if audio is not None and audio.windows:
-        inside_audio = [w for w in audio.windows if end is None or start <= w.t + audio.window_s / 2 < end] or audio.windows
-        energy = [10 ** (w.rms_db / 10) for w in inside_audio]
-        metrics.update(
-            audio_rms_db=round(10 * math.log10(sum(energy) / len(energy)), 2) if any(energy) else -200.0,
-            audio_peak_db=max(w.peak_db for w in inside_audio),
-            silent=all(w.rms_db <= silence_db for w in inside_audio),
-        )
+    if audio is not None:
+        # The audio stage splits at these same boundaries, snapped to the nearest sample.
+        lo = round(start * audio.rate) / audio.rate
+        hi = round(end * audio.rate) / audio.rate if end is not None else math.inf
+        inside_audio = [w for w in audio.windows if lo <= w.t < hi and w.end_s is not None]
+        if inside_audio:
+            weights = [round((w.end_s - w.t) * audio.rate) for w in inside_audio]
+            energy = sum(n * 10 ** (w.rms_db / 10) for w, n in zip(inside_audio, weights, strict=True))
+            metrics.update(
+                audio_rms_db=round(10 * math.log10(energy / sum(weights)), 2),
+                audio_peak_db=max(w.peak_db for w in inside_audio),
+                silent=all(w.rms_db <= silence_db for w in inside_audio),
+            )
     return SceneMetrics(**metrics)
 
 
@@ -722,7 +733,14 @@ class Analyzer:
                 scenes = await stage("scenes", scenes_key, SceneCuts, lambda: self._scenes(proxy, probe))
         else:
             unavailable.append(Unavailable(field="picture", reason="no picture stream"))
+        duration = probe.duration_s or (signals.samples[-1].t + 1 / signals.fps if signals else None)
+        ranges = (
+            [(0.0, None, None)]
+            if probe.kind == "image" or duration is None
+            else scene_ranges(scenes.cuts if scenes else [], duration, config.min_scene_s)
+        )
         if probe.audio is not None and probe.kind != "image":
+            scene_edges = [end for _, end, _ in ranges if end is not None]
             audio_key = _key(
                 "audio",
                 STAGE_VERSIONS["audio"],
@@ -731,16 +749,17 @@ class Analyzer:
                 config.audio_rate,
                 config.audio_window_s,
                 config.silence_db,
+                scene_edges,
             )
             try:
-                audio = await stage("audio", audio_key, AudioSignals, lambda: self._audio(source, probe))
+                audio = await stage("audio", audio_key, AudioSignals, lambda: self._audio(source, probe, scene_edges))
             except AnalysisError as error:  # a picture with unreadable sound is still a picture
                 unavailable.append(Unavailable(field="audio", reason=str(error)))
         elif probe.kind != "image":
             unavailable.append(Unavailable(field="audio", reason="no sound stream"))
 
         manifest.signals, manifest.audio = signals, audio
-        manifest.scenes = self._scene_list(probe, scenes, signals, audio)
+        manifest.scenes = self._scene_list(probe, ranges, signals, audio)
         if probe.video is not None and manifest.scenes:
             keyframes_key = _key(
                 "keyframes", STAGE_VERSIONS["keyframes"], tools["ffmpeg"], proxy_key, [s.keyframe_s for s in manifest.scenes]
@@ -847,30 +866,33 @@ class Analyzer:
         _, errors = await run_tool(argv, self._timeout(probe))
         return SceneCuts(cuts=read_cuts(errors.decode(errors="replace")))
 
-    async def _audio(self, source: Path, probe: Probe) -> AudioSignals:
+    async def _audio(self, source: Path, probe: Probe, scene_edges: list[float]) -> AudioSignals:
         config = self.config
         argv = ["ffmpeg", "-nostdin", "-v", "error", "-threads", str(config.threads), "-i", str(source), "-map", "0:a:0"]
-        argv += ["-ac", "1", "-ar", str(config.audio_rate), "-f", "f32le", "-"]
+        # FFmpeg shifts the input by the container start. Before writing timestamp-free PCM,
+        # fill the delayed start and internal discontinuities with silence on that clock.
+        align = f"aresample={config.audio_rate}:async=1:first_pts=0:min_hard_comp=0.002"
+        if probe.duration_s and probe.duration_s > 0:
+            argv += ["-t", str(probe.duration_s)]
+        argv += ["-af", align, "-ac", "1", "-ar", str(config.audio_rate), "-f", "f32le", "-"]
         output, _ = await run_tool(argv, self._timeout(probe))
         pcm = np.frombuffer(output, dtype="<f4")
-        return audio_windows(pcm, config.audio_rate, config.audio_window_s, config.silence_db)
+        return audio_windows(pcm, config.audio_rate, config.audio_window_s, config.silence_db, scene_edges)
 
     def _scene_list(
-        self, probe: Probe, cuts: SceneCuts | None, signals: Signals | None, audio: AudioSignals | None
+        self,
+        probe: Probe,
+        ranges: list[tuple[float, float | None, float | None]],
+        signals: Signals | None,
+        audio: AudioSignals | None,
     ) -> list[Scene]:
         silence = self.config.silence_db
-        if probe.kind == "image":
-            return [
-                Scene(index=0, start_s=0.0, end_s=None, keyframe_s=0.0, metrics=scene_metrics(0, None, signals, None, silence))
-            ]
-        duration = probe.duration_s or (signals.samples[-1].t + 1 / signals.fps if signals else 0.0)
-        ranges = scene_ranges(cuts.cuts if cuts else [], duration, self.config.min_scene_s)
         return [
             Scene(
                 index=index,
                 start_s=round(start, 4),
-                end_s=round(end, 4),
-                keyframe_s=round((start + end) / 2, 4) if probe.video else None,
+                end_s=round(end, 4) if end is not None else None,
+                keyframe_s=round((start + (end if end is not None else start)) / 2, 4) if probe.video else None,
                 cut_score=score,
                 metrics=scene_metrics(start, end, signals, audio, silence),
             )

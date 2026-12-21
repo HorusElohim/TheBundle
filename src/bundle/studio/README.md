@@ -267,7 +267,7 @@ container's timestamps.
 | proxy | A small upright H.264 copy (640 px, at most 30 fps, mono AAC) on the source's clock, or a JPEG for a still |
 | scenes | FFmpeg's `scdet` on the proxy (threshold 10); a cut within 0.5 s of the last one does not open a scene |
 | signals | Frames sampled at 4 fps, 320 px gray: mean luma, crushed and clipped fractions, Laplacian variance (sharpness), the camera's move by phase correlation (unknown, not still, when the correlation peak is below 0.1), the residual change once that move is undone (motion), and its jitter (shake, stability) |
-| audio | The original's sound, mono 16 kHz, in 0.5 s windows: RMS and peak dBFS, spectral centroid; silent at -50 dBFS or below |
+| audio | The original's sound, mono 16 kHz, aligned to source timestamps. Windows are up to 0.5 s, split at scene boundaries, and carry RMS and peak dBFS and spectral centroid. A delayed start or internal gap is silence; a scene beyond the decoded audio has no audio measurement. |
 | keyframes | One still per scene, at its middle |
 | semantics | Each keyframe described by `qwen3vl_8b_int8_convrot.safetensors` through ComfyUI's `TextGenerate` (greedy), and the description embedded: the mean of that model's `CLIPTextEncode` hidden states, L2-normalized (4096 dims) |
 
