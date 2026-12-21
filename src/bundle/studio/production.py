@@ -266,8 +266,11 @@ class Productions:
 
     async def _analysis(self, job: Job, request: ProductionRequest) -> tuple[str, dict[str, Any]]:
         """Every verified picture and sound file analysed; a file already analysed is kept as it is. A file that
-        fails is left out with why; with no footage at all, the production stops."""
-        await self.montage.analyze(request.project)
+        fails is left out with why, and not analysed again by the next production (Analyze or Re-run on the project
+        retries it); with no footage at all, the production stops."""
+        items = self.montage.view(self.montage.project(request.project))["media"]
+        if any(_analysable(item) and item["analysis"] is None for item in items):  # a failure is not retried here
+            await self.montage.analyze(request.project)
         while True:
             items = self.montage.view(self.montage.project(request.project))["media"]
             analyses = {item["id"]: item["analysis"] for item in items if item["analysis"] is not None}
@@ -426,6 +429,12 @@ class Productions:
 
 def _checkpoint(job: Job, stage: str) -> Checkpoint | None:
     return next((entry for entry in job.checkpoints if entry.stage == stage), None)
+
+
+def _analysable(item: dict[str, Any]) -> bool:
+    """A verified file of the collection with a picture or sound: what Analyze analyses."""
+    kind = (item["info"] or {}).get("kind")
+    return item["state"] == "verified" and item["origin"] == "portalis" and kind in ("video", "image", "audio")
 
 
 def _shown(request: ProductionRequest) -> dict[str, Any]:

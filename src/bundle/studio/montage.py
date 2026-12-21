@@ -1092,6 +1092,7 @@ class MontageService:
             "selected": entry.selected if entry else None,
             "info": info,
             "preview": item.preview,
+            "origin": item.origin,
             "url": f"/api/montage/media/{item.id}" if item.path else None,
             "thumbnail": f"/api/montage/media/{item.id}/thumbnail" if item.path and item.preview else None,
             "analysis": self._analysis_view(item),

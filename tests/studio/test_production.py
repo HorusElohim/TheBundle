@@ -39,8 +39,8 @@ def quick(monkeypatch):
 
 
 def _files(folder) -> dict[str, bytes]:
-    """Two clips with sound, a 6 s music file and, where pillow-heif is installed, an iPhone-style HEIC still."""
-    files = _sources(folder)
+    """Two clips with sound, a 6 s music file, an unreadable video and, with pillow-heif, an iPhone-style HEIC still."""
+    files = {**_sources(folder), "broken.mp4": b"not a video at all " * 64}  # fails its analysis: left out
     try:
         import pillow_heif
         from PIL import Image
@@ -120,6 +120,7 @@ def test_one_link_makes_a_playable_montage_and_an_alternative_reuses_every_analy
     picture = next(s for s in facts["streams"] if s["codec_type"] == "video")
     assert (picture["codec_name"], picture["width"], picture["height"]) == ("h264", 1080, 1920)
     assert abs(float(facts["format"]["duration"]) - 5) < 0.1
+    assert [entry["name"] for entry in stages["analysis"]["result"]["left_out"]] == ["broken.mp4"]
     if "IMG_0001.HEIC" in files:  # the HEIC still was analysed, so the director could cast it
         assert all(entry["name"] != "IMG_0001.HEIC" for entry in stages["analysis"]["result"]["left_out"])
     assert (
