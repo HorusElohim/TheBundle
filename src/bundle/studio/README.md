@@ -505,7 +505,8 @@ render; Re-run from the Jobs page is refused, because Produce already resumes fr
 | Commercial | 0.6–2 s, every other beat when lively, up to 6 pulses and 2 zooms through cuts | cut, contrast 1.15, saturation 1.15 |
 
 **A soundtrack from YouTube**: with `soundtrack_link` (a `youtube.com/watch?v=`, `youtu.be/` or shorts link; any
-other text is refused with `422`), the host's `yt-dlp` fetches the video's audio only, at most 15 minutes and 50 MB,
+other text is refused with `422`), `yt-dlp` (the library in Studio's environment, part of the `studio` extra: a
+distribution's command is usually too old for YouTube) fetches the video's audio only, at most 15 minutes and 50 MB,
 as `<data>/montage/fetched/<project>/<video id>.m4a`. It joins the project's library as a verified sound file (origin
 `youtube`, with its link and title), is described and analysed as music like any other, and is never fetched twice:
 the same video again is the same file. Only the link leaves this host. Use music you have the right to use.

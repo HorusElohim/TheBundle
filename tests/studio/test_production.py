@@ -21,13 +21,14 @@
 real FFmpeg; an alternative reuses the analyses; a restart resumes after the last checkpoint without a second job."""
 
 import io
+import subprocess
 
 import pytest
 from test_analysis import KEY, LINK, MODEL, FakeComfy, studio
 from test_montage import ffmpeg, ready, until
 from test_render import _probe, _sources
 
-from bundle.studio import production
+from bundle.studio import production, youtube
 
 STAGES = list(production.STAGES)
 
@@ -191,25 +192,18 @@ def test_a_collection_without_sound_fails_readably_after_its_analysis(tmp_path, 
     assert [c["stage"] for c in failed["checkpoints"]] == ["import", "analysis"]
 
 
-FAKE_YT_DLP = """#!/bin/sh
-# yt-dlp as the soundtrack fetch calls it: the audio of one video, written where -o says, its title printed
-echo "$@" >> "$CALLS"
-while [ $# -gt 0 ]; do [ "$1" = "-o" ] && out="$2"; shift; done
-ffmpeg -v error -f lavfi -i sine=f=550:r=48000:d=8 -c:a aac -y "$(echo "$out" | sed 's/%(ext)s/m4a/')"
-echo "Festival Anthem"
-"""
-
-
 @ffmpeg
 def test_a_youtube_link_is_fetched_once_as_the_soundtrack_of_a_collection_without_music(tmp_path, receiver, monkeypatch):
     files = {name: data for name, data in _sources(tmp_path / "originals").items() if name != "score.m4a"}
-    tools = tmp_path / "bin"
-    tools.mkdir()
-    (tools / "yt-dlp").write_text(FAKE_YT_DLP)
-    (tools / "yt-dlp").chmod(0o755)
-    calls = tmp_path / "calls.txt"
-    monkeypatch.setenv("PATH", f"{tools}:{__import__('os').environ['PATH']}")
-    monkeypatch.setenv("CALLS", str(calls))
+    calls = []
+
+    def download(video, folder):  # yt-dlp at YouTube's end: the audio of one video, where it is asked for
+        calls.append(video)
+        tone = ["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "sine=f=550:r=48000:d=8", "-c:a", "aac", "-y"]
+        subprocess.run([*tone, str(folder / f"{video}.m4a")], check=True)
+        return "Festival Anthem"
+
+    monkeypatch.setattr(youtube, "_download", download)
     link = "https://youtu.be/dQw4w9WgXcQ?si=shared"
     receiver.offer(KEY, files, LINK)
     comfy = FakeComfy(tmp_path / "comfy-output", [MODEL])
@@ -234,7 +228,7 @@ def test_a_youtube_link_is_fetched_once_as_the_soundtrack_of_a_collection_withou
     sound = first["checkpoints"][2]["result"]
     assert sound["name"] == "Festival Anthem.m4a" and sound["reason"] == "fetched from its YouTube link"
     assert again["state"] == "succeeded" and again["checkpoints"][2]["result"]["media"] == sound["media"]
-    assert len(calls.read_text().splitlines()) == 1  # fetched once: the second production found the same file
+    assert calls == ["dQw4w9WgXcQ"]  # fetched once: the second production found the same file
     fetched = next(item for item in library if item["id"] == sound["media"])
     assert fetched["state"] == "verified" and fetched["info"]["kind"] == "audio"
     assert (tmp_path / "studio" / "montage" / "fetched" / project_id / "dQw4w9WgXcQ.m4a").is_file()
