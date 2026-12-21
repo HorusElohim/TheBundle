@@ -493,7 +493,7 @@ function initProject(root) {
   // The soundtrack choices are the project's verified sound files; Direct waits for the ranking and for a choice.
   function syncDirect() {
     const select = directForm.elements.soundtrack;
-    const chosen = select.value || timeline?.timeline.soundtrack?.asset;
+    const chosen = select.value;
     const sounds = [...media.values()].filter((item) => item.state === "verified" && item.info?.kind === "audio");
     select.replaceChildren(...sounds.map((item) => element("option", { value: item.id, textContent: item.name })));
     if (chosen && sounds.some((item) => item.id === chosen)) select.value = chosen;
@@ -515,6 +515,11 @@ function initProject(root) {
     root.querySelector("[data-timeline-decisions]").replaceChildren(...plan.provenance.decisions.map((text) => element("li", { textContent: text })));
     root.querySelector("[data-timeline-clips]").replaceChildren(...plan.video.map((clip) => clipRow(clip, plan, media.get(clip.asset), openViewer)));
     syncDirect();
+    // The form shows what the plan on screen was asked for, so Direct again repeats or varies it knowingly.
+    const form = directForm.elements;
+    if (plan.soundtrack && [...form.soundtrack.options].some((option) => option.value === plan.soundtrack.asset)) form.soundtrack.value = plan.soundtrack.asset;
+    if ([...form.shape.options].some((option) => option.value === `${out.width}x${out.height}`)) form.shape.value = `${out.width}x${out.height}`;
+    form.duration_s.value = String(out.duration / plan.ticks_per_second);
   }
 
   async function loadTimeline() {
