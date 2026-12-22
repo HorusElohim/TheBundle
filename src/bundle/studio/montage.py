@@ -569,9 +569,11 @@ class MontageService:
         log.info("Portalis receiver %s open", self.receiver.version)
         try:
             await self._attach_known()
-        except (RuntimeError, ValueError) as error:
-            log.warning("the Portalis receiver's collections could not be read: %s", error)
-        self.unavailable = None
+        except Exception:
+            self.unavailable = "The Portalis receiver could not read its retained collections. Restart Studio to reconnect it."
+            log.exception("Portalis startup reconciliation failed")
+        else:
+            self.unavailable = None
         for item in self.store.media():
             if item.path is not None and not self._derived(item):
                 self._derive.put_nowait(item.id)

@@ -84,8 +84,8 @@ def _jobs(app, provider: str) -> list[dict]:
     return [job for job in app.get("/api/jobs").json() if job["provider"] == provider]
 
 
-@pytest.mark.parametrize("receiver_opens", [True, False], ids=["missing-collection", "receiver-unavailable"])
-def test_production_explains_why_an_import_cannot_resume(tmp_path, receiver, monkeypatch, receiver_opens):
+@pytest.mark.parametrize("failure", ["missing-collection", "receiver-open", "inventory", "snapshot"])
+def test_production_explains_why_an_import_cannot_resume(tmp_path, receiver, monkeypatch, failure):
     receiver.offer(KEY, {"clip.mp4": b"still waiting for the sender"}, LINK)
     comfy = FakeComfy(tmp_path / "comfy-output", [MODEL])
     try:
@@ -96,24 +96,41 @@ def test_production_explains_why_an_import_cannot_resume(tmp_path, receiver, mon
             project_url = f"/api/montage/projects/{job['parameters']['project']}"
             before = until(lambda: app.get(project_url).json(), lambda row: row["state"] == "download_requested")
             assert before["import_requested_at"]
-        empty = FakeReceiver(receiver.output.parent)
+        receiver.restart()
+        assert len(receiver.collections()) == 1
+        reopened = FakeReceiver(receiver.output.parent) if failure == "missing-collection" else receiver
 
         def reopen(root):
-            if not receiver_opens:
+            if failure == "receiver-open":
                 raise RuntimeError("receiver lease unavailable")
-            return empty
+            return reopened
+
+        def unreadable_inventory():
+            raise RuntimeError("inventory temporarily unreadable")
+
+        def unreadable_snapshot(handle):
+            raise ValueError("retained collection could not be read")
 
         monkeypatch.setattr(montage, "open_receiver", reopen)
-        with studio(tmp_path, comfy.port, empty) as app:
-            if receiver_opens:
-                ready(app)
+        if failure == "inventory":
+            monkeypatch.setattr(receiver, "collections", unreadable_inventory)
+        elif failure == "snapshot":
+            monkeypatch.setattr(receiver, "snapshot", unreadable_snapshot)
+        with studio(tmp_path, comfy.port, reopened) as app:
             result = _finished(app, job["id"], timeout_s=3)
             view = app.get(project_url).json()
+            status = app.get("/api/montage").json()
             assert view["import_requested_at"] == before["import_requested_at"]
-            assert view["state"] == ("detached" if receiver_opens else "unavailable")
-            action = "paste its link again" if receiver_opens else "Check its status in Montage"
-            assert result["state"] == "failed" and action in result["error"]
-        with studio(tmp_path, comfy.port, empty) as app:
+            assert result["state"] == "failed", result
+            if failure == "missing-collection":
+                assert "paste its link again" in result["error"]
+                assert status["available"] and view["state"] == "detached"
+            else:
+                assert "Check its status in Montage" in result["error"]
+                assert not status["available"] and view["state"] == "unavailable"
+                reason = "did not open" if failure == "receiver-open" else "could not read its retained collections"
+                assert reason in status["reason"]
+        with studio(tmp_path, comfy.port, reopened) as app:
             persisted = app.get(f"/api/jobs/{job['id']}").json()
             assert (persisted["state"], persisted["error"]) == ("failed", result["error"])
     finally:
