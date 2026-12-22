@@ -51,7 +51,7 @@ import json
 import re
 import tempfile
 from collections import deque
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterator
 from contextlib import suppress
 from pathlib import Path
 from typing import Any, Literal
@@ -60,13 +60,14 @@ from bundle.core import logger
 from bundle.core.data import Data, Field, model_validator
 
 from . import bridges
-from .assets import inside
+from .assets import inside, sha256
 from .media import Pictures, UndecodablePicture
 from .timeline import RENDERABLE_VERSIONS, TICKS, Asset, Clip, Flash, Output, Parallax, Speed, Timeline, Title, Zoom
 
 log = logger.get_logger(__name__)
 
-RENDERER = "renderer-4"  # optional local bridges over conventional render units
+RENDERER = "renderer-5"  # checked render and delivery provenance
+QC_VERSION = 1
 UNIT_RENDERER = "renderer-3"  # ordinary shot encodes have not changed
 SAMPLE_RATE = 48000
 AUDIO_BITRATE = "192k"
@@ -194,11 +195,18 @@ async def _ffmpeg(argv: list[str], on_time: Callable[[int], None] | None = None)
         raise RenderError(f"FFmpeg exited with {code}: {' / '.join(errors) or 'no message'}")
 
 
-async def _output(argv: list[str]) -> str:
+async def _output(argv: list[str], cwd: Path | None = None) -> str:
     process = await asyncio.create_subprocess_exec(
-        *argv, stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
+        *argv, stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, cwd=cwd
     )
-    out, err = await process.communicate()
+    try:
+        out, err = await process.communicate()
+    except asyncio.CancelledError:
+        if process.returncode is None:
+            with suppress(ProcessLookupError):
+                process.kill()
+        await process.communicate()
+        raise
     if process.returncode != 0:
         lines = err.decode(errors="replace").strip().splitlines()
         raise RenderError(f"{argv[0]} exited with {process.returncode}: {lines[-1] if lines else 'no message'}")
@@ -504,6 +512,191 @@ def _streams(facts: dict[str, Any], kind: str) -> list[dict[str, Any]]:
     return [stream for stream in facts.get("streams", []) if stream.get("codec_type") == kind]
 
 
+async def _decode(path: Path) -> None:
+    await _ffmpeg(
+        [
+            "ffmpeg",
+            "-nostdin",
+            "-v",
+            "error",
+            "-xerror",
+            "-err_detect",
+            "explode",
+            "-threads",
+            "2",
+            "-i",
+            str(path),
+            "-map",
+            "0:v:0",
+            "-map",
+            "0:a:0",
+            "-f",
+            "null",
+            "-",
+        ]
+    )
+
+
+def _section(clip: Clip, reason: str) -> dict[str, int | str]:
+    return {"clip": clip.index, "start": clip.start, "end": clip.end, "reason": reason}
+
+
+def _qc_error(code: str, start: int, end: int, action: str) -> RenderError:
+    return RenderError(f"QC {code} [{start}, {end}) ticks: {action}")
+
+
+async def _check_timing(path: Path, timeline: Timeline, probed: dict) -> None:
+    """Check presentation timestamps, independently of packet/decode ordering (H.264 B-frames)."""
+    picture, sound = (_streams(probed, kind)[0] for kind in ("video", "audio"))
+    picture_id, audio_id = picture["index"], sound["index"]
+    end, frame = timeline.video[-1].end, timeline.output.frame
+    raw = await _output(
+        [
+            "ffprobe",
+            "-v",
+            "error",
+            "-show_entries",
+            "packet=stream_index,pts_time,duration_time",
+            "-of",
+            "json",
+            str(path),
+        ]
+    )
+    streams: dict[int, list[tuple[int, int]]] = {picture_id: [], audio_id: []}
+    for packet in json.loads(raw)["packets"]:
+        pts, duration = (round(float(packet[key]) * TICKS) for key in ("pts_time", "duration_time"))
+        streams[packet["stream_index"]].append((pts, pts + duration))
+    action = "The track timestamps are discontinuous or shifted. Re-render and check the source timing if it recurs."
+    # The concat demuxer rounds each MOV segment's length; tolerate 2 ms, not a missing or repeated frame.
+    tolerance = TICKS // 500
+    for number, (start, stop) in enumerate(sorted(streams[picture_id])):
+        expected = number * frame
+        if abs(start - expected) > tolerance or abs(stop - expected - frame) > tolerance:
+            raise _qc_error("av_timing", expected, min(end, expected + frame), action)
+    audio = [(start, stop) for start, stop in sorted(streams[audio_id]) if start >= 0]  # exclude AAC priming
+    cursor = 0
+    for start, stop in audio:
+        if abs(start - cursor) > tolerance:
+            first = min(cursor, start, end - 1)
+            raise _qc_error("av_timing", first, min(end, max(cursor, start, first + 1)), action)
+        cursor = stop
+    # The final AAC access unit can contain encoder padding, bounded by one 1024-sample block.
+    if abs(cursor - end) > 1024 * TICKS / SAMPLE_RATE + tolerance:
+        raise _qc_error("av_timing", min(end - frame, cursor), end, action)
+
+
+def _frame_metadata(path: Path) -> Iterator[tuple[int, dict[str, float]]]:
+    """FFmpeg metadata blocks are scoped to a decoded frame and use that stream's presentation clock."""
+    tick, values = 0, {}
+    with path.open() as stream:
+        for line in stream:
+            if line.startswith("frame:"):
+                if values:
+                    yield tick, values
+                tick = round(float(line.split("pts_time:")[1]) * TICKS)
+                values = {}
+            elif "=" in line:
+                key, value = line.split("=", 1)
+                values[key] = float(value)
+        if values:
+            yield tick, values
+
+
+def _creative_observations(timeline: Timeline, scenes: dict[int, float]) -> dict:
+    """Measurable proxies for review, not a claim that the edit is engaging or artistically correct."""
+    beats = [m.t for m in timeline.markers if m.kind in {"beat", "downbeat", "drop"}]
+    opening = min(timeline.video[-1].end, 2 * TICKS)
+    return {
+        "assessment": "advisory proxies; creative judgment requires playback",
+        "opening_hook": {
+            "start": 0,
+            "end": opening,
+            "first_cut": timeline.video[0].end if len(timeline.video) > 1 else None,
+            "max_scene_change": max((score for at, score in scenes.items() if at < opening), default=None),
+        },
+        "cuts": [
+            {
+                "start": clip.start,
+                "end": clip.start + timeline.output.frame,
+                "continuity_match": clip.match,
+                "scene_change": scenes.get(clip.start),
+                "beat_distance_ticks": min((abs(beat - clip.start) for beat in beats), default=None),
+            }
+            for clip in timeline.video[1:]
+        ],
+    }
+
+
+async def _inspect_export(path: Path, timeline: Timeline, probed: dict) -> dict:
+    end, frame = timeline.video[-1].end, timeline.output.frame
+    await _check_timing(path, timeline, probed)
+    with tempfile.TemporaryDirectory(prefix="montage-qc-") as temp:
+        root = Path(temp)
+        try:
+            await _output(
+                [
+                    "ffmpeg",
+                    "-nostdin",
+                    "-v",
+                    "error",
+                    "-xerror",
+                    "-err_detect",
+                    "explode",
+                    "-threads",
+                    "2",
+                    "-filter_threads",
+                    "1",
+                    "-i",
+                    str(path.resolve()),
+                    "-map",
+                    "0:v:0",
+                    "-map",
+                    "0:a:0",
+                    "-vf",
+                    "scale=96:96,scdet,blackframe=amount=98:threshold=24,metadata=print:file=video.txt",
+                    "-af",
+                    "astats=metadata=1:reset=1:measure_perchannel=none:measure_overall=Peak_level,"
+                    "ametadata=print:key=lavfi.astats.Overall.Peak_level:file=audio.txt",
+                    "-f",
+                    "null",
+                    "-",
+                ],
+                cwd=root,
+            )
+        except RenderError as error:
+            raise _qc_error("decode", 0, end, str(error)) from None
+        peaks = list(_frame_metadata(root / "audio.txt"))
+        if not peaks:
+            raise _qc_error("audio_measurement", 0, end, "Unable to verify decoded sound. Check the FFmpeg installation.")
+        peak = max(values["lavfi.astats.Overall.Peak_level"] for _, values in peaks)
+        for at, values in peaks:
+            if (
+                values["lavfi.astats.Overall.Peak_level"] > 0.1
+            ):  # small AAC reconstruction overshoot is not evidence of clipping
+                raise _qc_error(
+                    "audio_clipping",
+                    at,
+                    min(end, at + round(1024 * TICKS / SAMPLE_RATE)),
+                    "Decoded audio exceeds full scale. Lower the soundtrack or clip gain and re-render.",
+                )
+        scenes, black = {}, []
+        for at, values in _frame_metadata(root / "video.txt"):
+            start = round(at / frame) * frame
+            scenes[start] = values["lavfi.scd.score"]
+            if values.get("lavfi.blackframe.pblack", 0) >= 98:
+                if black and black[-1]["end"] == start:
+                    black[-1]["end"] = min(end, start + frame)
+                else:
+                    black.append({"start": start, "end": min(end, start + frame), "kind": "near_black"})
+        if len(scenes) != end // frame:
+            raise _qc_error("decode", 0, end, "Decoded frame count differs from the timeline. Re-render the export.")
+    return {
+        "technical": {"decoded_frames": len(scenes), "peak_dbfs": peak if peak != float("-inf") else None},
+        "visual_advisories": black,
+        "creative": _creative_observations(timeline, scenes),
+    }
+
+
 class Renderer:
     """Render units and published montages under `root`; FFmpeg does the work, this decides what and checks it."""
 
@@ -553,20 +746,38 @@ class Renderer:
         units = plan_units(timeline, profile, grade, transition, acceleration, font)
         generated = bridges.GeneratedTransition.model_validate(prompt["generated"]) if prompt.get("generated") else None
         steps, reused = len(units) + 1 + int(generated is not None), 0
+        repairs = []
+        repaired: dict[str, str] = {}
         self.units.mkdir(parents=True, exist_ok=True)
         for position, (unit, clip) in enumerate(zip(units, timeline.video, strict=True)):
-            if self._published(unit):
+            if await self._published(unit):
                 reused += 1
             else:
+                if self._unit_path(unit).exists():
+                    repaired[unit.key] = "cache_integrity"
                 label = f"Clip {position + 1} of {len(units)}"
                 argv = unit_argv(
                     unit, clip, assets[clip.asset], paths[clip.asset], self._part(unit), grade, profile, acceleration
                 )
-                await self._encode_unit(
-                    unit,
-                    argv,
-                    lambda value, label=label, done=position, unit=unit: report(label, done, steps, value, unit.frames),
-                )
+                high_water = 0
+
+                def progress(value: int, step=label, done=position, maximum=unit.frames) -> None:
+                    nonlocal high_water
+                    high_water = max(high_water, value)
+                    report(step, done, steps, high_water, maximum)
+
+                try:
+                    await self._encode_unit(unit, argv, progress)
+                except RenderError:
+                    repaired.setdefault(unit.key, "unit_validation")
+                    try:
+                        await self._encode_unit(unit, argv, progress)
+                    except RenderError as error:
+                        raise RenderError(
+                            f"QC: clip {clip.index} [{clip.start}, {clip.end}) failed twice. Check the source or encoder: {error}"
+                        ) from None
+            if reason := repaired.get(unit.key):
+                repairs.append(_section(clip, reason))
             report(f"Clip {position + 1} of {len(units)}", position + 1, steps, None, None)
         bridge_record = None
         if generated is not None:
@@ -592,6 +803,7 @@ class Renderer:
             profile,
             lambda value: report("Montage", steps - 1, steps, value, sum(u.frames for u in units)),
         )
+        inspection = facts.pop("qc")
         report("Montage", steps, steps, None, None)
         record = folder / "render.json"
         provenance = {
@@ -610,6 +822,7 @@ class Renderer:
             "fallbacks": fallbacks,
             "generated_transition": bridge_record,
             "output": facts,
+            "qc": {"version": QC_VERSION, "status": "passed", "timebase": TICKS, "repairs": repairs, **inspection},
         }
         partial = folder / "render.part.json"
         partial.write_text(json.dumps(provenance, indent=1, sort_keys=True))
@@ -685,7 +898,7 @@ class Renderer:
         """Replace a leading or trailing strip of video only; copy that unit's entire PCM stream unchanged."""
         key = bridges.identity({"base": unit.key, "video": digest, "offset": offset, "start": start, "count": count})
         derived = unit.model_copy(update={"key": key, "spec": {**unit.spec, "bridge": digest}})
-        if self._published(derived):
+        if await self._published(derived):
             return derived
         width, height = unit.spec["size"]
         fps = unit.spec["fps"]
@@ -754,13 +967,17 @@ class Renderer:
     def _part(self, unit: Unit) -> Path:
         return self.units / f"{unit.key}.part.mov"
 
-    def _published(self, unit: Unit) -> bool:
-        """Whether the unit is on disk as it was verified: its record names its frames, samples and size."""
+    async def _published(self, unit: Unit) -> bool:
+        """Verify the bytes against the digest saved after decoding the unit, not just its length."""
         path, record = self._unit_path(unit), self.units / f"{unit.key}.json"
         try:
             saved = json.loads(record.read_text())
-            return (saved["frames"], saved["samples"], saved["bytes"]) == (unit.frames, unit.samples, path.stat().st_size)
-        except (OSError, ValueError, KeyError):
+            return (saved["frames"], saved["samples"], saved["bytes"]) == (
+                unit.frames,
+                unit.samples,
+                path.stat().st_size,
+            ) and saved["sha256"] == await asyncio.to_thread(sha256, path)
+        except (OSError, ValueError, KeyError, TypeError):
             return False
 
     async def _encode_unit(self, unit: Unit, argv: list[str], progress: Callable[[int], None]) -> None:
@@ -775,12 +992,14 @@ class Renderer:
                 raise RenderError(
                     f"clip {unit.index} came out with {frames} of {unit.frames} frames and {samples} of {unit.samples} samples"
                 )
+            await _decode(part)
+            digest = await asyncio.to_thread(sha256, part)
         except BaseException:
             part.unlink(missing_ok=True)
             raise
         path = self._unit_path(unit)
         part.replace(path)
-        record = {"frames": frames, "samples": samples, "bytes": path.stat().st_size, "spec": unit.spec}
+        record = {"frames": frames, "samples": samples, "bytes": path.stat().st_size, "sha256": digest, "spec": unit.spec}
         partial = self.units / f"{unit.key}.part.json"
         partial.write_text(json.dumps(record, sort_keys=True))
         partial.replace(self.units / f"{unit.key}.json")
@@ -830,7 +1049,13 @@ class Renderer:
         try:
             await _ffmpeg([*argv, "-f", "mp4", str(sound)], lambda us: progress(min(frames, us * out.fps // 1_000_000)))
             await _ffmpeg(mux)
-            facts = self._checked(await _probe(part), profile.size(out), frames, frames / out.fps)
+            try:
+                probed = await _probe(part)
+                facts = self._checked(probed, profile.size(out), frames, frames / out.fps)
+            except RenderError as error:
+                raise _qc_error("container", 0, frames * out.frame, str(error)) from None
+            facts["qc"] = await _inspect_export(part, timeline, probed)
+            facts["sha256"] = await asyncio.to_thread(sha256, part)
         except BaseException:
             part.unlink(missing_ok=True)
             raise

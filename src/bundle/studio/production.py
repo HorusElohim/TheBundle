@@ -43,7 +43,7 @@ from . import bridges, director, youtube
 from .assets import sha256
 from .effects import EffectsConfig
 from .jobs import Asset, Checkpoint, Job, Progress, now
-from .render import Grade, RenderRequest, Transition
+from .render import QC_VERSION, Grade, RenderRequest, Transition
 from .service import JobError
 
 if TYPE_CHECKING:
@@ -398,6 +398,7 @@ class Productions:
             "sha256": video.sha256,
             "bytes": video.size,
             "units": record["units"],
+            "qc": {"status": record["qc"]["status"], "repaired_sections": len(record["qc"]["repairs"])},
             "generated": {"status": bridge.get("status"), "reason": bridge.get("reason")} if isinstance(bridge, dict) else None,
         }
         return stage_key("render", child.prompt), result
@@ -475,6 +476,15 @@ def _verify_export(video: tuple[Path, Asset], provenance: tuple[Path, Asset]) ->
             raise ValueError
     except (OSError, ValueError, KeyError, TypeError):
         raise ProductionFailed("The render provenance could not be verified. Produce again to rebuild the export.") from None
+    qc = record.get("qc")
+    if (
+        not isinstance(qc, dict)
+        or qc.get("version") != QC_VERSION
+        or qc.get("status") != "passed"
+        or not isinstance(qc.get("repairs"), list)
+        or output.get("sha256") != movie.sha256
+    ):
+        raise ProductionFailed("This export has no current QC pass for its bytes. Produce again to validate a new export.")
     return record
 
 

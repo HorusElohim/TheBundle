@@ -245,6 +245,8 @@ def test_one_link_makes_a_playable_montage_and_an_alternative_reuses_every_analy
     generated = stages["render"]["result"]["generated"]  # no local model here: the plain cut, with why
     assert generated["status"] == "fallback" and generated["reason"]
     assert video.status_code == 200 and first["assets"][0]["sha256"] == stages["render"]["result"]["sha256"]
+    report = stages["render"]["result"]["qc"]
+    assert report == {"status": "passed", "repaired_sections": 0}
     out = tmp_path / "studio" / "renders" / first["assets"][0]["path"]
     facts = _probe(out)
     picture = next(s for s in facts["streams"] if s["codec_type"] == "video")

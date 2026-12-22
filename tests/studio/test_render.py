@@ -25,6 +25,7 @@ import time
 from pathlib import Path
 
 import numpy as np
+import pytest
 from test_analysis import KEY, LINK, MODEL, FakeComfy, analysed, imported, studio
 from test_director import _make, music, planned
 from test_montage import ffmpeg, until
@@ -192,6 +193,111 @@ def test_cancel_kills_the_encode_and_a_rerun_reuses_every_verified_unit_but_a_da
         assert again["units"] == {**units, "reused": units["total"], "rendered": 0}  # every unit verified and reused
         output = provenance["output"]
         assert (output["width"], output["height"], output["frames"], output["codec"]) == (1080, 1920, 150, "h264")
+    finally:
+        comfy.stop()
+
+
+@ffmpeg
+def test_final_qc_repairs_one_same_size_damaged_section(tmp_path, receiver):
+    files = _sources(tmp_path / "originals")
+    receiver.offer(KEY, files, LINK)
+    comfy = FakeComfy(tmp_path / "comfy-output", [MODEL])
+    cache = tmp_path / "studio" / "renders" / "units"
+    try:
+        with studio(tmp_path, comfy.port, receiver) as app:
+            _, url = _project(app, receiver, files, 5)
+            body = {"revision": 1, "profile": "final", "acceleration": "cpu"}
+            timeline = app.get(f"{url}/timeline").json()["timeline"]
+            job = _finished(app, app.post(f"{url}/renders", json=body).json()["id"])
+            assert job["state"] == "succeeded", job
+            keys = _render_record(app, job)["units"]["keys"]
+            paths = [cache / f"{key}.mov" for key in keys]
+            assert len(paths) >= 2 and len(set(paths)) == len(paths)
+            before = {path: (path.stat().st_ino, path.stat().st_mtime_ns) for path in paths}
+            size = paths[1].stat().st_size
+            packets = subprocess.check_output(
+                [
+                    "ffprobe",
+                    "-v",
+                    "error",
+                    "-select_streams",
+                    "v:0",
+                    "-read_intervals",
+                    "%+#4",
+                    "-show_entries",
+                    "packet=pos,size",
+                    "-of",
+                    "json",
+                    str(paths[1]),
+                ]
+            )
+            packet = json.loads(packets)["packets"][0]
+            assert int(packet["size"]) >= 128
+            with paths[1].open("r+b") as damaged:
+                damaged.seek(int(packet["pos"]))
+                damaged.write(b"\xff" * 128)  # corrupt the length-prefixed H.264 payload, not the container
+            assert paths[1].stat().st_size == size
+            bad = subprocess.run(
+                ["ffmpeg", "-v", "error", "-xerror", "-i", str(paths[1]), "-f", "null", "-"],
+                capture_output=True,
+            )
+            assert bad.returncode != 0 and b"NAL" in bad.stderr
+            rerun = _finished(app, app.post(f"{url}/renders", json=body).json()["id"])
+            assert rerun["state"] == "succeeded", rerun
+            record = _render_record(app, rerun)
+            clip = timeline["video"][1]
+            assert record["qc"]["repairs"] == [
+                {"clip": clip["index"], "start": clip["start"], "end": clip["end"], "reason": "cache_integrity"}
+            ]
+            assert record["qc"]["status"] == "passed"
+            assert record["units"]["rendered"] == 1 and record["units"]["reused"] == len(paths) - 1
+            after = {path: (path.stat().st_ino, path.stat().st_mtime_ns) for path in paths}
+            assert {path for path in paths if before[path] != after[path]} == {paths[1]}
+            output = tmp_path / "qc-valid.mp4"
+            output.write_bytes(app.get(f"/api/jobs/{rerun['id']}/assets/0").content)
+            subprocess.run(["ffmpeg", "-v", "error", "-xerror", "-i", str(output), "-f", "null", "-"], check=True)
+    finally:
+        comfy.stop()
+
+
+@ffmpeg
+@pytest.mark.parametrize("defect", ["audio_clipping", "av_timing", "invalid_unit"])
+def test_qc_blocks_unrepaired_technical_defects(tmp_path, receiver, monkeypatch, defect):
+    from bundle.studio import render
+
+    files = _sources(tmp_path / "originals")
+    receiver.offer(KEY, files, LINK)
+    comfy = FakeComfy(tmp_path / "comfy-output", [MODEL])
+    original = render._ffmpeg
+    writes = []
+
+    async def inject(argv, *args):
+        await original(argv, *args)
+        target = Path(argv[-1])
+        if defect == "invalid_unit" and target.name.endswith(".part.mov"):
+            writes.append(target)
+            target.write_bytes(b"not a movie")
+        if target.name.endswith(".part.mp4"):
+            source = target.with_name("source.mp4")
+            target.rename(source)
+            filters = (
+                ["-af", "volume=64", "-c:a", "aac"]
+                if defect == "audio_clipping"
+                else ["-af", "atrim=end=1.96,asetpts=PTS+0.04/TB", "-c:a", "aac"]
+            )
+            await original(["ffmpeg", "-v", "error", "-i", str(source), "-c:v", "copy", *filters, str(target)])
+
+    monkeypatch.setattr(render, "_ffmpeg", inject)
+    try:
+        with studio(tmp_path, comfy.port, receiver) as app:
+            _, url = _project(app, receiver, files, 2)
+            body = {"revision": 1, "profile": "final", "acceleration": "cpu"}
+            job = _finished(app, app.post(f"{url}/renders", json=body).json()["id"])
+            assert job["state"] == "failed" and job["assets"] == [], job
+            if defect == "invalid_unit":
+                assert "failed twice" in job["error"] and len(writes) == 2 and writes[0] == writes[1]
+            else:
+                assert defect in job["error"] and "ticks" in job["error"], job
     finally:
         comfy.stop()
 

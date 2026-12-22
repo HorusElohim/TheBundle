@@ -514,8 +514,44 @@ the same video again is the same file. Only the link leaves this host. Use music
 **Engines** cost nothing and keep every file on this host: `local` (the default) adds the
 [local generated transition](#local-generated-transition) where it fits best and keeps the plain cut, with the reason,
 when it is refused or unavailable; on Cinematic and Emotional, whose cuts dip through black, it keeps the dips and
-says so (a generated transition only replaces a plain cut); `conventional` uses no model at all. A paid provider is never a production engine:
-Montage media are never sent off this host.
+says so (a generated transition only replaces a plain cut); `conventional` uses no model at all. Production engines
+never send Montage media off this host.
+
+### Quality control and Portalis handoff
+
+The render worker verifies its cached clip units against SHA-256 records created after a strict decode. A damaged
+unit is re-encoded in place; intact units are reused. An invalid new encode gets one retry, then fails the job with
+its clip number and timeline range. Older cache records without verification digests are upgraded by re-encoding
+once. The final mux is checked before it becomes a job asset: H.264/AAC stream shape and lengths, picture and audio
+presentation timing, strict decode of both tracks, decoded picture count, and decoded sample peak. It fails closed
+on corruption, timing discontinuity or audio over full scale (+0.1 dBFS tolerance for AAC reconstruction).
+
+The job's `render.json` contains the output digest, `qc.technical`, and `qc.repairs`; all ranges are half-open in
+30,000 ticks per second. Near-black spans, scene change at cuts, the opening two seconds, planned continuity and
+beat distance are review aids. They do not automatically fail an intentional dip, still, or off-beat cut, and they
+cannot prove creative quality, perceptual A/V sync, or the absence of all visible artifacts. Watch the final cut
+before handing it off. A technical failure with no safe clip-local repair (e.g. a bad mix) leaves no playable job
+asset and tells the operator what to check. Production will not reuse an old export without current, byte-matched QC.
+
+**Atlas to iPhone is an explicit Portalis share, not part of Produce.** On Atlas, use the final render job's
+`montage-final.mp4` from the Studio render directory (the production's render checkpoint identifies that child job).
+Use only the MP4 whose `render.json` has `qc.status: "passed"`, `profile.name: "final"`, and a matching output size
+and SHA-256 (`sha256sum montage-final.mp4`). Do not share `render.json` (it can include source names), previews,
+originals or the containing directory. Open the MP4 locally for a final check.
+
+1. In a compatible Portalis app running on Atlas, create a collection draft with **only** that existing file. The
+   app uses the local file as its source; leave it in place while sending. Use the collection's explicit Share action
+   (Nexus `PublishDraft`), then select the **Wi-Fi** reach in the share panel. Wait for readiness and keep the sender up.
+2. With the iPhone on the same supported LAN, scan the QR privately, select the MP4, tap **Download**, and play the
+   completed file. Compare the verified receive size and, if the original bytes are accessible, their SHA-256.
+   Record playback and digest evidence separately. A Photos re-export may differ from the original.
+3. Keep the invitation on the devices or their private channel; do not put it in job input, shell arguments/history,
+   screenshots, or logs. If the LAN reach or the app versions are not compatible, stop. Do not enable forwarding or
+   switch to Internet reach as a workaround for this handoff.
+
+The Python `portalis_peer` integration imports invitations; it has no sender API. The supported GUI share above
+needs no sender binding changes and Studio implements no network publication endpoint. A synthetic loopback
+Nexus-to-`portalis_peer` transfer can verify exact payload bytes without certifying iPhone or LAN reachability.
 
 ## Paid generation (Higgsfield)
 
