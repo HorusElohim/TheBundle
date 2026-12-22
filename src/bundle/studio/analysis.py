@@ -68,9 +68,9 @@ STAGE_VERSIONS = {
     "probe": 2,
     "proxy": 2,
     "scenes": 1,
-    "signals": 2,
-    "fingerprints": 1,
-    "attention": 1,
+    "signals": 3,
+    "fingerprints": 2,
+    "attention": 2,
     "audio": 2,
     "keyframes": 1,
     "semantics": 1,
@@ -979,16 +979,18 @@ class Analyzer:
         finally:
             partial.unlink(missing_ok=True)
 
+    @staticmethod
+    def _video_sampling_filter(probe: Probe, fps: float) -> str:
+        # Keep the last partial interval: with round=down alone a short clip can yield zero samples.
+        return f"fps={fps:.6g}:round=down:eof_action=pass," if probe.kind == "video" else ""
+
     async def _signals(self, proxy: Path, probe: Probe) -> Signals:
         config = self.config
         width, height = self._proxy_size(probe, SAMPLE_EDGE)
         fps = config.sample_fps if probe.kind == "video" else 1.0
         meter = FrameMeter((height, width), fps)
-        vf = (
-            f"scale={width}:{height}:flags=area,format=gray"
-            if probe.kind == "image"
-            else f"fps={fps:.6g}:round=down,scale={width}:{height}:flags=area,format=gray"
-        )
+        sampled = self._video_sampling_filter(probe, fps)
+        vf = f"{sampled}scale={width}:{height}:flags=area,format=gray"
         argv = ["ffmpeg", "-nostdin", "-v", "error", "-threads", str(config.threads), "-i", str(proxy), "-vf", vf]
         argv += ["-f", "rawvideo", "-pix_fmt", "gray", "-"]
         await _frames(argv, width * height, self._timeout(probe), meter, (height, width))
@@ -1009,7 +1011,7 @@ class Analyzer:
             samples.append(glance(frame, previous[0] if previous else None, len(samples) / fps))
             previous[:] = [frame]
 
-        sampled = "" if probe.kind == "image" else f"fps={fps:.6g}:round=down,"
+        sampled = self._video_sampling_filter(probe, fps)
         argv = ["ffmpeg", "-nostdin", "-v", "error", "-threads", str(config.threads), "-i", str(proxy)]
         argv += ["-vf", f"{sampled}scale={width}:{height}:flags=area,format=gray", "-f", "rawvideo", "-pix_fmt", "gray", "-"]
         await _frames(argv, width * height, self._timeout(probe), each, (height, width))
@@ -1021,7 +1023,7 @@ class Analyzer:
         """The proxy as RGB thumbnails of FINGERPRINT_SIZE, sampled on the signals' clock; written whole, via rename."""
         config, (width, height) = self.config, FINGERPRINT_SIZE
         frames: list[np.ndarray] = []
-        sampled = "" if probe.kind == "image" else f"fps={config.fingerprint_fps:.6g}:round=down,"
+        sampled = self._video_sampling_filter(probe, config.fingerprint_fps)
         argv = ["ffmpeg", "-nostdin", "-v", "error", "-threads", str(config.threads), "-i", str(proxy)]
         argv += ["-vf", f"{sampled}scale={width}:{height}:flags=area", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"]
         await _frames(

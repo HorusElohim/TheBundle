@@ -309,6 +309,51 @@ def test_analysis_finds_the_labeled_cuts_upright_and_reuses_every_stage_after_a_
         assert (receiver.output / KEY / name).read_bytes() == data
 
 
+@ffmpeg
+@pytest.mark.parametrize("frames", [7, 12])
+def test_analysis_keeps_a_partial_sampling_interval_in_a_short_mov(tmp_path, receiver, frames):
+    source = tmp_path / "short.mov"
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-nostdin",
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=size=96x128:rate=30",
+            "-frames:v",
+            str(frames),
+            "-c:v",
+            "libx264",
+            str(source),
+        ],
+        check=True,
+    )
+    files = {source.name: source.read_bytes()}
+    receiver.offer(KEY, files, LINK)
+    comfy = FakeComfy(tmp_path / "comfy-output", [])
+    try:
+        with studio(tmp_path, comfy.port, receiver) as app:
+            (item,) = analysed(app, imported(app, receiver, files))["media"]
+            result = item["analysis"]
+            assert result["state"] == "succeeded", result.get("error")
+            (scene,) = result["scenes"]
+            assert scene["start_s"] == 0 and scene["end_s"] == pytest.approx(frames / 30, abs=0.001)
+            assert app.get(scene["keyframe"]).content.startswith(b"\xff\xd8")
+    finally:
+        comfy.stop()
+    root = tmp_path / "studio" / "analysis"
+    (manifest_path,) = root.glob("*/manifest-*.json")
+    manifest = json.loads(manifest_path.read_bytes())
+    times = [sample["t"] for sample in manifest["signals"]["samples"]]
+    assert times == [sample["t"] for sample in manifest["attention"]["samples"]]
+    assert times == ([0.0] if frames == 7 else [0.0, 0.25])
+    assert manifest["fingerprints"]["count"] == 1
+    assert (receiver.output / KEY / source.name).read_bytes() == files[source.name]
+
+
 def test_a_heic_still_is_sized_previewed_and_analysed_from_its_decoded_picture(tmp_path, receiver):
     pillow_heif = pytest.importorskip("pillow_heif")
     from PIL import Image
