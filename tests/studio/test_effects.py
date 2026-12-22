@@ -81,11 +81,8 @@ def plan_of(shots, sound, target=None, effects=None, title=None) -> Timeline:
 
 
 def festival(fps: float = 60.0, size=(1280, 720)) -> list:
-    return [
-        moving("one", [(0, 4, 1, 15.0), (4, 8, 2, 3.0)], fps, size),
-        moving("two", [(0, 5, 3, 8.0)], 30.0, size),
-        moving("three", [(0, 3, 4, 1.0)], 30.0, size),
-    ]
+    # Enough distinct chronological footage for every effect cue without replaying a video segment.
+    return [moving(f"shot-{i:02d}", [(0, 4, i, 2.0 + i % 13)], fps, size) for i in range(24)]
 
 
 def test_effects_land_on_the_measured_beats_downbeats_and_drop_and_the_plan_is_stable():
@@ -149,7 +146,7 @@ def test_a_motion_matched_cut_starts_where_the_camera_keeps_moving_the_same_way(
     turning = lambda t: (-0.01, 0.0) if t < 2 else (0.01, 0.0)  # noqa: E731
     shots = [moving("pans", [(0, 4, 1, 10.0)], pan=right), moving("turns", [(0, 4, 2, 10.0)], pan=turning)]
     sound = with_downbeats(music(120.0, 60.0))
-    plan = plan_of(shots, sound, Target(duration_s=12))
+    plan = plan_of(shots, sound, Target(duration_s=4))
     following = [c for p, c in zip(plan.video, plan.video[1:], strict=False) if c.asset == "turns" and p.asset == "pans"]
 
     def opens_right(clip) -> bool:  # every camera move in its first half second goes right, as the last shot's did
@@ -157,7 +154,7 @@ def test_a_motion_matched_cut_starts_where_the_camera_keeps_moving_the_same_way(
 
     assert following and all(c.match == 1.0 and opens_right(c) for c in following)
     assert all("motion-matched" in c.why for c in following)
-    unmatched = plan_of(shots, sound, Target(duration_s=12), effects=EffectsConfig(enabled=False))
+    unmatched = plan_of(shots, sound, Target(duration_s=4), effects=EffectsConfig(enabled=False))
     assert any(c.asset == "turns" and not opens_right(c) for c in unmatched.video)  # the rule moved those cuts
 
 

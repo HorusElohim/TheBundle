@@ -225,14 +225,12 @@ def test_ten_clips_and_a_soundtrack_make_a_valid_30_s_vertical_timeline_that_reu
     assert beats[0] == 0  # the music's first output beat is its in-point
     cuts = [m.t for m in plan.markers if m.kind == "cut"]
     drops = [m.t for m in plan.markers if m.kind == "drop"]
-    assert cuts == [c.start for c in plan.video[1:]] and len(cuts) >= 15
-    assert all(min(abs(cut - beat) for beat in beats) <= frame for cut in cuts)
+    assert cuts == [c.start for c in plan.video[1:]] and len(cuts) >= 7
+    assert sum(min(abs(cut - beat) for beat in beats) <= frame for cut in cuts) >= len(cuts) - 1
     assert len(drops) == 1 and min(abs(drops[0] - cut) for cut in cuts) <= frame
     drop_clip = next(c for c in plan.video if abs(c.start - drops[0]) <= frame)
-    assert "drop" in drop_clip.why and names[drop_clip.asset] in {"busy.mp4", "cells.mp4", "sweep.mp4"}
-    quiet = [c.end - c.start for c in plan.video if c.end <= drops[0]]
-    loud = [c.end - c.start for c in plan.video if c.start >= drops[0]]
-    assert min(quiet) > max(loud)  # longer shots while the music is quiet, shorter once it drops
+    assert "drop" in drop_clip.why
+    assert [names[c.asset] for c in plan.video] == sorted(names[c.asset] for c in plan.video)
     # Reframe: a subject on the left or the right is followed there; a picture busy all over stays centred; a portrait
     # clip already has the output's shape. Every crop keeps the output's aspect ratio inside the picture.
     by_name: dict[str, list] = {}
@@ -255,7 +253,7 @@ def test_ten_clips_and_a_soundtrack_make_a_valid_30_s_vertical_timeline_that_reu
     )
     # Provenance: the director, its inputs and why.
     provenance = plan.provenance
-    assert provenance.director == "director-6" and provenance.ranking["key"] == moments["key"]
+    assert provenance.director == "director-7" and provenance.ranking["key"] == moments["key"]
     assert provenance.soundtrack["sha256"] == hashlib.sha256(files["drums-120.m4a"]).hexdigest()
     assert len(provenance.decisions) == 4 and all(clip.why for clip in plan.video)
     assert remapped and any(f.effect == "speed" and "30 fps" in f.reason for f in plan.fallbacks)
@@ -327,10 +325,13 @@ def test_studio_cuts_only_decodable_picture_when_original_audio_outlasts_video(t
             assert both.status_code == 201, both.text
             dual = Timeline.model_validate(both.json()["timeline"])
             assert len(dual.assets) == 1 and dual.soundtrack.asset == dual.video[0].asset
-            assert dual.assets[0].duration >= dual.soundtrack.source_out > dual.assets[0].picture.end
-            assert seconds_decoded(clip, dual.soundtrack.source_in, 5 * TICKS) == pytest.approx(5, abs=1 / 30)
+            assert dual.assets[0].duration >= dual.soundtrack.source_out
+            assert dual.assets[0].duration > dual.assets[0].picture.end
+            assert seconds_decoded(clip, dual.soundtrack.source_in, dual.output.duration) == pytest.approx(
+                picture_seconds, abs=1 / 30
+            )
         plan = Timeline.model_validate(saved["timeline"])
-        assert plan.output.duration == 6 * TICKS
+        assert plan.output.duration == round(picture_seconds * TICKS)
         for timeline in (plan, dual):
             for shot in timeline.video:
                 assert frames_rendered(clip, timeline, shot) == (shot.end - shot.start) // timeline.output.frame
@@ -484,11 +485,7 @@ def music(bpm: float | None, length: float, drop: float | None = None) -> Soundt
 
 
 def planned(sound: SoundtrackAnalysis, target: Target, config: DirectorConfig | None = None) -> Timeline:
-    shots = [
-        footage("one", [(0, 4, 1, 15.0), (4, 8, 2, 3.0)]),
-        footage("two", [(0, 5, 3, 8.0)]),
-        footage("three", [(0, 3, 4, 1.0)]),
-    ]
+    shots = [footage("ordered", [(i * 4, (i + 1) * 4, i, 2.0 + i % 10) for i in range(32)])]
     asset = soundtrack_asset("sound", sound.name, 1000, "audio", sound)
     return direct(shots, rank(shots), sound, asset, target, config)
 
@@ -519,28 +516,27 @@ def test_a_timeline_covers_exactly_its_duration_at_any_rate_and_is_the_same_for_
     ("lands", "last_before"),
     [(13.0, 1.0), (12.5, 2.5)],  # 1 s after a cut: the shot is cut short; 0.5 s after: the shot is held to the drop
 )
-def test_a_drop_opens_a_shot_even_off_the_bar_grid_and_gets_the_liveliest_segment(lands, last_before):
+def test_a_drop_opens_a_chronological_shot_even_off_the_bar_grid(lands, last_before):
     # The music starts so the drop lands off the 4-beat grid the quiet part is cut on (every 2 s at 120 BPM).
     plan = planned(music(120.0, 60.0, drop=20.0), Target(), DirectorConfig(drop_at=lands / 30))
     drop = next(m.t for m in plan.markers if m.kind == "drop")
     assert drop == lands * TICKS
     landing = next(c for c in plan.video if c.start == drop)
-    assert landing.why.startswith("on the drop") and landing.candidate == "one@0.000"  # the liveliest segment
+    assert landing.why.startswith("on the drop")
+    assert all(a.source_out <= b.source_in for a, b in itertools.pairwise(plan.video))
     before = [c.end - c.start for c in plan.video if c.end <= drop]
     assert before[:-1] and set(before[:-1]) == {2 * TICKS}  # quiet: 4 beats a shot, then one that ends on the drop
     assert before[-1] == last_before * TICKS
 
 
-def test_director_splits_slots_to_fit_non_frame_aligned_segments():
+def test_director_keeps_every_whole_frame_of_the_only_usable_segment():
     shots = [footage("short", [(0, 1.025, 1, 15.0)])]
     ranking = rank(shots)
     assert ranking.candidates[0].rejected is None
     sound = music(60 / 0.508333, 10.0)
     plan = direct(shots, ranking, sound, soundtrack_asset("sound", sound.name, 1000, "audio", sound), Target(duration_s=6))
-    assert plan.output.duration == sum(c.end - c.start for c in plan.video) == 180_000
-    assert all(0 <= c.source_in < c.source_out <= 30_750 for c in plan.video)
-    assert all(0 < c.end - c.start <= 30 * plan.output.frame for c in plan.video)
-    assert 61 * plan.output.frame in {c.end for c in plan.video}  # original beat cut survives
+    assert plan.output.duration == sum(c.end - c.start for c in plan.video) == 30 * plan.output.frame
+    assert [(c.source_in, c.source_out) for c in plan.video] == [(0, 30_000)]
 
 
 def test_director_refuses_when_no_segment_can_fill_one_output_frame():

@@ -241,7 +241,8 @@ def test_one_link_makes_a_playable_montage_and_an_alternative_reuses_every_analy
     assert list(stages) == STAGES and all(entry["state"] == "done" and entry["key"] for entry in stages.values())
     assert stages["soundtrack"]["result"]["name"] == "score.m4a"
     fallback = stages["direction"]["result"]["fallback"]  # a 6 s soundtrack cannot carry 15 s: the montage is shorter
-    assert fallback["duration_s"] == 5 and "shorter than the 15 s montage" in fallback["reason"]
+    assert fallback["duration_s"] == 5
+    assert "without replaying" in fallback["reason"] and "shorter than the 8 s montage" in fallback["reason"]
     generated = stages["render"]["result"]["generated"]  # no local model here: the plain cut, with why
     assert generated["status"] == "fallback" and generated["reason"]
     assert video.status_code == 200 and first["assets"][0]["sha256"] == stages["render"]["result"]["sha256"]
@@ -264,6 +265,178 @@ def test_one_link_makes_a_playable_montage_and_an_alternative_reuses_every_analy
     assert alternative["checkpoints"][3]["result"]["revision"] != stages["direction"]["result"]["revision"]
     assert len(renders) == 2 and alternative["checkpoints"][4]["result"]["generated"]["status"] == "not used"
     assert [job["id"] for job in listed] == [other["id"], again["id"], job["id"]]
+
+
+def _chronology_files(folder):
+    import pillow_heif
+    from PIL import Image, ImageDraw, ImageEnhance, ImageFilter
+    from test_director import _make
+
+    folder.mkdir()
+    burst = Image.new("RGB", (320, 480), "#467a99")
+    draw = ImageDraw.Draw(burst)
+    draw.rectangle((30, 55, 180, 230), fill="#fcd35f")
+    draw.ellipse((75, 120, 295, 430), fill="#873835")
+    for x in range(82, 280, 12):
+        draw.line((x, 205, x, 280), fill="#f6e8ac", width=3)
+    near = ImageEnhance.Brightness(burst.crop((3, 5, 317, 475)).resize(burst.size)).enhance(1.05)
+    near = near.filter(ImageFilter.GaussianBlur(1.1))
+    other = Image.new("RGB", burst.size, "#ccccaa")
+    draw = ImageDraw.Draw(other)
+    for y in range(0, 480, 28):
+        draw.rectangle((0, y, 320, y + 9), fill="#235c31")
+
+    def still(image, date=None, offset="+02:00", fraction="2", heic=False):
+        exif = Image.Exif()
+        if date:
+            exif[36867], exif[36881], exif[37521] = date, offset, fraction
+        buffer = io.BytesIO()
+        if heic:
+            pillow_heif.from_pillow(image).save(buffer, exif=exif.tobytes())
+        else:
+            image.save(buffer, "JPEG", quality=95, exif=exif)
+        return buffer.getvalue()
+
+    date = "2025:07:08 12:00:00"
+    winner = still(burst, date)
+    video, score = folder / "a-landscape.mov", folder / "score.m4a"
+    _make(
+        video,
+        "-f",
+        "lavfi",
+        "-i",
+        "testsrc2=s=320x180:r=30",
+        "-t",
+        "8",
+        "-c:v",
+        "libx264",
+        "-movflags",
+        "use_metadata_tags",
+        "-metadata",
+        "com.apple.quicktime.creationdate=2025-07-08T06:00:00.900-04:00",
+    )
+    _make(score, "-f", "lavfi", "-i", "sine=f=330:r=48000:d=24", "-c:a", "aac")
+    return {
+        "AAA-undated.jpg": still(other.transpose(Image.Transpose.ROTATE_90)),
+        "b-burst.jpg": still(near, date, fraction="3"),
+        "a-landscape.mov": video.read_bytes(),
+        "c-control.HEIC": still(other, "2025:07:08 06:00:00", "-04:00", heic=True),
+        "z-best.jpg": winner,
+        "z2-exact.jpg": winner,
+        "score.m4a": score.read_bytes(),
+    }
+
+
+@ffmpeg
+def test_one_click_preserves_capture_order_and_only_casts_the_best_still_of_a_burst(tmp_path, receiver, monkeypatch):
+    import asyncio
+    import hashlib
+    import json
+    import os
+    import sqlite3
+    import subprocess
+    from contextlib import closing
+
+    files = _chronology_files(tmp_path / "originals")
+    receiver.offer(KEY, files, LINK)
+    comfy = FakeComfy(tmp_path / "comfy-output", [MODEL])
+    try:
+        with studio(tmp_path, comfy.port, receiver) as app:
+            ready(app)
+            job = _produce(app, link=LINK, profile="cinematic", duration_s=18, aspect="1:1")
+            receiver.reveal(KEY)
+            _delivered(app, receiver, job["id"], len(files))
+            first = _finished(app, job["id"])
+            assert first["state"] == "succeeded", first["error"]
+            project = first["parameters"]["project"]
+            url = f"/api/montage/projects/{project}"
+            media = app.get(url).json()["media"]
+            names = {item["id"]: item["name"] for item in media}
+            capture = {item["name"]: item["info"]["captured_at"] for item in media}
+            assert capture["c-control.HEIC"] == capture["z-best.jpg"] == "2025-07-08T10:00:00.200000Z"
+            assert capture["a-landscape.mov"] == "2025-07-08T10:00:00.900000Z"
+            assert capture["AAA-undated.jpg"] is None
+            direction = first["checkpoints"][3]["result"]
+            revision_url = f"{url}/timelines/{direction['revision']}"
+            saved = app.get(revision_url).json()
+            clips = saved["timeline"]["video"]
+            assert [names[clip["asset"]] for clip in clips] == [
+                "c-control.HEIC",
+                "z-best.jpg",
+                "a-landscape.mov",
+                "a-landscape.mov",
+                "AAA-undated.jpg",
+            ]
+            assert clips[2]["source_out"] <= clips[3]["source_in"]
+            ranking = app.get(f"{url}/moments").json()["ranking"]
+            stills = {candidate["name"]: candidate for candidate in ranking["candidates"] if candidate["end_s"] is None}
+            assert stills["z-best.jpg"]["quality"] > stills["b-burst.jpg"]["quality"]
+            for name in ("b-burst.jpg", "z2-exact.jpg"):
+                assert stills[name]["duplicate_of"] == stills["z-best.jpg"]["id"]
+            export = tmp_path / "studio" / "renders" / first["assets"][0]["path"]
+            provenance = app.get(f"/api/jobs/{first['id']}/assets/1")
+            assert provenance.status_code == 200
+            record = json.loads(provenance.content)
+            assert record["timeline"] == direction["key"]
+            assert float(_probe(export)["format"]["duration"]) == pytest.approx(18, abs=0.1)
+            subprocess.run(["ffmpeg", "-v", "error", "-xerror", "-i", str(export), "-f", "null", "-"], check=True)
+            export_stat = export.stat()
+            assert set(names.values()) == set(files)
+            assert all(
+                hashlib.sha256((receiver.output / KEY / name).read_bytes()).digest() == hashlib.sha256(body).digest()
+                for name, body in files.items()
+            )
+
+        # Simulate the persisted facts from the previous release, and direct before the preview refresh catches up.
+        async def hold_previews(_service):
+            await asyncio.Event().wait()
+
+        with closing(sqlite3.connect(tmp_path / "studio" / "montage.sqlite3")) as db, db:
+            for media_id, text in db.execute("SELECT id, record FROM media WHERE project_id=?", (project,)).fetchall():
+                row = json.loads(text)
+                row["info"].pop("captured_at")
+                row["info"]["version"] = 2
+                db.execute("UPDATE media SET record=? WHERE id=?", (json.dumps(row), media_id))
+        monkeypatch.setattr(montage.MontageService, "_derive_all", hold_previews)
+        os.utime(receiver.output / KEY / "AAA-undated.jpg", (86400, 86400))
+        with studio(tmp_path, comfy.port, receiver) as app:
+            ready(app)
+            again = _produce(app, project=project, profile="cinematic", duration_s=18, aspect="1:1")
+            repeated = _finished(app, again["id"])
+            assert repeated["state"] == "succeeded", repeated["error"]
+            assert repeated["checkpoints"][1]["result"]["jobs"] == first["checkpoints"][1]["result"]["jobs"]
+            for before, after in zip(first["checkpoints"][3:5], repeated["checkpoints"][3:5], strict=True):
+                assert (after["key"], after["result"]) == (before["key"], before["result"])
+            assert app.get(revision_url).json() == saved
+            assert export.stat().st_mtime_ns == export_stat.st_mtime_ns
+    finally:
+        comfy.stop()
+
+
+@ffmpeg
+def test_one_click_shortens_a_video_only_edit_to_its_distinct_picture(tmp_path, receiver):
+    files = _chronology_files(tmp_path / "originals")
+    files = {name: files[name] for name in ("a-landscape.mov", "score.m4a")}
+    receiver.offer(KEY, files, LINK)
+    comfy = FakeComfy(tmp_path / "comfy-output", [MODEL])
+    try:
+        with studio(tmp_path, comfy.port, receiver) as app:
+            ready(app)
+            job = _produce(app, link=LINK, profile="cinematic", duration_s=18, aspect="1:1")
+            receiver.reveal(KEY)
+            _delivered(app, receiver, job["id"], len(files))
+            finished = _finished(app, job["id"])
+            assert finished["state"] == "succeeded", finished["error"]
+            project = finished["parameters"]["project"]
+            direction = finished["checkpoints"][3]["result"]
+            assert direction["fallback"]["duration_s"] == 8
+            assert "without replaying" in direction["fallback"]["reason"]
+            saved = app.get(f"/api/montage/projects/{project}/timelines/{direction['revision']}").json()["timeline"]
+            assert [(clip["source_in"], clip["source_out"]) for clip in saved["video"]] == [(0, 120000), (120000, 240000)]
+            export = tmp_path / "studio" / "renders" / finished["assets"][0]["path"]
+            assert float(_probe(export)["format"]["duration"]) == pytest.approx(8, abs=0.1)
+    finally:
+        comfy.stop()
 
 
 @ffmpeg

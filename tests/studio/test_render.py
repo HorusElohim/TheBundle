@@ -340,7 +340,7 @@ def test_units_are_keyed_by_what_decides_their_frames():
     keys = [unit.key for unit in base]
     assert keys == [unit.key for unit in again]
     same = {json.dumps(unit.spec, sort_keys=True) for unit in base}
-    assert len(same) == len(set(keys)) < len(keys)  # a shot planned twice is one unit, rendered once
+    assert len(same) == len(set(keys))  # cache identity tracks the rendered specification
     for other in (graded, preview, nvenc):
         assert not set(keys) & {unit.key for unit in other}
     assert dipped[0].spec["fades"] == (0, 3) and dipped[-1].spec["fades"] == (3, 0)

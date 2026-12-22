@@ -188,7 +188,7 @@ def test_moments_reject_unusable_and_repeated_footage_keep_still_highlights_and_
     # Deterministic and persisted: the same ranking on every read, after a restart, with or without a reference.
     assert again["ranking"] == ranking and restarted["ranking"] == ranking and compared["ranking"] == ranking
     assert len(written) == 1 and {p.name: p.read_bytes() for p in rankings.rglob("ranking-*.json")} == written
-    assert ranking["scorer"] == "moments-3" and ranking["time_basis"] == "source seconds"
+    assert ranking["scorer"] == "moments-4" and ranking["time_basis"] == "source seconds"
     assert set(ranking["sources"]) == set(ids.values()) and first["skipped"] == []
     for candidate in candidates:  # stable references and explainable scores
         assert candidate["sha256"] == hashlib.sha256(files[candidate["name"]]).hexdigest()

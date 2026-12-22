@@ -294,6 +294,7 @@ def test_progress_then_each_verified_file_joins_the_library_with_its_facts_and_p
         "height": 30,
         "duration_s": None,
         "codec": "png",
+        "captured_at": None,
     }
     assert notes["state"] == "verified" and notes["preview"] is False and notes["thumbnail"] is None  # kept, no preview
     assert video.status_code == 200 and video.content == files["clip.mp4"] and video.headers["content-type"] == "video/mp4"

@@ -51,7 +51,7 @@ if TYPE_CHECKING:
 
 log = logger.get_logger(__name__)
 
-VERSION = "production-1"
+VERSION = "production-2"
 POLL_S = 1.0
 STAGES = ("import", "analysis", "soundtrack", "direction", "render")
 SETTLED = ("succeeded", "failed", "unsupported", "cancelled", "interrupted")  # an analysis no longer running
@@ -358,6 +358,10 @@ class Productions:
                 request.project, DirectRequest(soundtrack=music, target=target, title=request.title, config=config)
             )
         timeline = saved.timeline
+        actual = timeline.output.duration / timeline.ticks_per_second
+        if actual < round(target.duration_s * target.fps) / target.fps:
+            reason = f"{fallback['reason']} {director.SHORT_PICTURE}" if fallback else director.SHORT_PICTURE
+            fallback = {"stage": "direction", "reason": reason, "duration_s": actual}
         result = {
             "revision": saved.revision,
             "key": timeline.provenance.key,

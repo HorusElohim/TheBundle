@@ -322,7 +322,7 @@ already picked (from half alike) and subtracting 0.08 per pick already taken fro
 an existing pick is still rejected as its near-copy. Diversity can move a shot later without making it ineligible;
 this can surface more distinct shots from one file when there are few other choices. Nothing here orders an edit.
 
-The ranking (`scorer` `moments-3`) names each source's manifest file and lists every segment by a stable id (the file's
+The ranking (`scorer` `moments-4`) names each source's manifest file and lists every segment by a stable id (the file's
 media id and start, unique even for the same bytes imported twice), its range of source time, score components, cues,
 rank and rejection. It is written to `<data>/montage/moments/<project>/` under a key over the scorer version, its
 configuration and those manifests, so the same analysis gives the same file and a re-analysis gives a new one.
@@ -361,7 +361,7 @@ timeline that breaks a rule does not load: clips must tile whole frames, picture
 dimensions, cuts must stay inside measured picture bounds, soundtrack placements must stay inside decoded audio,
 crops must stay inside the picture at the target aspect ratio, and gains must be finite. Source zero is the container
 start, as for FFmpeg input seeking. Read the first non-cover picture (`0:V:0`) and first audio stream (`0:a:0`).
-Director-6 will not use video without measured bounds. **Analyze** refreshes older probes explicitly; changing only
+The director will not use video without measured bounds. **Analyze** refreshes older probes explicitly; changing only
 the target or soundtrack never refreshes footage. Historical v1 revisions still load for inspection, but must be
 re-directed for rendering: their generic duration can outlast the picture. Version 2 plans (no effects) still render.
 
@@ -372,14 +372,27 @@ each beat's loudness and its energy, 0–1 between the track's 10th and 95th per
 beat on the strongest phase (an estimate); and drops, beats after which the next bar is 6 dB or more louder than the
 two bars before.
 
-**The director** (`director.py`, `director-6`) decides, by local rules over those facts, each written into the plan:
+**Capture order** comes from the verified original: EXIF DateTimeOriginal (including HEIF, offset and subseconds),
+or QuickTime capture date / container creation time for videos. Zoned times are normalized to UTC; an otherwise
+valid unzoned value is treated as UTC for sorting, not confirmed as UTC capture time. Undated sources follow dated
+sources, ordered by filename (casefolded, then original spelling), digest and project media ID; filesystem/download
+mtime is never used. Offsets increase within a video. Existing imports refresh these media facts without reimport
+or frame reanalysis; a newly directed edit gets a new revision without rewriting old timelines or exports.
+
+**Burst stills** are filtered before the ranked selection, including its non-selected fallbacks. Exact copies use the
+original's digest. For visually close stills, the ranker compares upright RGB fingerprints, requiring a similar aspect
+ratio and no more than three seconds between known capture times. A small shift and exposure change are tolerated
+only with enough spatial detail; if a date is missing, only very close unshifted matches qualify. The best usable
+technical-quality representative is kept; duplicate and rejected originals remain available in the project.
+
+**The director** (`director.py`, `director-7`) records these local decisions in the plan:
 
 | Decision | Rule |
 |---|---|
 | Music | Start on the beat that puts the strongest drop 40 % into the montage (or the first beat); fade out over 1 s |
-| Rhythm | Cut on beats: every 4 where the music is quiet, 2 where lively (energy ≥ 0.45), 1 at its loudest (≥ 0.85), always at a drop (a shot is held to a drop rather than leave it too short a shot), shots 0.8–4 s, snapped to frames; even shots of at most 2 s without a beat |
-| Story | The opening shot is the calmest clean one, the drop gets the liveliest, the close the most expressive (description estimate); the rest match their liveliness to the music's energy; each segment is used once before any repeats, a file is not cut to itself, the ranking's selection is preferred and rejected segments are never used |
-| Range | Split a beat slot into whole-frame shots when no available segment is long enough to fill it. A lively shot takes the most eventful stretch of its segment, a calm one the middle, away from ranges of the file already used |
+| Rhythm | Prefer beat cuts (every 4 when quiet, 2 when lively, 1 at its loudest) and cuts at drops; otherwise prefer even cuts. Hold a still continuously or adjust cut points when necessary to stay in capture order without replaying footage. |
+| Story | Walk forward through distinct usable footage. If there are surplus shots, prefer calm clean openings, lively drops, expressive closes and the ranking's selections without reordering. If the available video cannot fill the requested length, the plan and one-click production report a shorter edit. |
+| Range | A lively shot takes the most eventful stretch of its segment, a calm one the middle. Segments are not replayed. |
 | Reframe | Crop the displayed picture to the output's aspect ratio, following the attention track when 60 % of the shot's samples are sure of it (confidence ≥ 0.35), smoothed and panning at most a quarter picture per second; otherwise, and for a file analysed before attention was measured, centred |
 | Sound | Each shot's own sound 18 dB under the music; a silent or soundless file is muted, and so is a shot whose speed changes |
 | Motion | Where the last shot ends on a camera move, the next starts on a stretch moving the same way (cosine ≥ 0.7 over 0.5 s of the analysis' pans) when its segment has one: a motion-matched cut, its similarity in the clip's `match` |
@@ -400,8 +413,8 @@ plan names a `fallback` and the plain picture plays:
 Effects read only the analyses the director already reads (the footage's pans, frame rate and size; the soundtrack's
 beats, downbeats, energy and drops), so they reuse every cached analysis and give the same plan for the same inputs.
 
-Only the soundtrack is ever analysed for a plan: a new soundtrack or target reads the footage's analyses and ranking as
-they are, so no stage, job or model prompt runs again.
+Only the soundtrack is ever analysed for a plan. The footage's existing visual analyses are reused across edits. A
+new ranking or timeline decision version makes a new plan without invalidating the earlier revisions.
 
 ### Render
 

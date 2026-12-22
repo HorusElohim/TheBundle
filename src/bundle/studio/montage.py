@@ -850,13 +850,23 @@ class MontageService:
 
     # Moments
 
-    def _footage_inputs(self, project_id: str) -> list[tuple[Media, Job | None]]:
+    async def _footage_inputs(self, project_id: str) -> list[tuple[Media, Job | None]]:
         """Snapshot verified media and their job records on the SQLite-owning event loop."""
-        return [
-            (item, self.jobs.store.get(item.analysis_job) if item.analysis_job else None)
-            for item in self.store.media(project_id)
-            if item.path is not None
-        ]
+        inputs = []
+        for item in self.store.media(project_id):
+            if item.path is None:
+                continue
+            job = self.jobs.store.get(item.analysis_job) if item.analysis_job else None
+            # Existing imports can be directed before the preview worker refreshes their old media facts.
+            if (
+                job
+                and job.state == "succeeded"
+                and (item.info is None or item.info.version != media.DERIVATION_VERSION)
+                and (source := self._located(item))
+            ):
+                item = item.model_copy(update={"info": await media.describe(source, item.name)})
+            inputs.append((item, job))
+        return inputs
 
     def _footage(self, inputs: list[tuple[Media, Job | None]]) -> tuple[list[moments.Footage], list[dict[str, Any]]]:
         """Load footage artifacts off-thread, with no reads from the job or Montage stores."""
@@ -873,7 +883,8 @@ class MontageService:
             folder = self.jobs.analyzer.folder(manifest.source.sha256)
             prints = inside(folder, manifest.fingerprints.file) if manifest.fingerprints else None
             frames = np.load(prints) if prints is not None and prints.is_file() else None
-            footage.append(moments.Footage(item.id, item.name, manifest, Path(job.assets[0].path).name, frames))
+            captured = item.info.captured_at if item.info else None
+            footage.append(moments.Footage(item.id, item.name, manifest, Path(job.assets[0].path).name, frames, captured))
         return footage, skipped
 
     def _ranking(self, project_id: str, footage: list[moments.Footage]) -> moments.Ranking:
@@ -898,7 +909,7 @@ class MontageService:
         self.project(project_id)
         if self.jobs is None:
             raise ReceiverUnavailable(NO_JOBS)
-        footage, skipped = await asyncio.to_thread(self._footage, self._footage_inputs(project_id))
+        footage, skipped = await asyncio.to_thread(self._footage, await self._footage_inputs(project_id))
         ranking = await asyncio.to_thread(self._ranking, project_id, footage)
         reference = self.store.reference(project_id)
         picks = [moments.Pick(media_id=c.media_id, start_s=c.start_s, end_s=c.end_s) for c in ranking.candidates if c.selected]
@@ -949,7 +960,7 @@ class MontageService:
         if item is None or item.project_id != project_id or item.path is None:
             raise TimelineRefused(f"No verified file {request.soundtrack} in this project to use as the soundtrack")
         path, item = self.media_file(item.id)
-        footage, _ = await asyncio.to_thread(self._footage, self._footage_inputs(project_id))
+        footage, _ = await asyncio.to_thread(self._footage, await self._footage_inputs(project_id))
         ranking = await asyncio.to_thread(self._ranking, project_id, footage)
         digest = await asyncio.to_thread(self.soundtracks.identify, path)
         try:

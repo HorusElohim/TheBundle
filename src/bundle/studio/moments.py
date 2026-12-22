@@ -39,6 +39,7 @@ import itertools
 import math
 import re
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Literal
 
 import numpy as np
@@ -47,7 +48,7 @@ from bundle.core.data import Data, Field
 
 from .analysis import Manifest, Scene, SceneMetrics, _key, scene_metrics
 
-SCORER_VERSION = 3
+SCORER_VERSION = 4
 STILL_S = 1.0  # how long a still counts for, wherever a duration is needed
 COMPONENTS = ("action", "sound", "expression", "moment", "distinct")
 # Words of the describer's answer (the analysis asks for who is there, what they do, the light and the mood).
@@ -99,6 +100,7 @@ class Footage:
     manifest: Manifest
     manifest_file: str  # names the manifest's key, so the ranking's key changes with the analysis
     fingerprints: np.ndarray | None = None  # frames x height x width x RGB, at manifest.fingerprints.fps
+    captured_at: datetime | None = None
 
 
 Rejection = Literal["too_short", "blurry", "dark", "overexposed", "duplicate"]
@@ -298,7 +300,9 @@ def likeness(signatures: list[np.ndarray | None], scale: float) -> np.ndarray:
 
 
 def ranking_key(footage: list[Footage], config: MomentsConfig) -> str:
-    sources = sorted((f.media_id, f.name, f.manifest_file) for f in footage)
+    sources = sorted(
+        (f.media_id, f.name, f.manifest_file, f.captured_at.isoformat() if f.captured_at else None) for f in footage
+    )
     return _key("moments", SCORER_VERSION, config.model_dump(mode="json"), sources)
 
 
@@ -315,6 +319,7 @@ def rank(footage: list[Footage], config: MomentsConfig | None = None) -> Ranking
                 candidates.append(_score(item, scene, start, end, config))
                 signatures.append(_signature(item, start, end))
     alike = likeness(signatures, config.similarity_scale)
+    _reject_still_copies(candidates, signatures, {f.media_id: f for f in footage})
     weights = config.weights
     for index, candidate in enumerate(candidates):
         others = np.delete(alike[index], index)
@@ -338,6 +343,62 @@ def rank(footage: list[Footage], config: MomentsConfig | None = None) -> Ranking
     )
 
 
+def _burst_similarity(a: Footage, b: Footage, left: np.ndarray, right: np.ndarray) -> float | None:
+    """Tiny upright RGB pictures: allow a small shift and exposure change only with nearby capture evidence."""
+    av, bv = a.manifest.probe.video, b.manifest.probe.video
+    if not all((av.width, av.height, bv.width, bv.height)):
+        return None
+    if abs(math.log((av.width * bv.height) / (av.height * bv.width))) > 0.08:
+        return None
+    nearby = a.captured_at is not None and b.captured_at is not None
+    if nearby and abs((a.captured_at - b.captured_at).total_seconds()) > 3:
+        return None
+    # Without time evidence, accept only a much closer, unshifted match (e.g. another JPEG encode).
+    if not nearby:
+        error = float(np.abs(left - right).mean())
+        return 1 - error / 255 if error <= 3 else None
+    height, width = left.shape[:2]
+    centre = left[1:-1, 1:-1]
+    if float(centre.std(axis=(0, 1)).mean()) < 12:  # no reliable spatial evidence
+        return None
+    errors = []
+    for y, x in itertools.product(range(3), repeat=2):
+        delta = centre - right[y : y + height - 2, x : x + width - 2]
+        if abs(exposure := float(np.median(delta))) <= 24:
+            residual = np.abs(delta - exposure)
+            if float(np.percentile(residual, 90)) <= 20:
+                errors.append(float(residual.mean()))
+    error = min(errors, default=math.inf)
+    return 1 - error / 255 if error <= 8 else None
+
+
+def _reject_still_copies(candidates: list[Candidate], signatures: list[np.ndarray | None], footage: dict[str, Footage]) -> None:
+    """Filter every usable still, including never-selected fallbacks. Compare to the best retained representatives."""
+    stills = sorted(
+        (i for i, c in enumerate(candidates) if c.end_s is None and c.rejected is None),
+        key=lambda i: (-candidates[i].quality, candidates[i].name.casefold(), candidates[i].name, candidates[i].media_id),
+    )
+    kept: list[int] = []
+    exact: dict[str, int] = {}
+    for i in stills:
+        candidate = candidates[i]
+        if (j := exact.get(candidate.sha256)) is not None:
+            _duplicate(candidate, candidates[j], 1.0)
+            continue
+        for j in kept:
+            left, right = signatures[i], signatures[j]
+            if left is None or right is None:
+                continue
+            alike = _burst_similarity(footage[candidate.media_id], footage[candidates[j].media_id], left[0], right[0])
+            if alike is not None:
+                exact[candidate.sha256] = j
+                _duplicate(candidate, candidates[j], alike)
+                break
+        else:
+            exact[candidate.sha256] = i
+            kept.append(i)
+
+
 def _select(candidates: list[Candidate], alike: np.ndarray, config: MomentsConfig) -> list[int]:
     """Greedy: the best segment after penalties for likeness to, and sharing a file with, what is already picked; a
     near-copy of a picked segment is rejected as a duplicate. Returns every index: picked first, then by score."""
@@ -347,6 +408,12 @@ def _select(candidates: list[Candidate], alike: np.ndarray, config: MomentsConfi
 
     pool = sorted((i for i, c in enumerate(candidates) if c.rejected is None), key=tie)
     chosen: list[int] = []
+
+    def video_twin(i: int) -> int | None:
+        if candidates[i].end_s is None:
+            return None  # stills have already gone through the stricter burst gate
+        return max((j for j in chosen if candidates[j].end_s is not None), key=lambda j: alike[i, j], default=None)
+
     while pool and len(chosen) < config.max_selected:
 
         def adjusted(i: int) -> float:
@@ -360,14 +427,14 @@ def _select(candidates: list[Candidate], alike: np.ndarray, config: MomentsConfi
         if best is None:
             break
         pool.remove(best)
-        twin = max(chosen, key=lambda j: alike[best, j], default=None)
+        twin = video_twin(best)
         if twin is not None and alike[best, twin] >= config.duplicate_similarity:
             _duplicate(candidates[best], candidates[twin], alike[best, twin])
             continue
         candidates[best].selected = True
         chosen.append(best)
     for i in pool:
-        twin = max(chosen, key=lambda j: alike[i, j], default=None)
+        twin = video_twin(i)
         if twin is not None and alike[i, twin] >= config.duplicate_similarity:
             _duplicate(candidates[i], candidates[twin], alike[i, twin])
     rest = sorted(
@@ -379,7 +446,7 @@ def _select(candidates: list[Candidate], alike: np.ndarray, config: MomentsConfi
 def _duplicate(candidate: Candidate, twin: Candidate, similarity: float) -> None:
     candidate.rejected, candidate.duplicate_of = "duplicate", twin.id
     where = f"{twin.name} {twin.start_s:.1f} s"
-    candidate.rejection = f"Near-copy ({similarity:.0%} alike) of the selected segment at {where}"
+    candidate.rejection = f"Near-copy ({similarity:.0%} alike) of the segment at {where}"
 
 
 # Comparison against a reference

@@ -25,17 +25,14 @@ into the timeline (`why` on each clip, `decisions` in its provenance):
 
 1. **Music.** The montage plays one stretch of the soundtrack, starting on a beat: the beat that puts its strongest
    drop `drop_at` of the way in, or, without a drop, its first beat. A soundtrack shorter than the montage is refused.
-2. **Rhythm.** Cuts fall on the soundtrack's beats, snapped to output frames: every `calm_beats` beats where the music
-   is quiet, every `lively_beats` where it is lively and every `peak_beats` at its loudest, always at a drop (a shot is
-   held to a drop that would otherwise open too short a shot), and never making a shot shorter than `min_shot_s` or
-   longer than `max_shot_s`. Without a beat, even shots of at most
-   `fallback_shot_s`.
-3. **Story.** The opening shot is the calmest clean one, the drop gets the liveliest, the last shot the most expressive
-   (by the local description estimate) or else the best; every other shot matches its liveliness to the music's energy
-   there. A segment is used once before any is used again, the same file is not cut to itself, and the ranking's
-   selection is preferred to what it passed over. Rejected segments are never used.
-4. **Range.** In a longer segment, a lively shot takes its most eventful stretch (the most residual motion) and a calm
-   one its middle, away from ranges of that file already used.
+2. **Rhythm.** Prefer cuts on beats: every `calm_beats` beats where quiet, `lively_beats` where lively,
+   `peak_beats` at its loudest, and at a drop when the chronological sources can support it. Without a beat,
+   prefer even cuts. A hold or an off-beat cut is better than replaying a shot.
+3. **Story.** Source capture order comes first, with source offsets increasing within a video. When there is
+   surplus picture, prefer clean openings, lively drops, expressive closes and the ranking's selections.
+   Rejected and duplicate stills are never cast; a still appears once. With too little video, the edit is shorter.
+4. **Range.** In a longer segment, a lively shot takes its most eventful stretch (the most residual motion)
+   and a calm one its middle.
 5. **Reframe.** The output's frame is cropped from the source's displayed picture at the output's aspect ratio. It
    follows the source's attention track (where detail and motion gather) when at least `tracked_share` of the samples
    in the shot are sure of it (`min_confidence`), smoothed and never panning faster than `max_pan`; otherwise, or for
@@ -54,6 +51,7 @@ from __future__ import annotations
 
 import itertools
 import math
+from bisect import bisect_right
 from dataclasses import dataclass
 from fractions import Fraction
 
@@ -86,7 +84,10 @@ from .timeline import (
     ticks,
 )
 
-DIRECTOR_VERSION = 6  # bumped whenever a rule changes, so a plan made under the old rules is not found again
+DIRECTOR_VERSION = 7  # bumped whenever a rule changes, so a plan made under the old rules is not found again
+
+
+SHORT_PICTURE = "Not enough distinct picture to fill the requested edit without replaying footage."
 
 
 class DirectorError(Exception):
@@ -123,7 +124,6 @@ class DirectorConfig(Data):
     fallback_shot_s: float = Field(default=2.0, gt=0)
     drop_at: float = Field(default=0.4, ge=0, lt=1)
     energy_weight: float = 0.5  # taken off a shot per unit of liveliness away from the music's energy
-    repeat_penalty: float = 0.6  # taken off a segment for each time it is already used
     neighbour_penalty: float = 0.3  # taken off a shot of the same file as the shot beside it
     passed_over_penalty: float = 0.1  # taken off a segment the ranking did not select
     min_confidence: float = Field(default=0.35, ge=0, le=1)
@@ -203,18 +203,28 @@ def direct(
         raise DirectorError(f"The montage must last at least one frame at {target.fps} fps.")
     by_id = {item.media_id: item for item in footage}
     decisions: list[str] = []
-    music_in = _music_start(music, music_asset, duration, config, decisions)
     sources = {item.media_id: asset for item in footage if (asset := _asset(item)) is not None}
     shots = _shots(ranking, by_id, sources)
     if not shots:
         raise DirectorError(
             "No usable segment with measured picture bounds and dimensions. Run Analyze to refresh older footage analysis."
         )
+    shots = [shot for shot in shots if shot.length >= frame]
+    if not shots:
+        raise DirectorError("No usable segment can fill one output frame at the requested frame rate.")
+    capacity = _capacity(shots, frame, duration)
+    shortened = capacity[0] < duration
+    duration = capacity[0]
+    if shortened:
+        decisions.append(f"Shorter edit ({seconds(duration):.2f} s): {SHORT_PICTURE}")
+    try:
+        music_in = _music_start(music, music_asset, duration, config, decisions)
+    except DirectorError as error:
+        if shortened:
+            raise DirectorError(f"{SHORT_PICTURE} {error}") from None
+        raise
     slots = _slots(music, music_in, duration, frame, config, decisions)
-    fitted = _fit(slots, max(shot.length for shot in shots), frame)
-    if added := len(fitted) - len(slots):
-        decisions.append(f"Source fit: added {added} cuts to stay inside the available source ranges.")
-    cast = _cast(fitted, shots, config)
+    cast = _cast(slots, shots, capacity, frame, config)
     clips, speeds, fallbacks = _cut(cast, music, target, config)
     out = Output(width=target.width, height=target.height, fps=target.fps, duration=duration)
     soundtrack = Soundtrack(
@@ -390,27 +400,9 @@ def _slots(
     on_beat = sum(cut in set(times) for cut in cuts[1:-1])
     tempo = f"{music.tempo_bpm:.1f} BPM" if music.tempo_bpm else "no steady beat"
     decisions.append(
-        f"Rhythm: {len(slots)} shots; {on_beat} of {len(cuts) - 2} cuts on a beat ({tempo}), {len(drops)} at a drop."
+        f"Rhythm grid: {len(slots)} preferred slots; {on_beat} of {len(cuts) - 2} proposed cuts on a beat ({tempo})."
     )
     return slots
-
-
-def _fit(slots: list[Slot], longest: float, frame: int) -> list[Slot]:
-    """Split, on frames, any place longer than the longest usable segment, so every place has a shot that fills it."""
-    if not math.isfinite(longest):
-        return slots  # a still can fill any slot
-    capacity = int(longest) // frame
-    if capacity < 1:
-        raise DirectorError("No usable segment can fill one output frame at the requested frame rate.")
-    fitted: list[Slot] = []
-    for slot in slots:
-        frames = slot.length // frame
-        pieces = (frames + capacity - 1) // capacity
-        edges = [slot.start + round(frames * i / pieces) * frame for i in range(pieces)] + [slot.end]
-        for i, (a, b) in enumerate(itertools.pairwise(edges)):
-            keeps = (i == 0 and slot.role in ("open", "drop")) or (i == pieces - 1 and slot.role == "close")
-            fitted.append(Slot(a, b, slot.energy, slot.drop and i == 0, slot.role if keeps else ""))
-    return fitted
 
 
 # 3. Story
@@ -433,7 +425,29 @@ def _shots(ranking: Ranking, footage: dict[str, Footage], sources: dict[str, Ass
                 continue
         action, moment = candidate.components.get("action") or 0.0, candidate.components.get("moment") or 0.0
         shots.append(Shot(candidate, item, preference, start, end, round(0.7 * action + 0.3 * moment, 4)))
-    return shots
+    return sorted(shots, key=_chronology)
+
+
+def _chronology(shot: Shot) -> tuple:
+    item = shot.footage
+    return (
+        item.captured_at is None,
+        item.captured_at,
+        item.name.casefold(),
+        item.name,
+        shot.candidate.sha256,
+        item.media_id,
+        shot.start,
+    )
+
+
+def _capacity(shots: list[Shot], frame: int, duration: int) -> list[int]:
+    """Frame-aligned picture available from each suffix, capped at the requested length."""
+    suffix = [0] * (len(shots) + 1)
+    for i in reversed(range(len(shots))):
+        length = shots[i].length
+        suffix[i] = duration if length >= duration else min(duration, suffix[i + 1] + int(length) // frame * frame)
+    return suffix
 
 
 def _role_bonus(role: str, shot: Shot) -> float:
@@ -447,45 +461,70 @@ def _role_bonus(role: str, shot: Shot) -> float:
     return 0.0
 
 
-def _cast(slots: list[Slot], shots: list[Shot], config: DirectorConfig) -> list[tuple[Slot, Shot, str]]:
-    """A shot for every place: the drop, the close and the opening first, then the rest in order."""
-    uses: dict[str, int] = {}
-    cast: dict[int, Shot] = {}
-    order = sorted(range(len(slots)), key=lambda i: ({"drop": 0, "close": 1, "open": 2}.get(slots[i].role, 3), i))
-    for index in order:
-        slot = slots[index]
-        neighbours = {cast[j].footage.media_id for j in (index - 1, index + 1) if j in cast}
+def _cast(
+    slots: list[Slot], shots: list[Shot], capacity: list[int], frame: int, config: DirectorConfig
+) -> list[tuple[Slot, Shot, str]]:
+    """Walk forward through the source ranges; keep the musical cut grid where picture permits."""
+    edges = [slot.end for slot in slots]
+    drops = [slot.start for slot in slots if slot.drop]
+    duration = edges[-1]
+    result = []
+    start, first = 0, 0
+    while start < duration:
+        slot_index = bisect_right(edges, start)
+        slot = slots[slot_index]
+        role = slot.role if slot.start == start else ""
+        remaining = len(shots) - first
+        musical_slots = len(slots) - slot_index
+        # When shots are scarce, spread the remaining sources over the cut grid, holding each still once.
+        edge_index = slot_index + max(0, round(musical_slots / remaining) - 1)
+        preferred = edges[edge_index]
+        next_drop = bisect_right(drops, start)
+        if remaining > 1 and next_drop < len(drops):
+            preferred = min(preferred, drops[next_drop])
+        last_id = result[-1][1].footage.media_id if result else None
 
-        def fit(shot: Shot, slot: Slot = slot, neighbours: set[str] = neighbours) -> float:
+        def fit(i: int, role: str = role, slot: Slot = slot, last_id: str | None = last_id) -> float:
+            shot = shots[i]
             return (
                 shot.candidate.score
-                + _role_bonus(slot.role, shot)
+                + _role_bonus(role, shot)
                 - config.energy_weight * abs(shot.lively - slot.energy)
-                - config.repeat_penalty * uses.get(shot.candidate.id, 0)
-                - config.neighbour_penalty * (shot.footage.media_id in neighbours)
+                - config.neighbour_penalty * (shot.footage.media_id == last_id)
                 - config.passed_over_penalty * (not shot.candidate.selected)
             )
 
-        fitting = [shot for shot in shots if shot.length >= slot.length]
-        best = max(fitting, key=lambda shot: (round(fit(shot), 9), -shot.preference))
-        uses[best.candidate.id] = uses.get(best.candidate.id, 0) + 1
-        cast[index] = best
-    result = []
-    for index, slot in enumerate(slots):
-        shot = cast[index]
-        role = {"open": "opening: calm and clean", "drop": "on the drop: the liveliest", "close": "closing"}.get(slot.role, "")
-        why = f"{role + '; ' if role else ''}music energy {slot.energy:.0%}, shot liveliness {shot.lively:.0%}"
+        # Skip only surplus sources; never spend the tail picture needed to finish this edit.
+        stop = first + max(1, remaining - musical_slots + 1)
+        fitting = [
+            i for i in range(first, stop) if shots[i].length >= preferred - start and capacity[i + 1] >= duration - preferred
+        ]
+        i = max(fitting, key=lambda i: (round(fit(i), 9), -shots[i].preference)) if fitting else first
+        shot = shots[i]
+        latest = duration if shot.length >= duration - start else start + int(shot.length) // frame * frame
+        earliest = max(start + frame, duration - capacity[i + 1])
+        end = min(latest, max(earliest, preferred))
+        # If capacity moved the cut, prefer a nearby surviving beat over an invented cut.
+        if end != preferred:
+            on_grid = bisect_right(edges, end) - 1
+            if on_grid >= 0 and edges[on_grid] >= earliest:
+                end = edges[on_grid]
+        if end == duration and not role:
+            role = "close"
+        placed = Slot(start, end, slot.energy, start == slot.start and slot.drop, role)
+        reason = {"open": "opening", "drop": "on the drop", "close": "closing"}.get(role, "")
+        why = f"{reason + '; ' if reason else ''}music energy {slot.energy:.0%}, shot liveliness {shot.lively:.0%}"
         why += f"; ranked {shot.candidate.rank} at {shot.candidate.score:.0%}" + (
             "" if shot.candidate.selected else " (not selected)"
         )
-        result.append((slot, shot, why))
+        result.append((placed, shot, why))
+        start, first = end, i + 1
     return result
 
 
 def _casting_summary(clips: list[Clip], shots: list[Shot]) -> str:
-    distinct = len({clip.candidate for clip in clips})
     files = len({clip.asset for clip in clips})
-    return f"Story: {len(clips)} shots from {distinct} of {len(shots)} usable segments in {files} files; the opening calm, the drop the liveliest."
+    return f"Story: {len(clips)} of {len(shots)} usable segments in capture order, from {files} files."
 
 
 def _effects_summary(clips: list[Clip], effects: list, fallbacks: list[Fallback], match_min: float) -> str:
@@ -510,7 +549,6 @@ def _cut(
     the camera's move out of the clip before."""
     frame, effects = TICKS // target.fps, config.effects
     period = ticks(60 / music.tempo_bpm) if music.tempo_bpm else None
-    used: dict[str, list[tuple[int, int]]] = {}
     clips: list[Clip] = []
     speeds: list[Speed] = []
     fallbacks: list[Fallback] = []
@@ -528,7 +566,7 @@ def _cut(
         if reason and not steps:
             fallbacks.append(Fallback(effect="speed", clip=index, reason=reason))
         previous = (cast[index - 1][1].footage, clips[-1].source_out) if clips and cast[index - 1][1].end is not None else None
-        clip = _clip(index, slot, shot, why, used, target, config, length, previous, bool(steps))
+        clip = _clip(index, slot, shot, why, target, config, length, previous, bool(steps))
         if steps:
             keys = [TimeKey(t=t, s=s) for t, s in fx.speed_keys(steps, slot.start, clip.source_in, slot.length)]
             cue = Cue(kind="drop", t=slot.start if role == "drop" else slot.end)
@@ -542,7 +580,6 @@ def _clip(
     slot: Slot,
     shot: Shot,
     why: str,
-    used: dict[str, list[tuple[int, int]]],
     target: Target,
     config: DirectorConfig,
     length: int,
@@ -555,9 +592,8 @@ def _clip(
     if shot.end is None:
         source_in = source_out = 0
     else:
-        source_in, match = _range(shot, slot, length, used.get(media_id, []), config, previous)
+        source_in, match = _range(shot, slot, length, config, previous)
         source_out = source_in + length
-    used.setdefault(media_id, []).append((source_in, source_out))
     audio = shot.footage.manifest.audio
     gain = config.original_gain_db if audio is not None and not audio.silent and not remapped else None
     reframe = _reframe(shot.footage, source_in, source_out, slot.length, target, config, hold=remapped)
@@ -592,13 +628,12 @@ def _range(
     shot: Shot,
     slot: Slot,
     length: int,
-    used: list[tuple[int, int]],
     config: DirectorConfig,
     previous: tuple[Footage, int] | None,
 ) -> tuple[int, float | None]:
     """Where the shot starts in its segment, and how its camera move continues the last shot's: a lively place takes
-    the most eventful stretch, a calm one the middle; a stretch overlapping one of this file already used comes last;
-    where the last shot ends on a camera move, stretches moving the same way come first."""
+    the most eventful stretch, a calm one the middle; where the last shot ends on a camera move,
+    stretches moving the same way come first."""
     first, last = shot.start, shot.end - length
     step = max(1, min(TICKS // 10, last - first)) if last > first else 1
     starts = sorted({*range(first, last + 1, step), last})
@@ -606,9 +641,6 @@ def _range(
     samples = [(ticks(s.t), s.motion) for s in (signals.samples if signals else []) if s.motion is not None]
     middle = (first + last) / 2
     effects = config.effects
-
-    def overlap(start: int) -> int:
-        return sum(max(0, min(start + length, b) - max(start, a)) for a, b in used)
 
     def eventful(start: int) -> float:
         inside = [m for t, m in samples if start <= t < start + length]
@@ -624,7 +656,6 @@ def _range(
     chosen = min(
         starts,
         key=lambda s: (
-            overlap(s) > 0,
             matches.get(s, -1) < effects.match_min,
             -eventful(s) if lively else abs(s - middle),
             s,

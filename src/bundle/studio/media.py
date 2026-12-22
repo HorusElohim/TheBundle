@@ -31,8 +31,10 @@ from __future__ import annotations
 import asyncio
 import json
 import mimetypes
+import struct
 import uuid
 from contextlib import suppress
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Literal
 
@@ -42,7 +44,7 @@ from bundle.core.data import Data
 log = logger.get_logger(__name__)
 
 # Bumped whenever what `describe` or `preview` derive changes, so older derivations are made again.
-DERIVATION_VERSION = 2
+DERIVATION_VERSION = 3
 PREVIEW_EDGE = 320  # a thumbnail's longest side, in pixels
 PICTURE_VERSION = 1  # bumped whenever how a HEIF still is decoded for analysis and rendering changes
 PICTURE_EDGE, PICTURE_QUALITY = 4096, 95  # a decoded HEIF still: its longest side, its JPEG quality
@@ -76,6 +78,7 @@ class MediaInfo(Data):
     height: int | None = None
     duration_s: float | None = None
     codec: str | None = None
+    captured_at: datetime | None = None  # UTC, from the original; no filesystem-date fallback
 
 
 def _guess_type(name: str) -> str | None:
@@ -153,10 +156,54 @@ def read_probe(name: str, probe: dict[str, Any] | None) -> MediaInfo:
             height=height,
             duration_s=None if kind == "image" else duration,
             codec=video.get("codec_name"),
+            captured_at=_video_capture(fmt.get("tags", {}), video.get("tags", {})) if not still else None,
         )
     if audio is not None:
         return MediaInfo(kind="audio", media_type=media_type, duration_s=duration, codec=audio.get("codec_name"))
     return MediaInfo(kind=_kind_of(named), media_type=named)
+
+
+def _utc(value: str) -> datetime | None:
+    try:
+        stamp = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+        return (stamp if stamp.tzinfo else stamp.replace(tzinfo=timezone.utc)).astimezone(timezone.utc)
+    except (ValueError, OverflowError):
+        return None
+
+
+def _video_capture(*tag_sets: dict[str, Any]) -> datetime | None:
+    tags = [{key.lower(): value for key, value in group.items()} for group in tag_sets]
+    for key in ("com.apple.quicktime.creationdate", "creation_time"):
+        for group in tags:
+            if isinstance(value := group.get(key), str) and (stamp := _utc(value)) is not None:
+                return stamp
+    return None
+
+
+def _photo_capture(path: Path) -> datetime | None:
+    from PIL import Image
+
+    try:
+        if is_heif(path):
+            heif = _open_heif(path)
+            if heif is None or not (raw := heif.info.get("exif")):
+                return None
+            exif = Image.Exif()
+            exif.load(raw)
+        else:
+            with Image.open(path) as original:
+                exif = original.getexif()
+        original_tags = exif.get_ifd(34665)  # Exif IFD; some encoders put the tags in IFD0 instead
+        date = original_tags.get(36867, exif.get(36867))  # DateTimeOriginal, not the modification date
+        if not isinstance(date, str):
+            return None
+        stamp = datetime.strptime(date.strip(" \0"), "%Y:%m:%d %H:%M:%S").isoformat()
+        fraction = str(original_tags.get(37521, exif.get(37521, ""))).strip(" \0")
+        offset = str(original_tags.get(36881, exif.get(36881, ""))).strip(" \0")
+        stamp += f".{fraction}" if fraction.isascii() and fraction.isdecimal() else ""
+        return _utc(stamp + offset) or _utc(stamp)
+    except (OSError, ValueError, TypeError, SyntaxError, OverflowError, struct.error):
+        return None
 
 
 async def describe(path: Path, name: str) -> MediaInfo:
@@ -168,8 +215,10 @@ async def describe(path: Path, name: str) -> MediaInfo:
     except ValueError:
         probe = None
     info = read_probe(name, probe if isinstance(probe, dict) else None)
-    if info.kind == "image" and info.width is None and (size := await asyncio.to_thread(heif_size, path)):
-        info.width, info.height = size
+    if info.kind == "image":
+        info.captured_at = await asyncio.to_thread(_photo_capture, path)
+        if info.width is None and (size := await asyncio.to_thread(heif_size, path)):
+            info.width, info.height = size
     return info
 
 
