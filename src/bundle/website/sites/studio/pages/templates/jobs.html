@@ -1,0 +1,19 @@
+{% extends "layout.html" %}
+{% block scripts %}
+  <script type="module" src="{{ url_for('static', path='jobs.js') }}?v={{ asset_version }}"></script>
+{% endblock %}
+{% block title %}Jobs · TheBundle Studio{% endblock %}
+{% block main %}
+  <main class="page">
+    <div class="page-head">
+      <div><p class="eyebrow">Generation</p><h1>Jobs</h1></div>
+      <a class="open" href="/workflows">Run a workflow</a>
+    </div>
+    <div class="filters" role="group" aria-label="Filter by state">
+      <button type="button" data-filter="" aria-pressed="true">All</button>
+      {% for state in states %}<button type="button" data-filter="{{ state }}" aria-pressed="false">{{ state | capitalize }}</button>{% endfor %}
+    </div>
+    <ul class="job-list wide" data-jobs data-limit="200"></ul>
+    <p class="hint" data-jobs-empty hidden>No jobs in this state.</p>
+  </main>
+{% endblock %}

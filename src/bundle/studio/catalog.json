@@ -1,0 +1,383 @@
+{
+  "version": 1,
+  "models": [
+    {
+      "id": "wan2.2-t2v-14b-fp8",
+      "name": "Wan 2.2 T2V 14B fp8",
+      "purpose": "Text to video: the best-looking finals at the full 20 steps. Two experts, high noise then low noise.",
+      "files": [
+        {
+          "folder": "diffusion_models",
+          "name": "wan2.2_t2v_high_noise_14B_fp8_scaled.safetensors",
+          "url": "https://huggingface.co/Comfy-Org/Wan_2.2_ComfyUI_Repackaged/resolve/main/split_files/diffusion_models/wan2.2_t2v_high_noise_14B_fp8_scaled.safetensors",
+          "sha256": "cad711ae211c8b23455ec68cd6a190a33a3d874234a77eb57266d73f8f0e6c9f",
+          "size": 14293923632
+        },
+        {
+          "folder": "diffusion_models",
+          "name": "wan2.2_t2v_low_noise_14B_fp8_scaled.safetensors",
+          "url": "https://huggingface.co/Comfy-Org/Wan_2.2_ComfyUI_Repackaged/resolve/main/split_files/diffusion_models/wan2.2_t2v_low_noise_14B_fp8_scaled.safetensors",
+          "sha256": "e71b96d7c82e638694c5e7fb98fac4bfb0e4ddc5fbbb4b1df40da8f0f1278a97",
+          "size": 14293923632
+        }
+      ],
+      "license": {
+        "name": "Apache License 2.0",
+        "url": "https://www.apache.org/licenses/LICENSE-2.0",
+        "commercial": true,
+        "excluded_regions": []
+      },
+      "source": {
+        "kind": "huggingface",
+        "page": "https://huggingface.co/Comfy-Org/Wan_2.2_ComfyUI_Repackaged"
+      }
+    },
+    {
+      "id": "wan2.2-t2v-lightx2v-4step",
+      "name": "Wan 2.2 T2V lightx2v 4-step LoRAs",
+      "purpose": "Wan 2.2 drafts in 4 steps instead of 20: one LoRA per expert.",
+      "files": [
+        {
+          "folder": "loras",
+          "name": "wan2.2_t2v_lightx2v_4steps_lora_v1.1_high_noise.safetensors",
+          "url": "https://huggingface.co/Comfy-Org/Wan_2.2_ComfyUI_Repackaged/resolve/main/split_files/loras/wan2.2_t2v_lightx2v_4steps_lora_v1.1_high_noise.safetensors",
+          "sha256": "698321cb86bd30c4af06c9b84e656a1048c8cb54e06d50694536fb5de37fde41",
+          "size": 1226977424
+        },
+        {
+          "folder": "loras",
+          "name": "wan2.2_t2v_lightx2v_4steps_lora_v1.1_low_noise.safetensors",
+          "url": "https://huggingface.co/Comfy-Org/Wan_2.2_ComfyUI_Repackaged/resolve/main/split_files/loras/wan2.2_t2v_lightx2v_4steps_lora_v1.1_low_noise.safetensors",
+          "sha256": "ec95216e614b3c132c11bfb387b11feedf62163150ccc9068bca8a189771e75a",
+          "size": 1226977424
+        }
+      ],
+      "license": {
+        "name": "Apache License 2.0",
+        "url": "https://www.apache.org/licenses/LICENSE-2.0",
+        "commercial": true,
+        "excluded_regions": []
+      },
+      "source": {
+        "kind": "huggingface",
+        "page": "https://huggingface.co/Comfy-Org/Wan_2.2_ComfyUI_Repackaged"
+      }
+    },
+    {
+      "id": "umt5-xxl-fp8",
+      "name": "UMT5 XXL fp8",
+      "purpose": "Text encoder of Wan 2.1 and 2.2.",
+      "files": [
+        {
+          "folder": "text_encoders",
+          "name": "umt5_xxl_fp8_e4m3fn_scaled.safetensors",
+          "url": "https://huggingface.co/Comfy-Org/Wan_2.1_ComfyUI_repackaged/resolve/main/split_files/text_encoders/umt5_xxl_fp8_e4m3fn_scaled.safetensors",
+          "sha256": "c3355d30191f1f066b26d93fba017ae9809dce6c627dda5f6a66eaa651204f68",
+          "size": 6735906897
+        }
+      ],
+      "license": {
+        "name": "Apache License 2.0",
+        "url": "https://www.apache.org/licenses/LICENSE-2.0",
+        "commercial": true,
+        "excluded_regions": []
+      },
+      "source": {
+        "kind": "huggingface",
+        "page": "https://huggingface.co/Comfy-Org/Wan_2.1_ComfyUI_repackaged"
+      }
+    },
+    {
+      "id": "wan2.1-vae",
+      "name": "Wan 2.1 VAE",
+      "purpose": "Video VAE of Wan 2.2 14B.",
+      "files": [
+        {
+          "folder": "vae",
+          "name": "wan_2.1_vae.safetensors",
+          "url": "https://huggingface.co/Comfy-Org/Wan_2.2_ComfyUI_Repackaged/resolve/main/split_files/vae/wan_2.1_vae.safetensors",
+          "sha256": "2fc39d31359a4b0a64f55876d8ff7fa8d780956ae2cb13463b0223e15148976b",
+          "size": 253815318
+        }
+      ],
+      "license": {
+        "name": "Apache License 2.0",
+        "url": "https://www.apache.org/licenses/LICENSE-2.0",
+        "commercial": true,
+        "excluded_regions": []
+      },
+      "source": {
+        "kind": "huggingface",
+        "page": "https://huggingface.co/Comfy-Org/Wan_2.2_ComfyUI_Repackaged"
+      }
+    },
+    {
+      "id": "ltx-2.3-22b-dev-fp8",
+      "name": "LTX-2.3 22B dev fp8",
+      "purpose": "Text to video with audio: fast drafts and animatics.",
+      "files": [
+        {
+          "folder": "checkpoints",
+          "name": "ltx-2.3-22b-dev-fp8.safetensors",
+          "url": "https://huggingface.co/Lightricks/LTX-2.3-fp8/resolve/main/ltx-2.3-22b-dev-fp8.safetensors",
+          "sha256": "28606c5b5a06ce56f896d4dfcb20f212739e07a68fbe48e53638188449d26450",
+          "size": 29145431166
+        }
+      ],
+      "license": {
+        "name": "LTX-2 Community License Agreement",
+        "url": "https://github.com/Lightricks/LTX-2/blob/main/LICENSE-2",
+        "commercial": true,
+        "excluded_regions": [
+          "countries and territories under comprehensive sanctions"
+        ],
+        "notes": "Entities with annual revenue of $10M or more need a paid commercial license from Lightricks."
+      },
+      "source": {
+        "kind": "huggingface",
+        "page": "https://huggingface.co/Lightricks/LTX-2.3-fp8"
+      }
+    },
+    {
+      "id": "ltx-2.3-22b-distilled-lora",
+      "name": "LTX-2.3 22B distilled LoRA",
+      "purpose": "Few-step LTX-2.3 sampling.",
+      "files": [
+        {
+          "folder": "loras",
+          "name": "ltx_2.3_22b_distilled_1.1_lora_dynamic_fro09_avg_rank_111_bf16.safetensors",
+          "url": "https://huggingface.co/Comfy-Org/ltx-2.3/resolve/main/split_files/loras/ltx_2.3_22b_distilled_1.1_lora_dynamic_fro09_avg_rank_111_bf16.safetensors",
+          "sha256": "31e0c0195fb841bf31af78e8b60858f489e87ddcea4a5239abc80943da65e3ac",
+          "size": 2741024390
+        }
+      ],
+      "license": {
+        "name": "LTX-2 Community License Agreement",
+        "url": "https://github.com/Lightricks/LTX-2/blob/main/LICENSE-2",
+        "commercial": true,
+        "excluded_regions": [
+          "countries and territories under comprehensive sanctions"
+        ],
+        "notes": "Entities with annual revenue of $10M or more need a paid commercial license from Lightricks."
+      },
+      "source": {
+        "kind": "huggingface",
+        "page": "https://huggingface.co/Comfy-Org/ltx-2.3"
+      }
+    },
+    {
+      "id": "ltx-2.3-spatial-upscaler-x2",
+      "name": "LTX-2.3 spatial upscaler x2",
+      "purpose": "Doubles LTX-2.3 latents in a second pass.",
+      "files": [
+        {
+          "folder": "latent_upscale_models",
+          "name": "ltx-2.3-spatial-upscaler-x2-1.1.safetensors",
+          "url": "https://huggingface.co/Lightricks/LTX-2.3/resolve/main/ltx-2.3-spatial-upscaler-x2-1.1.safetensors",
+          "sha256": "5f416311fa8172b65af67530758964708d29a317b830d689a51143b7f91913ed",
+          "size": 995743560
+        }
+      ],
+      "license": {
+        "name": "LTX-2 Community License Agreement",
+        "url": "https://github.com/Lightricks/LTX-2/blob/main/LICENSE-2",
+        "commercial": true,
+        "excluded_regions": [
+          "countries and territories under comprehensive sanctions"
+        ],
+        "notes": "Entities with annual revenue of $10M or more need a paid commercial license from Lightricks."
+      },
+      "source": {
+        "kind": "huggingface",
+        "page": "https://huggingface.co/Lightricks/LTX-2.3"
+      }
+    },
+    {
+      "id": "gemma-3-12b-fp4",
+      "name": "Gemma 3 12B it fp4",
+      "purpose": "Text encoder of LTX-2.3.",
+      "files": [
+        {
+          "folder": "text_encoders",
+          "name": "gemma_3_12B_it_fp4_mixed.safetensors",
+          "url": "https://huggingface.co/Comfy-Org/ltx-2/resolve/main/split_files/text_encoders/gemma_3_12B_it_fp4_mixed.safetensors",
+          "sha256": "aaca463d11e6d8d2a4bdb0d6299214c15ef78a3f73e0ef8113d5a9d0219b3f6d",
+          "size": 9447702218
+        }
+      ],
+      "license": {
+        "name": "Gemma Terms of Use",
+        "url": "https://ai.google.dev/gemma/terms",
+        "commercial": true,
+        "excluded_regions": [],
+        "notes": "Use must follow the Gemma Prohibited Use Policy."
+      },
+      "source": {
+        "kind": "huggingface",
+        "page": "https://huggingface.co/Comfy-Org/ltx-2"
+      }
+    },
+    {
+      "id": "gemma-3-12b-abliterated-lora",
+      "name": "Gemma 3 12B abliterated LoRA",
+      "purpose": "Keeps LTX-2.3's Gemma text encoder from refusing prompts.",
+      "files": [
+        {
+          "folder": "loras",
+          "name": "gemma-3-12b-it-abliterated_lora_rank64_bf16.safetensors",
+          "url": "https://huggingface.co/Comfy-Org/ltx-2/resolve/main/split_files/loras/gemma-3-12b-it-abliterated_lora_rank64_bf16.safetensors",
+          "sha256": "87bcabeac9bec9f374232b5122d6511c2b2112d479e50176149e944b3712eb4a",
+          "size": 628203616
+        }
+      ],
+      "license": {
+        "name": "Gemma Terms of Use",
+        "url": "https://ai.google.dev/gemma/terms",
+        "commercial": true,
+        "excluded_regions": [],
+        "notes": "Use must follow the Gemma Prohibited Use Policy."
+      },
+      "source": {
+        "kind": "huggingface",
+        "page": "https://huggingface.co/Comfy-Org/ltx-2"
+      }
+    },
+    {
+      "id": "qwen-image-2.1-int8",
+      "name": "Qwen-Image-2.1 int8",
+      "purpose": "Text to image, with its VAE.",
+      "files": [
+        {
+          "folder": "diffusion_models",
+          "name": "qwen_image_2.1_int8_convrot.safetensors",
+          "url": "https://huggingface.co/Comfy-Org/Qwen-Image-2.1/resolve/main/diffusion_models/qwen_image_2.1_int8_convrot.safetensors",
+          "sha256": "cb74113cb03faecd79611b01fd7fd642f0aa60d6f0b95086abee214d75eaa57d",
+          "size": 7256783064
+        },
+        {
+          "folder": "vae",
+          "name": "qwen_image_2.1_vae_bf16.safetensors",
+          "url": "https://huggingface.co/Comfy-Org/Qwen-Image-2.1/resolve/main/vae/qwen_image_2.1_vae_bf16.safetensors",
+          "sha256": "bb21f7473051e1ac368515dd3f2e15cd44d7a11748ee8823e1ddca3e4876b7c9",
+          "size": 675509688
+        }
+      ],
+      "license": {
+        "name": "Qwen Research License Agreement",
+        "url": "https://huggingface.co/Qwen/Qwen-Image-2.1/blob/main/LICENSE",
+        "commercial": false,
+        "excluded_regions": [],
+        "notes": "Research and evaluation only; commercial use needs a separate license from Qwen."
+      },
+      "source": {
+        "kind": "huggingface",
+        "page": "https://huggingface.co/Comfy-Org/Qwen-Image-2.1"
+      }
+    },
+    {
+      "id": "qwen3-vl-8b-int8",
+      "name": "Qwen3-VL 8B int8",
+      "purpose": "Text encoder of Qwen-Image-2.1.",
+      "files": [
+        {
+          "folder": "text_encoders",
+          "name": "qwen3vl_8b_int8_convrot.safetensors",
+          "url": "https://huggingface.co/Comfy-Org/Qwen-Image-2.1/resolve/main/text_encoders/qwen3vl_8b_int8_convrot.safetensors",
+          "sha256": "8bfd0f6e12abf2d2d697ecc888e5e90b0d6741d6708f05799f53afa560452e8f",
+          "size": 9350798360
+        }
+      ],
+      "license": {
+        "name": "Qwen Research License Agreement",
+        "url": "https://huggingface.co/Qwen/Qwen-Image-2.1/blob/main/LICENSE",
+        "commercial": false,
+        "excluded_regions": [],
+        "notes": "Research and evaluation only; commercial use needs a separate license from Qwen."
+      },
+      "source": {
+        "kind": "huggingface",
+        "page": "https://huggingface.co/Comfy-Org/Qwen-Image-2.1"
+      }
+    },
+    {
+      "id": "qwen3.5-9b-pe-int8",
+      "name": "Qwen3.5 9B prompt enhancer int8",
+      "purpose": "Rewrites a short brief into a full Qwen-Image-2.1 prompt.",
+      "files": [
+        {
+          "folder": "text_encoders",
+          "name": "qwen3.5_9b_qwen_image_2.1_pe_t2i.int8_convrot.safetensors",
+          "url": "https://huggingface.co/Comfy-Org/Qwen-Image-2.1/resolve/main/text_encoders/qwen3.5_9b_qwen_image_2.1_pe_t2i.int8_convrot.safetensors",
+          "sha256": "9182abae56fe05459840a86d22abd21f972061c92fce032630af680c8c5178d3",
+          "size": 9471072252
+        }
+      ],
+      "license": {
+        "name": "Qwen Research License Agreement",
+        "url": "https://huggingface.co/Qwen/Qwen-Image-2.1/blob/main/LICENSE",
+        "commercial": false,
+        "excluded_regions": [],
+        "notes": "Research and evaluation only; commercial use needs a separate license from Qwen."
+      },
+      "source": {
+        "kind": "huggingface",
+        "page": "https://huggingface.co/Comfy-Org/Qwen-Image-2.1"
+      }
+    },
+    {
+      "id": "seedvr2-7b-int8",
+      "name": "SeedVR2 7B int8",
+      "purpose": "One-step image and video upscaling and restoration, with its VAE.",
+      "files": [
+        {
+          "folder": "diffusion_models",
+          "name": "seedvr2_7b_int8_convrot.safetensors",
+          "url": "https://huggingface.co/Comfy-Org/SeedVR2/resolve/main/diffusion_models/seedvr2_7b_int8_convrot.safetensors",
+          "sha256": "5aa0d25fc9d35e449b659d0c9a5dcb22e2a4fa04032101b95a39da42b32c1be6",
+          "size": 8334897976
+        },
+        {
+          "folder": "vae",
+          "name": "seedvr2_ema_vae_fp16.safetensors",
+          "url": "https://huggingface.co/Comfy-Org/SeedVR2/resolve/main/vae/seedvr2_ema_vae_fp16.safetensors",
+          "sha256": "20678548f420d98d26f11442d3528f8b8c94e57ee046ef93dbb7633da8612ca1",
+          "size": 501324814
+        }
+      ],
+      "license": {
+        "name": "Apache License 2.0",
+        "url": "https://www.apache.org/licenses/LICENSE-2.0",
+        "commercial": true,
+        "excluded_regions": []
+      },
+      "source": {
+        "kind": "huggingface",
+        "page": "https://huggingface.co/Comfy-Org/SeedVR2"
+      }
+    },
+    {
+      "id": "taesd",
+      "name": "TAESD decoder",
+      "purpose": "Tiny SD 1.x VAE decoder: ComfyUI's fast live previews of SD latents.",
+      "files": [
+        {
+          "folder": "vae_approx",
+          "name": "taesd_decoder.safetensors",
+          "url": "https://huggingface.co/madebyollin/taesd/resolve/main/taesd_decoder.safetensors",
+          "sha256": "f0fb51dd10d41c26612c070fa0b52ea0215a5ff90792134b4971109dd713c019",
+          "size": 4895612
+        }
+      ],
+      "license": {
+        "name": "MIT License",
+        "url": "https://opensource.org/license/mit",
+        "commercial": true,
+        "excluded_regions": []
+      },
+      "source": {
+        "kind": "huggingface",
+        "page": "https://huggingface.co/madebyollin/taesd"
+      }
+    }
+  ]
+}

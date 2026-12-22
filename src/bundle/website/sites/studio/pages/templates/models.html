@@ -1,0 +1,29 @@
+{% extends "layout.html" %}
+{% block scripts %}
+  <script type="module" src="{{ url_for('static', path='models.js') }}?v={{ asset_version }}"></script>
+{% endblock %}
+{% block title %}Models · TheBundle Studio{% endblock %}
+{% block main %}
+  <main class="page" data-catalog>
+    <div class="page-head">
+      <div>
+        <p class="eyebrow">Library</p>
+        <h1>Models</h1>
+        <p class="sub" data-summary>—</p>
+      </div>
+      <div class="actions"><button type="button" data-verify hidden>Verify unverified files</button></div>
+    </div>
+    <p class="hint">Every model Studio may install, from its reviewed catalog. An install is a job: it resumes after an
+      interruption and puts the file in place only once its SHA-256 matches. Licenses are shown, not enforced.
+      Studio never deletes a model.</p>
+    <p class="status" data-status role="status"></p>
+
+    <ul class="catalog-list" data-entries></ul>
+
+    <section class="card" aria-labelledby="unknown-title">
+      <div class="card-head"><div><p class="eyebrow">On disk</p><h2 id="unknown-title">Not in the catalog</h2></div></div>
+      <ul class="unknown-list" data-unknown></ul>
+      <p class="hint" data-unknown-empty>Every model file in the models folder is in the catalog.</p>
+    </section>
+  </main>
+{% endblock %}

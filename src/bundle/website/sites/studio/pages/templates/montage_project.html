@@ -1,0 +1,112 @@
+{% extends "layout.html" %}
+{% block scripts %}
+  <script type="module" src="{{ url_for('static', path='montage.js') }}?v={{ asset_version }}"></script>
+{% endblock %}
+{% block title %}Project · Montage · TheBundle Studio{% endblock %}
+{% block main %}
+  <main class="page" data-project="{{ project_id }}">
+    <div class="page-head">
+      <div>
+        <p class="eyebrow"><a href="/montage">Montage</a></p>
+        <h1 data-field="name">—</h1>
+        <p class="sub"><span class="chip" data-field="state">—</span><span data-field="progress"></span></p>
+        <div class="job-bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" data-progress-bar hidden><span></span></div>
+      </div>
+      <div class="actions">
+        <button type="button" class="primary" data-action="import" disabled>Import</button>
+        <button type="button" data-action="analyze" hidden disabled>Analyze</button>
+      </div>
+    </div>
+    <p class="notice" data-field="message" role="status"></p>
+
+    <section class="card" aria-labelledby="library-title">
+      <div class="card-head">
+        <div><p class="eyebrow">Media</p><h2 id="library-title">Library</h2></div>
+        <span class="chip" data-field="counts">—</span>
+      </div>
+      <ul class="media-grid" data-media></ul>
+      <p class="hint" data-media-empty>The collection's files appear here once the sender's file list arrives.</p>
+    </section>
+
+    <section class="card" aria-labelledby="scenes-title" data-scenes-card hidden>
+      <div class="card-head">
+        <div><p class="eyebrow">Analysis</p><h2 id="scenes-title">Scenes</h2></div>
+        <a class="open" data-field="manifest" href="/api/montage/projects/{{ project_id }}/analysis">Manifest</a>
+      </div>
+      <p class="hint">Each scene is a range of its file's own time. Play shows that range: of a video's upright proxy, on the original's clock.</p>
+      <div data-analyses></div>
+    </section>
+
+    <section class="card" aria-labelledby="moments-title" data-moments-card hidden>
+      <div class="card-head">
+        <div><p class="eyebrow">Selection</p><h2 id="moments-title">Best moments</h2><small class="hint" data-moments-summary></small></div>
+        <a class="open" href="/api/montage/projects/{{ project_id }}/moments">Ranking</a>
+      </div>
+      <p class="hint">Each segment is a range of its file's own time, scored from measured cues; what a description says is an estimate. Rejected segments say why. The ranking never reads the reference below.</p>
+      <div data-moments-notes></div>
+      <div data-comparison></div>
+      <ol class="scene-list" data-moments></ol>
+      <div class="card-head reference-head">
+        <div><p class="eyebrow">Reference</p><h3>Your selection</h3><small class="hint" data-reference-author></small></div>
+      </div>
+      <ul class="reference-list" data-reference></ul>
+      <form class="reference-form" data-reference-form>
+        <label>File <select name="media_id" required></select></label>
+        <label>From (s) <input name="start_s" type="number" min="0" step="0.1" value="0" required></label>
+        <label>To (s) <input name="end_s" type="number" min="0" step="0.1" placeholder="still"></label>
+        <label>Mark <select name="label"><option value="highlight">Highlight</option><option value="unusable">Unusable</option></select></label>
+        <label>Same moment as <input name="group" maxlength="80" placeholder="group name"></label>
+        <button type="submit">Add range</button>
+      </form>
+      <p class="notice" data-reference-status role="status"></p>
+    </section>
+
+    <section class="card" aria-labelledby="timeline-title" data-timeline-card hidden>
+      <div class="card-head">
+        <div><p class="eyebrow">Edit</p><h2 id="timeline-title">Timeline</h2><small class="hint" data-timeline-summary></small></div>
+        <a class="open" data-timeline-json href="/api/montage/projects/{{ project_id }}/timeline">Timeline JSON</a>
+      </div>
+      <p class="hint">The director cuts the ranked moments to a sound file's beats: the opening calm, the drop the liveliest, each shot reframed to the output's shape around its subject, or centred when the subject is uncertain. Restrained effects follow the music: slow motion and speed ramps around the drop, camera moves, seamless zooms on downbeat cuts, photo parallax, a flash on the drop and your title word by word; where a source does not fit one, the plain picture plays and the list says why. Nothing is rendered or changed here; the timeline names each source's exact range.</p>
+      <form class="reference-form" data-direct-form>
+        <label>Soundtrack <select name="soundtrack" required></select></label>
+        <label>Shape <select name="shape"><option value="1080x1920">9:16 · 1080×1920</option><option value="1080x1080">1:1 · 1080×1080</option><option value="1920x1080">16:9 · 1920×1080</option></select></label>
+        <label>Length (s) <input name="duration_s" type="number" min="1" max="600" step="0.5" value="30" required></label>
+        <label>Title <input name="title" type="text" maxlength="80" placeholder="Optional · up to six words"></label>
+        <button type="submit" class="primary">Direct</button>
+      </form>
+      <p class="notice" data-timeline-status role="status"></p>
+      <div class="timeline-track" data-timeline-track hidden></div>
+      <ul class="findings" data-timeline-decisions></ul>
+      <ul class="findings" data-timeline-effects aria-label="Effects and their cues"></ul>
+      <ol class="scene-list" data-timeline-clips></ol>
+    </section>
+
+    <section class="card" aria-labelledby="renders-title" data-renders-card hidden>
+      <div class="card-head">
+        <div><p class="eyebrow">Render</p><h2 id="renders-title">Montage</h2><small class="hint" data-render-summary></small></div>
+      </div>
+      <p class="hint">FFmpeg on Atlas renders the timeline on screen: a preview at a third of its frame, or the final export at its full frame, with a restrained grade, on the hardware encoder Atlas proved or the CPU. Originals are only read. Each shot's encode is kept and reused by the next render, and a montage is published only once its codec, size, frames and sound are checked.</p>
+      <form class="reference-form" data-render-form>
+        <label>Transition <select name="transition"><option value="cut">Cut</option><option value="dip">Dip to black · 3 frames</option><option value="local">Local AI · one short transition</option></select></label>
+        <button type="submit" data-profile="preview">Render preview</button>
+        <button type="submit" class="primary" data-profile="final">Render final</button>
+      </form>
+      <p class="hint">Local AI tests one cut with the installed LTX model. It keeps the original cut if the result fails its checks or the model is unavailable. No paid calls or transfers off Atlas.</p>
+      <p class="notice" data-render-status role="status"></p>
+      <figure class="player" data-render-player hidden>
+        <video controls preload="metadata" playsinline></video>
+        <figcaption data-render-facts></figcaption>
+        <p class="hint" data-render-transition hidden></p>
+      </figure>
+      <ul class="job-list" data-renders></ul>
+    </section>
+
+    <dialog class="viewer" data-viewer aria-labelledby="viewer-title">
+      <div class="card-head">
+        <h2 id="viewer-title" data-viewer-title>—</h2>
+        <button type="button" data-viewer-close>Close</button>
+      </div>
+      <figure class="player" data-viewer-body></figure>
+    </dialog>
+  </main>
+{% endblock %}

@@ -70,7 +70,7 @@ def create_app(manifest: SiteManifest | None = None) -> FastAPI:
         field_name="SiteManifest.components_mount_path",
     )
 
-    app = FastAPI(title=resolved_manifest.title)
+    app = FastAPI(title=resolved_manifest.title, lifespan=resolved_manifest.lifespan)
     app.state.asset_version = str(int(time()))
     app.state.static_mount_path = static_mount_path
     app.state.components_mount_path = components_mount_path

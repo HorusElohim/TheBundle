@@ -20,13 +20,14 @@
 import asyncio
 import shutil
 import sys
+from ipaddress import ip_address
 from pathlib import Path
 
 import rich_click as click
 
 from bundle.core import logger, process, tracer
 
-from .core import serve
+from .core import SiteManifest, serve
 from .core.static import website_root
 
 log = logger.get_logger(__name__)
@@ -58,7 +59,13 @@ def _bundle_site_manifest():
     return site_manifest()
 
 
-_SITE_MANIFESTS = {"bundle": _bundle_site_manifest}
+def _studio_site_manifest() -> SiteManifest:
+    from .sites.studio import site_manifest
+
+    return site_manifest()
+
+
+_SITE_MANIFESTS = {"bundle": _bundle_site_manifest, "studio": _studio_site_manifest}
 
 
 @click.group()
@@ -82,6 +89,13 @@ def site():
 @tracer.Sync.decorator.call_raise
 def site_start(name: str, host: str, port: int):
     """Start a website site by name."""
+    if name.lower() == "studio" and host != "localhost":
+        try:
+            address = ip_address(host)
+        except ValueError as exc:
+            raise click.BadParameter("Studio requires a loopback or private IP address", param_hint="--host") from exc
+        if address.is_unspecified or address.is_multicast or not (address.is_loopback or address.is_private):
+            raise click.BadParameter("Studio cannot bind to a public or wildcard address", param_hint="--host")
     serve(_SITE_MANIFESTS[name.lower()](), host=host, port=port)
 
 
@@ -134,7 +148,7 @@ def install():
 
 
 @site.command("build")
-@click.argument("name", type=click.Choice(tuple(_SITE_MANIFESTS.keys()), case_sensitive=False))
+@click.argument("name", type=click.Choice(("bundle",), case_sensitive=False))
 @click.option(
     "--script",
     default="build:website-ts",

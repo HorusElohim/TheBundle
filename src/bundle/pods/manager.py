@@ -19,11 +19,13 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
 import sys
 from pathlib import Path
+from typing import Literal
 
 import rich_click as click
 from pydantic import PrivateAttr
@@ -37,6 +39,80 @@ log = logger.get_logger(__name__)
 PODS_ROOT_ENV = "BUNDLE_PODS_ROOT"
 
 IMAGE_PREFIX = "thebundle"
+
+PodStatus = Literal["absent", "stopped", "starting", "running", "healthy", "unhealthy", "failing"]
+
+
+class ContainerState(data.Data):
+    """One container of a pod as Docker Compose reports it.
+
+    Attributes:
+        state: Docker state: created, running, restarting, paused, exited or dead.
+        health: healthy, unhealthy or starting; empty when the image declares no health check.
+        status: Docker's own summary, e.g. ``Up 5 minutes (healthy)``.
+        ports: Published ports, e.g. ``127.0.0.1:8188->8188/tcp``.
+    """
+
+    name: str
+    service: str = ""
+    state: str
+    health: str = ""
+    exit_code: int = 0
+    status: str = ""
+    ports: list[str] = data.Field(default_factory=list)
+
+
+class PodState(data.Data):
+    """Lifecycle of one pod, derived from all of its containers, stopped ones included."""
+
+    pod: str
+    status: PodStatus
+    containers: list[ContainerState] = data.Field(default_factory=list)
+
+
+def parse_compose_ps(output: str) -> list[ContainerState]:
+    """Read ``docker compose ps --format json``: one object per line (Compose >= 2.21) or one array (older)."""
+    text = output.strip()
+    if not text:
+        return []
+    rows = json.loads(text) if text.startswith("[") else [json.loads(line) for line in text.splitlines() if line.strip()]
+    return [
+        ContainerState(
+            name=row["Name"],
+            service=row.get("Service", ""),
+            state=row.get("State", ""),
+            health=row.get("Health") or "",
+            exit_code=row.get("ExitCode") or 0,
+            status=row.get("Status", ""),
+            ports=sorted(
+                {
+                    f"{port['URL']}:{port['PublishedPort']}->{port['TargetPort']}/{port['Protocol']}"
+                    for port in row.get("Publishers") or []
+                    if port.get("PublishedPort")
+                }
+            ),
+        )
+        for row in rows
+    ]
+
+
+def pod_status(containers: list[ContainerState]) -> PodStatus:
+    """One status for a pod: a crashing or dead container wins, then health, then plain state."""
+    if not containers:
+        return "absent"
+    states = {container.state for container in containers}
+    healths = {container.health for container in containers}
+    if states & {"restarting", "dead"} or any(c.state == "exited" and c.exit_code != 0 for c in containers):
+        return "failing"
+    if states <= {"created", "exited"}:
+        return "stopped"
+    if "unhealthy" in healths:
+        return "unhealthy"
+    if "starting" in healths:
+        return "starting"
+    if healths - {""} == {"healthy"}:
+        return "healthy"
+    return "running"
 
 
 class PodSpec(data.Data):
@@ -399,10 +475,11 @@ class PodManager(Entity):
         """Stop and remove a pod's containers and networks."""
         return await self.compose(pod, "down", stream=True)
 
-    @tracer.Async.decorator.call_raise
-    async def status(self, pod: PodSpec) -> process.ProcessResult:
-        """Return the ``docker compose ps`` output for a pod."""
-        return await self.compose(pod, "ps", stream=False)
+    async def state(self, pod: PodSpec) -> PodState:
+        """Typed lifecycle of a pod from ``docker compose ps --all``; read-only, so it is safe to poll."""
+        result = await self.compose(pod, "ps --all --format json", stream=False)
+        containers = parse_compose_ps(result.stdout)
+        return PodState(pod=pod.full_path, status=pod_status(containers), containers=containers)
 
     @tracer.Async.decorator.call_raise
     async def logs(self, pod: PodSpec, follow: bool = True, tail: int = 200) -> process.ProcessResult:
