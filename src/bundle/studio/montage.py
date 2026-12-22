@@ -1107,6 +1107,11 @@ class MontageService:
 
     # Commands
 
+    @property
+    def receiver_starting(self) -> bool:
+        """The receiver has not yet finished opening and reattaching retained collections."""
+        return self.unavailable == STARTING
+
     def _receiver(self) -> Receiver:
         if self.receiver is None or self.unavailable is not None:
             raise ReceiverUnavailable(self.unavailable or STARTING)

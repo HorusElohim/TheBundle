@@ -254,20 +254,27 @@ class Productions:
     async def _import(self, job: Job, request: ProductionRequest) -> tuple[str, dict[str, Any]]:
         """Every non-empty file of the collection verified in the library and described (Import once, as the page
         asks)."""
-        project = self.montage.project(request.project)
-        if project.import_requested_at is None:
-            self.montage.request_import(project.id)
         while True:
-            view = self.montage.view(self.montage.project(project.id))
+            project = self.montage.project(request.project)
+            view = self.montage.view(project)
             wanted = [item for item in view["media"] if item["bytes"] > 0]
-            if view["state"] == "complete" and all(item["info"] is not None for item in wanted):  # each one described
+            complete = view["state"] == "complete"
+            if complete and all(item["info"] is not None for item in wanted):
                 media = {item["id"]: item["bytes"] for item in wanted}
                 return stage_key("import", media), {"media": media}
-            if view["state"] == "detached" and view["import_requested_at"] is None:
-                raise ProductionFailed("The receiver no longer holds this collection: paste its link again.")
-            done = sum(item["state"] == "verified" for item in wanted)
-            waiting = view["state"] in ("detached", "unavailable")
-            label = "Waiting for the Portalis receiver" if waiting else f"Receiving {done} of {len(wanted)} files"
+            if self.montage.receiver_starting:
+                label = "Waiting for the Portalis receiver"
+            elif self.montage.unavailable is not None:
+                raise ProductionFailed("The Portalis receiver is unavailable. Check its status in Montage, then try again.")
+            elif complete:
+                label = "Preparing verified files"
+            elif view["state"] == "detached":
+                raise ProductionFailed("Studio could not find this collection in the receiver: paste its link again.")
+            else:
+                if project.import_requested_at is None:
+                    self.montage.request_import(project.id)
+                done = sum(item["state"] == "verified" for item in wanted)
+                label = f"Receiving {done} of {len(wanted)} files"
             self._report(job, "import", 0, label, view["progress"]["fraction"])
             await asyncio.sleep(self.poll_s)
 

@@ -26,13 +26,14 @@ import io
 import sqlite3
 import subprocess
 from pathlib import Path
+from threading import Event
 
 import pytest
 from test_analysis import KEY, LINK, MODEL, FakeComfy, studio
-from test_montage import ffmpeg, ready, until
+from test_montage import FakeReceiver, ffmpeg, ready, until
 from test_render import _probe, _sources
 
-from bundle.studio import production, youtube
+from bundle.studio import montage, production, youtube
 from bundle.studio.service import JobService
 
 STAGES = list(production.STAGES)
@@ -81,6 +82,100 @@ def _finished(app, job_id: str, timeout_s: float = 240) -> dict:
 
 def _jobs(app, provider: str) -> list[dict]:
     return [job for job in app.get("/api/jobs").json() if job["provider"] == provider]
+
+
+@pytest.mark.parametrize("receiver_opens", [True, False], ids=["missing-collection", "receiver-unavailable"])
+def test_production_explains_why_an_import_cannot_resume(tmp_path, receiver, monkeypatch, receiver_opens):
+    receiver.offer(KEY, {"clip.mp4": b"still waiting for the sender"}, LINK)
+    comfy = FakeComfy(tmp_path / "comfy-output", [MODEL])
+    try:
+        with studio(tmp_path, comfy.port, receiver) as app:
+            ready(app)
+            job = _produce(app, link=LINK, engine="conventional")
+            receiver.reveal(KEY)
+            project_url = f"/api/montage/projects/{job['parameters']['project']}"
+            before = until(lambda: app.get(project_url).json(), lambda row: row["state"] == "download_requested")
+            assert before["import_requested_at"]
+        empty = FakeReceiver(receiver.output.parent)
+
+        def reopen(root):
+            if not receiver_opens:
+                raise RuntimeError("receiver lease unavailable")
+            return empty
+
+        monkeypatch.setattr(montage, "open_receiver", reopen)
+        with studio(tmp_path, comfy.port, empty) as app:
+            if receiver_opens:
+                ready(app)
+            result = _finished(app, job["id"], timeout_s=3)
+            view = app.get(project_url).json()
+            assert view["import_requested_at"] == before["import_requested_at"]
+            assert view["state"] == ("detached" if receiver_opens else "unavailable")
+            action = "paste its link again" if receiver_opens else "Check its status in Montage"
+            assert result["state"] == "failed" and action in result["error"]
+        with studio(tmp_path, comfy.port, empty) as app:
+            persisted = app.get(f"/api/jobs/{job['id']}").json()
+            assert (persisted["state"], persisted["error"]) == ("failed", result["error"])
+    finally:
+        comfy.stop()
+
+
+@ffmpeg
+@pytest.mark.parametrize("import_requested", [False, True], ids=["before-import-intent", "during-transfer"])
+def test_production_waits_for_reattachment_and_finishes_the_same_job(tmp_path, receiver, monkeypatch, import_requested):
+    files = _sources(tmp_path / "originals")
+    receiver.offer(KEY, files, LINK)
+    comfy = FakeComfy(tmp_path / "comfy-output", [MODEL])
+    allow_attach = Event()
+    attach_entered = Event()
+    collections = receiver.collections
+
+    def starting_collections():
+        attach_entered.set()
+        assert allow_attach.wait(timeout=10), "test did not release receiver startup"
+        return collections()
+
+    async def hold_before_import(*args):
+        await asyncio.Future()  # Studio shutdown cancels this simulated crash window.
+
+    try:
+        with monkeypatch.context() as first_boot:
+            if not import_requested:
+                first_boot.setattr(production.Productions, "_import", hold_before_import)
+            with studio(tmp_path, comfy.port, receiver) as app:
+                ready(app)
+                job = _produce(app, link=LINK, engine="conventional", duration_s=5)
+                receiver.reveal(KEY)
+                project_url = f"/api/montage/projects/{job['parameters']['project']}"
+                state = "download_requested" if import_requested else "ready"
+                before = until(lambda: app.get(project_url).json(), lambda row: row["state"] == state)
+                assert bool(before["import_requested_at"]) == import_requested
+        receiver.restart()
+        monkeypatch.setattr(receiver, "collections", starting_collections)
+        with studio(tmp_path, comfy.port, receiver) as app:
+            try:
+                assert attach_entered.wait(timeout=3)
+                waiting = until(
+                    lambda: app.get(f"/api/jobs/{job['id']}").json(),
+                    lambda row: row["state"] == "failed" or row["progress"]["label"] == "Waiting for the Portalis receiver",
+                    timeout_s=3,
+                )
+                assert waiting["state"] == "running", waiting["error"]
+                assert app.get(project_url).json()["state"] == "unavailable"
+            finally:
+                allow_attach.set()
+            ready(app)
+            receiving = until(lambda: app.get(project_url).json(), lambda row: row["state"] == "download_requested")
+            if import_requested:
+                assert receiving["import_requested_at"] == before["import_requested_at"]
+            assert app.get(f"/api/jobs/{job['id']}").json()["state"] == "running"
+            _delivered(app, receiver, job["id"], len(files))
+            finished = _finished(app, job["id"], timeout_s=60)
+            assert finished["state"] == "succeeded", finished["error"]
+            assert [row["id"] for row in _jobs(app, "production")] == [job["id"]]
+            assert len(_jobs(app, "render")) == len(receiver.downloads) == 1
+    finally:
+        comfy.stop()
 
 
 @pytest.fixture
