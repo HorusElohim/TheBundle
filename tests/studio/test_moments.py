@@ -188,7 +188,7 @@ def test_moments_reject_unusable_and_repeated_footage_keep_still_highlights_and_
     # Deterministic and persisted: the same ranking on every read, after a restart, with or without a reference.
     assert again["ranking"] == ranking and restarted["ranking"] == ranking and compared["ranking"] == ranking
     assert len(written) == 1 and {p.name: p.read_bytes() for p in rankings.rglob("ranking-*.json")} == written
-    assert ranking["scorer"] == "moments-2" and ranking["time_basis"] == "source seconds"
+    assert ranking["scorer"] == "moments-3" and ranking["time_basis"] == "source seconds"
     assert set(ranking["sources"]) == set(ids.values()) and first["skipped"] == []
     for candidate in candidates:  # stable references and explainable scores
         assert candidate["sha256"] == hashlib.sha256(files[candidate["name"]]).hexdigest()
@@ -239,6 +239,73 @@ def test_moments_reject_unusable_and_repeated_footage_keep_still_highlights_and_
     # Originals: never changed.
     for name, data in files.items():
         assert (receiver.output / KEY / name).read_bytes() == data
+
+
+@ffmpeg
+def test_moments_keep_distinct_quiet_highlights_after_other_picks_from_the_same_file(tmp_path, receiver):
+    # Fix the editorial reference before the first ranking. This synthetic reel mixes a busy establishing shot,
+    # two quiet inserts, a dark tail and a portrait cutaway after a blurred lead-in. No semantic model is needed.
+    planted = [
+        ("landscape.mp4", 0, 4, "highlight", "action"),
+        ("landscape.mp4", 4, 8, "highlight", "quiet-insert-1"),
+        ("landscape.mp4", 8, 12, "highlight", "quiet-insert-2"),
+        ("landscape.mp4", 12, 16, "unusable", None),
+        ("portrait.mp4", 0, 4, "unusable", None),
+        ("portrait.mp4", 4, 8, "highlight", "portrait-cutaway"),
+    ]
+    landscape, portrait = tmp_path / "landscape.mp4", tmp_path / "portrait.mp4"
+    _make(
+        landscape,
+        "-filter_complex_threads",
+        "1",
+        "-filter_complex",
+        "testsrc2=s=640x360:r=24:d=4[a];"
+        "mandelbrot=s=640x360:r=24,trim=end_frame=1,tpad=stop_mode=clone:stop=95[b];"
+        "testsrc=s=640x360:r=24,trim=end_frame=1,format=yuv420p,tpad=stop_mode=clone:stop=95[c];"
+        "color=c=black:s=640x360:r=24:d=4[d];[a][b][c][d]concat=n=4:v=1:a=0[v];"
+        "sine=f=330:r=48000,volume='if(between(t,1,2),1,0)':eval=frame,atrim=0:16[s]",
+        "-map",
+        "[v]",
+        "-map",
+        "[s]",
+        "-c:v",
+        "libx264",
+        "-preset",
+        "veryfast",
+        "-c:a",
+        "aac",
+    )
+    _make(
+        portrait,
+        "-filter_complex_threads",
+        "1",
+        "-filter_complex",
+        "color=c=gray:s=360x640:r=24:d=4[a];smptehdbars=s=360x640:r=24:d=4[b];[a][b]concat=n=2:v=1:a=0",
+        "-c:v",
+        "libx264",
+        "-preset",
+        "veryfast",
+    )
+    files = {path.name: path.read_bytes() for path in (landscape, portrait)}
+    receiver.offer(KEY, files, LINK)
+    comfy = FakeComfy(tmp_path / "comfy-output", [])
+    try:
+        with studio(tmp_path, comfy.port, receiver) as app:
+            project_id = imported(app, receiver, files)
+            url = f"/api/montage/projects/{project_id}"
+            view = analysed(app, project_id)
+            assert all(item["analysis"]["state"] == "succeeded" for item in view["media"]), view
+            ids = {item["name"]: item["id"] for item in view["media"]}
+            saved = app.put(f"{url}/reference", json=planted_reference(planted, ids))
+            assert saved.status_code == 200, saved.text
+            result = app.get(f"{url}/moments").json()
+    finally:
+        comfy.stop()
+    assert result["reference"] == saved.json() and result["skipped"] == []
+    auto, even = (result["comparison"][key] for key in ("auto", "baseline"))
+    assert (auto["selected"], auto["hits"], auto["highlights"], auto["duplicates"], auto["unusable"]) == (4, 4, 4, 0, 0), auto
+    assert auto["precision"] == 1 and auto["coverage"] == pytest.approx(1, abs=0.01)
+    assert auto["selected"] == even["selected"] and auto["coverage"] > even["coverage"]
 
 
 def footage(media_id: str, scenes: list[tuple[float, float, int, float]]) -> Footage:

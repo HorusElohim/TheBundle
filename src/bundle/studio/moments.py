@@ -47,7 +47,7 @@ from bundle.core.data import Data, Field
 
 from .analysis import Manifest, Scene, SceneMetrics, _key, scene_metrics
 
-SCORER_VERSION = 2
+SCORER_VERSION = 3
 STILL_S = 1.0  # how long a still counts for, wherever a duration is needed
 COMPONENTS = ("action", "sound", "expression", "moment", "distinct")
 # Words of the describer's answer (the analysis asks for who is there, what they do, the light and the mood).
@@ -71,7 +71,7 @@ class MomentsConfig(Data):
     max_segment_s: float = Field(default=6.0, gt=0)  # a scene up to this long is one segment
     min_segment_s: float = Field(default=1.0, ge=0)  # a shorter one is too short to use
     max_selected: int = Field(default=12, ge=1)
-    min_score: float = Field(default=0.35, ge=0, le=1)  # below this, after the diversity penalties, nothing is picked
+    min_score: float = Field(default=0.35, ge=0, le=1)  # eligibility floor on the unpenalized score
     blur_sharpness: float = 20.0  # mean Laplacian variance of the sampled frames below which a segment is blurry
     crisp_sharpness: float = 400.0  # ...and at which sharpness scores full
     dark_exposure: float = 0.08  # mean luma (0-1) below which a segment is too dark
@@ -354,15 +354,16 @@ def _select(candidates: list[Candidate], alike: np.ndarray, config: MomentsConfi
             same = sum(candidates[j].sha256 == candidates[i].sha256 for j in chosen)
             return candidates[i].score - config.similarity_penalty * _clip((closest - 0.5) / 0.5) - config.source_penalty * same
 
-        best = max(pool, key=adjusted)  # the first of equals in `pool`'s order: deterministic
+        # Diversity changes the order, not whether an otherwise usable shot clears the score floor.
+        eligible = (i for i in pool if candidates[i].score >= config.min_score)
+        best = max(eligible, key=adjusted, default=None)  # the first of equals in `pool`'s order: deterministic
+        if best is None:
+            break
         pool.remove(best)
         twin = max(chosen, key=lambda j: alike[best, j], default=None)
         if twin is not None and alike[best, twin] >= config.duplicate_similarity:
             _duplicate(candidates[best], candidates[twin], alike[best, twin])
             continue
-        if adjusted(best) < config.min_score:
-            pool.insert(0, best)
-            break
         candidates[best].selected = True
         chosen.append(best)
     for i in pool:

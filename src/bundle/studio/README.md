@@ -316,12 +316,13 @@ about 4 s, so a long take is scored piece by piece. Sound files are not shots an
 A segment's score is 0.35 × quality + 0.65 × interest, where interest is the weighted mean (0.25, 0.2, 0.2, 0.2,
 0.15) of the components it has evidence for; a still, quiet shot is not scored zero for having no motion or sound.
 Segments under 1 s, blurry or featureless (sharpness below 20), too dark (mean luma below 8 % or 85 % crushed) or
-overexposed (above 92 % or 60 % clipped) are rejected with that measurement. The selection is greedy: the best segment
-after a penalty for likeness to what is already picked (from half alike) and 0.08 per pick already taken from the same
-file; a segment 85 % alike to a picked one is rejected as its near-copy. Up to 12 are picked while the penalised score
-stays at 0.35 or more; nothing orders them as an edit.
+overexposed (above 92 % or 60 % clipped) are rejected with that measurement. To be eligible, a segment must score at
+least 0.35 **before** diversity penalties. Selection takes up to 12 in greedy order, penalizing likeness to what is
+already picked (from half alike) and subtracting 0.08 per pick already taken from the same file. A segment 85 % alike to
+an existing pick is still rejected as its near-copy. Diversity can move a shot later without making it ineligible;
+this can surface more distinct shots from one file when there are few other choices. Nothing here orders an edit.
 
-The ranking (`scorer` `moments-2`) names each source's manifest file and lists every segment by a stable id (the file's
+The ranking (`scorer` `moments-3`) names each source's manifest file and lists every segment by a stable id (the file's
 media id and start, unique even for the same bytes imported twice), its range of source time, score components, cues,
 rank and rejection. It is written to `<data>/montage/moments/<project>/` under a key over the scorer version, its
 configuration and those manifests, so the same analysis gives the same file and a re-analysis gives a new one.
