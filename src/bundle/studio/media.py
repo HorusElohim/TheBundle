@@ -31,6 +31,7 @@ from __future__ import annotations
 import asyncio
 import json
 import mimetypes
+import re
 import struct
 import uuid
 from contextlib import suppress
@@ -164,8 +165,11 @@ def read_probe(name: str, probe: dict[str, Any] | None) -> MediaInfo:
 
 
 def _utc(value: str) -> datetime | None:
+    """An ISO 8601 time in UTC, normalized first: Python 3.10 refuses `-0400` and fractions of one or two digits."""
+    value = re.sub(r"\.(\d+)", lambda digits: f".{digits[1][:6]:0<6}", value.strip().replace("Z", "+00:00"))
+    value = re.sub(r"([+-]\d{2})(\d{2})$", r"\1:\2", value)
     try:
-        stamp = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+        stamp = datetime.fromisoformat(value)
         return (stamp if stamp.tzinfo else stamp.replace(tzinfo=timezone.utc)).astimezone(timezone.utc)
     except (ValueError, OverflowError):
         return None
@@ -180,6 +184,17 @@ def _video_capture(*tag_sets: dict[str, Any]) -> datetime | None:
     return None
 
 
+def _photo_exif(path: Path) -> Any:
+    from PIL import Image, JpegImagePlugin
+
+    try:
+        with Image.open(path) as original:
+            return original.getexif()
+    except Image.DecompressionBombError:  # Pillow's limit guards decoding; only the header of a 200 MP photo is read here
+        with JpegImagePlugin.JpegImageFile(path) as original:
+            return original.getexif()
+
+
 def _photo_capture(path: Path) -> datetime | None:
     from PIL import Image
 
@@ -191,8 +206,7 @@ def _photo_capture(path: Path) -> datetime | None:
             exif = Image.Exif()
             exif.load(raw)
         else:
-            with Image.open(path) as original:
-                exif = original.getexif()
+            exif = _photo_exif(path)
         original_tags = exif.get_ifd(34665)  # Exif IFD; some encoders put the tags in IFD0 instead
         date = original_tags.get(36867, exif.get(36867))  # DateTimeOriginal, not the modification date
         if not isinstance(date, str):

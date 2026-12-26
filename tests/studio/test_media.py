@@ -19,7 +19,12 @@
 
 """What `ffprobe`'s answer says about a file, as Studio reads it."""
 
-from bundle.studio.media import read_probe
+import asyncio
+from datetime import datetime, timezone
+
+import pytest
+
+from bundle.studio.media import describe, read_probe
 
 
 def test_a_probe_reads_display_size_rotation_and_heif_stills():
@@ -53,3 +58,25 @@ def test_a_probe_reads_display_size_rotation_and_heif_stills():
     )
     assert (sniffed.kind, sniffed.media_type) == ("video", "video/mp4")  # a name that says nothing: the bytes decide
     assert read_probe("notes.bin", None).kind == "file" and read_probe("song.mp3", None).kind == "audio"
+
+
+@pytest.mark.parametrize(
+    ("written", "microsecond"),
+    [("2025-07-08T06:00:00-0400", 0), ("2025-07-08T12:00:00.2+02:00", 200_000), ("2025-07-08T10:00:00.1234567Z", 123_456)],
+)
+def test_a_video_capture_time_is_read_in_every_form_cameras_write(written, microsecond):
+    tags = {"com.apple.quicktime.creationdate": written}
+    info = read_probe("clip.mov", {"format": {"tags": tags}, "streams": [{"codec_type": "video", "width": 64, "height": 48}]})
+    assert info.captured_at == datetime(2025, 7, 8, 10, 0, 0, microsecond, tzinfo=timezone.utc)
+
+
+@pytest.mark.parametrize(("name", "dated"), [("large.jpg", True), ("large.png", False)])
+def test_a_photo_past_pillows_pixel_limit_is_still_described(tmp_path, monkeypatch, name, dated):
+    image_module = pytest.importorskip("PIL.Image")
+    exif = image_module.Exif()
+    exif[36867], exif[36881] = "2025:07:08 12:00:00", "+02:00"
+    image_module.new("RGB", (64, 48)).save(tmp_path / name, exif=exif)
+    monkeypatch.setattr(image_module, "MAX_IMAGE_PIXELS", 64)  # stands in for a 200 MP photo and the real limit
+    info = asyncio.run(describe(tmp_path / name, name))
+    assert info.kind == "image"
+    assert info.captured_at == (datetime(2025, 7, 8, 10, tzinfo=timezone.utc) if dated else None)
