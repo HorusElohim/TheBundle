@@ -3,35 +3,41 @@
 // job stream, and its montage playing once it is made. The options and every value come from the server; a pasted
 // share link is sent in a request body and dropped.
 
-import { api, assetUrl, connect, element, keyed } from "./jobs.js";
+import { assetUrl, title } from "./jobs.js";
+import { api, bytes, chip, disclosure, element, follow, keyed, place, plural, projectName, status as say, when } from "./ui.js";
 
-const STAGE_LABEL = { import: "Import", analysis: "Analysis", soundtrack: "Soundtrack", direction: "Direction", render: "Render" };
-const ENGINE_LABEL = { local: "Local AI", conventional: "Deterministic" };
+const STAGE_LABEL = { import: "Import", analysis: "Analyze", soundtrack: "Music", direction: "Edit", render: "Export" };
+const ENGINE_LABEL = { local: "With one AI transition", conventional: "Without AI transitions" };
 const STATE_LABEL = { queued: "Queued", submitted: "Starting", running: "Running", succeeded: "Ready", failed: "Failed", cancelled: "Cancelled", interrupted: "Interrupted" };
 
-function radio(name, value, checked, label, detail = null) {
-  const input = element("input", { type: "radio", name, value, checked });
+function radio(name, value, checked, label, detail = null, figure = null) {
   const text = [element("strong", { textContent: label })];
   if (detail) text.push(element("small", { textContent: detail }));
-  return element("label", { className: "choice" }, [input, element("span", {}, text)]);
+  const children = [element("input", { type: "radio", name, value, checked }), element("span", {}, text)];
+  if (figure) children.splice(1, 0, figure);
+  return element("label", { className: "choice" }, children);
+}
+
+// The frame's shape, drawn: a ratio is easier seen than read.
+function shape(size) {
+  const node = element("i", { className: "shape" });
+  node.style.aspectRatio = `${size.width} / ${size.height}`;
+  node.style[size.width >= size.height ? "width" : "height"] = "1.5rem";
+  return node;
 }
 
 function summary(form, options) {
   const profile = options.profiles[form.elements.profile.value]?.label ?? "—";
-  const engine = ENGINE_LABEL[form.elements.engine.value] ?? form.elements.engine.value;
-  return `${profile} · ${form.elements.duration_s.value}s · ${form.elements.aspect.value} · ${engine} · no cost`;
+  return `${profile}, ${form.elements.duration_s.value} seconds, ${form.elements.aspect.value}. Free.`;
 }
 
-function stageRow(job, stage, index, stopped) {
-  const done = job.checkpoints.find((entry) => entry.stage === stage && entry.state === "done");
-  const current = !done && job.state === "running" && job.progress?.node === stage;
-  const state = done ? "succeeded" : current ? "running" : stage === stopped ? "failed" : "queued";
-  const detail = done ? stageResult(stage, done.result) : current ? progressText(job.progress) : "";
-  const node = element("li", { className: "stage" }, [
-    element("span", { className: "chip", textContent: `${index + 1} · ${STAGE_LABEL[stage]}` }),
-    element("small", { textContent: detail }),
-  ]);
-  node.querySelector(".chip").dataset.state = state;
+const finished = (job, stage) => job.checkpoints.find((entry) => entry.stage === stage && entry.state === "done");
+
+// One mark per stage, so how far a montage got shows at a glance.
+function stageMark(job, stage, stopped) {
+  const current = !finished(job, stage) && job.state === "running" && job.progress?.node === stage;
+  const node = element("li", { textContent: STAGE_LABEL[stage] });
+  node.dataset.state = finished(job, stage) ? "succeeded" : current ? "running" : stage === stopped ? "failed" : "queued";
   return node;
 }
 
@@ -41,51 +47,45 @@ function progressText(progress) {
 }
 
 function stageResult(stage, result) {
-  if (stage === "import") return `${Object.keys(result.media).length} files verified`;
-  if (stage === "analysis") return `${Object.keys(result.jobs).length} analysed${result.left_out.length ? `, ${result.left_out.length} left out` : ""}`;
+  if (stage === "import") return `${Object.keys(result.media).length} files`;
+  if (stage === "analysis") return `${Object.keys(result.jobs).length} analyzed${result.left_out.length ? `, ${result.left_out.length} left out` : ""}`;
   if (stage === "soundtrack") return `${result.name} — ${result.reason}`;
   if (stage === "direction") {
     const shorter = result.fallback ? ` · shortened to ${result.fallback.duration_s} s: ${result.fallback.reason}` : "";
-    return `revision ${result.revision} · ${result.clips} clips${shorter}`;
+    return `${plural(result.clips, "shot")}, version ${result.revision}${shorter}`;
   }
-  const units = result.units ? ` · ${result.units.reused} of ${result.units.total} units reused` : "";
+  const units = result.units ? ` · ${result.units.reused} of ${result.units.total} shots reused` : "";
   const ai = result.generated ? ` · AI transition ${result.generated.status}${result.generated.reason ? ` (${result.generated.reason})` : ""}` : "";
-  return `${result.sha256.slice(0, 12)}…${units}${ai}`;
+  return `Checked and published${units}${ai}`;
 }
 
-function productionRow(job, stages) {
-  const state = element("span", { className: "chip", textContent: STATE_LABEL[job.state] ?? job.state });
-  state.dataset.state = job.state;
-  const head = element("div", { className: "job-head" }, [
-    element("a", { href: `/jobs/${job.id}`, textContent: job.model ?? "Production" }),
-    element("span", { className: "chip", textContent: job.parameters.summary }),
-    state,
-  ]);
-  const done = new Set(job.checkpoints.filter((entry) => entry.state === "done").map((entry) => entry.stage));
-  const stopped = job.state === "failed" ? stages.find((stage) => !done.has(stage)) : null;  // where it failed
-  const children = [head, element("ol", { className: "stages" }, stages.map((stage, index) => stageRow(job, stage, index, stopped)))];
-  if (job.error) children.push(element("p", { className: "status failed", textContent: job.error }));
-  if (job.state === "succeeded") {
-    children.push(element("video", { className: "montage-player", controls: true, preload: "metadata", playsInline: true, src: assetUrl(job, 0) }));
-    children.push(element("p", { className: "hint" }, [
-      element("a", { href: assetUrl(job, 0, true), textContent: "Download the MP4" }),
-      " · ",
-      element("a", { href: assetUrl(job, 1), textContent: "render.json (provenance)" }),
-      " · ",
-      element("a", { href: `/montage/${job.parameters.project}`, textContent: "Open the project" }),
-    ]));
+function productionCard(job, stages) {
+  const stopped = job.state === "failed" ? stages.find((stage) => !finished(job, stage)) : null; // where it failed
+  const video = job.state === "succeeded" && job.assets.length > 0;
+  const project = `/montage/${job.parameters.project}`;
+  const screen = video
+    ? element("video", { className: "screen", controls: true, preload: "metadata", playsInline: true, src: assetUrl(job, 0) })
+    : element("span", { className: "screen icon" });
+  if (!video) screen.dataset.icon = "video";
+  const body = [
+    element("div", { className: "production-head" }, [element("h3", {}, [element("a", { href: `/jobs/${job.id}`, textContent: title(job) })]), chip(STATE_LABEL[job.state] ?? job.state, job.state)]),
+    element("p", { className: "hint", textContent: `${job.parameters.summary} · ${when(job.created_at)}` }),
+  ];
+  if (!video) body.push(element("ol", { className: "stages" }, stages.map((stage) => stageMark(job, stage, stopped))));
+  if (job.state === "running") body.push(element("p", { className: "status", textContent: progressText(job.progress) }));
+  if (job.error) body.push(element("p", { className: "row-error", textContent: job.error, title: job.error }));
+  const actions = [element("a", { className: "button", href: project, textContent: "Open project" })];
+  if (video) actions.unshift(element("a", { className: "button", href: assetUrl(job, 0, true), textContent: `Download · ${bytes(job.assets[0].size)}` }));
+  body.push(element("div", { className: "actions" }, actions));
+  const done = stages.filter((stage) => finished(job, stage));
+  if (done.length) {
+    const lines = done.map((stage) => element("div", {}, [element("dt", { textContent: STAGE_LABEL[stage] }), element("dd", { textContent: stageResult(stage, finished(job, stage).result) })]));
+    const provenance = video ? [element("a", { href: assetUrl(job, 1), textContent: "Full record (render.json)" })] : [];
+    body.push(disclosure(`production-${job.id}`, "What each step did", [element("dl", { className: "facts" }, lines), ...provenance]));
   }
-  return element("li", { className: "job production" }, children);
-}
-
-// Swap only the rows that changed, in place: a row moved or re-inserted would pause its player.
-function place(list, nodes) {
-  const current = [...list.children];
-  if (current.length !== nodes.length || current.some((node, index) => node !== nodes[index] && nodes.includes(node))) {
-    list.replaceChildren(...nodes);
-    return;
-  }
-  nodes.forEach((node, index) => node !== current[index] && current[index].replaceWith(node));
+  const node = element("li", { className: "production" }, [screen, element("div", { className: "production-body" }, body)]);
+  node.dataset.state = job.state;
+  return node;
 }
 
 async function initProduction(root) {
@@ -101,7 +101,7 @@ async function initProduction(root) {
     ...options.durations.map((d) => radio("duration_s", String(d), d === defaults.duration_s, `${d} s`)),
   );
   root.querySelector("[data-aspects]").replaceChildren(
-    ...Object.entries(options.aspects).map(([name, size]) => radio("aspect", name, name === defaults.aspect, name, `${size.width}×${size.height}`)),
+    ...Object.entries(options.aspects).map(([name, size]) => radio("aspect", name, name === defaults.aspect, name, null, shape(size))),
   );
   root.querySelector("[data-engines]").replaceChildren(
     ...Object.entries(options.engines).map(([name, text]) => radio("engine", name, name === defaults.engine, ENGINE_LABEL[name] ?? name, text)),
@@ -113,21 +113,26 @@ async function initProduction(root) {
 
   const overview = await api("/api/montage");
   const choice = root.querySelector("[data-project-choice]");
-  for (const project of overview.projects) choice.append(element("option", { value: project.id, textContent: project.name || project.id.slice(0, 8) }));
+  for (const project of overview.projects) choice.append(element("option", { value: project.id, textContent: projectName(project) }));
+  choice.value = new URLSearchParams(location.search).get("project") ?? ""; // "Make a montage" on a project's page
+  if (choice.selectedIndex < 0) choice.value = "";
 
   const productions = new Map();
   const rows = new Map();
   function render() {
     const ordered = [...productions.values()].sort((a, b) => b.created_at.localeCompare(a.created_at));
-    place(list, keyed(rows, ordered, (job) => productionRow(job, options.stages)));
+    place(list, keyed(rows, ordered, (job) => productionCard(job, options.stages)));
     root.querySelector("[data-productions-empty]").hidden = ordered.length > 0;
   }
-  for (const job of await api("/api/jobs")) if (job.provider === "production") productions.set(job.id, job);
-  render();
-  connect((job) => {
+  follow("/ws/jobs", (job) => {
     if (job.provider !== "production") return;
     productions.set(job.id, job);
     render();
+  }, {
+    async onOpen() {
+      for (const job of await api("/api/jobs?provider=production&limit=500")) productions.set(job.id, job);
+      render();
+    },
   });
 
   form.addEventListener("submit", async (event) => {
@@ -143,17 +148,15 @@ async function initProduction(root) {
       engine: fields.engine.value,
       soundtrack_link: fields.soundtrack_link.value.trim() || null,
     };
-    status.classList.remove("failed");
-    status.textContent = "Starting the production…";
+    say(status, "Starting…");
     try {
       const job = await api("/api/montage/productions", { method: "POST", body: JSON.stringify(body) });
       fields.link.value = "";
       productions.set(job.id, job);
       render();
-      status.textContent = `Producing ${job.parameters.summary}: follow it below.`;
+      say(status, "Started. Follow it under Your montages.");
     } catch (error) {
-      status.classList.add("failed");
-      status.textContent = error.message;
+      say(status, error.message, true);
     }
   });
 }

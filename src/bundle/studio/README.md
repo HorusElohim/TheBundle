@@ -14,13 +14,16 @@ Install `thebundle[studio]` on the GPU host and start the site:
 bundle website site start studio --host 127.0.0.1 --port 8100
 ```
 
-Every page is reached from Studio's navigation bar: **Dashboard** (`/`: telemetry and the recent jobs),
-**Montage** (`/montage`: Portalis share links imported to this host, each a project with its media library),
-**Workflows** (`/workflows`: choose the provider, ComfyUI's library with upload and a run page per workflow, or the
-curated Higgsfield models with a run page each), **Models** (`/models`: the catalog with each model's state, license
-and workflows, **Install**, and the model files on disk the catalog does not know), **Jobs** (`/jobs`: every job, live, filterable by state; each opens its
-detail page with the result player, and the approval of a paid job), **Budget** (`/budget`: the paid-generation switch,
-the caps, spend and the ledger) and **ComfyUI** (`/comfy/`).
+Every page is reached from Studio's navigation: **Home** (`/`: where to start, the jobs under way, the latest results
+and this host's telemetry), **Montage** (`/montage`: make a montage from a Portalis share link; each link is a project
+whose page goes step by step, Files, Scenes, Best moments, Edit, Video), **Storyboards** (`/storyboards`),
+**Workflows** (`/workflows`: ComfyUI's library with a run page per workflow, or the curated paid Higgsfield models),
+**Jobs** (`/jobs`: every job by day, live, by state and type, with a project's file analyses folded into one entry; each
+opens its page with the result, and the approval of a paid job), **Models** (`/models`: the catalog with each model's
+state, license and workflows, **Install**, and the files on disk the catalog does not know), **Budget** (`/budget`: the
+paid-generation switch, the caps, spend and the ledger) and **ComfyUI** (`/comfy/`). What only some readers need
+(measurements, provenance, raw JSON) is on the same page in closed details. The pages' shared code is `static/ui.js`;
+the typeface, Instrument Sans, is served from `static/` under the SIL Open Font License.
 `/ws/telemetry` streams a `StudioSnapshot` JSON each time a source changes; `/api/status` returns one snapshot in
 which every source has answered, for scripts.
 
@@ -93,7 +96,7 @@ loads it, with the license's notes and excluded regions. What a license allows t
 `verified` once its SHA-256 matched, `unverified` while its size matches but it was not hashed yet, `mismatch` when
 its size or hash differ, `missing` when absent; any other model file (by ComfyUI's model extensions) is `unknown` and
 listed under *Not in the catalog*. Hashes are kept in `<data>/model-hashes.json` by path, size and mtime, so a file
-is hashed once: when Studio starts it verifies the unverified files in the background, and **Verify unverified files**
+is hashed once: when Studio starts it verifies the unverified files in the background, and **Check unchecked files**
 on the Models page does it again after the owner copies files in. A page load never hashes.
 
 **Installs are jobs** with provider `download`, on the same lifecycle and store as every other job, one download at a
@@ -107,7 +110,7 @@ it stopped.
 
 **Workflow requirements.** The model files a workflow loads are the model-file inputs of its API prompt, with the
 folder its editor graph declares in `properties.models` when it does. The workflow page lists each one as installed,
-missing (with **Install missing** for catalogued ones) or not in the catalog, and **Run** is refused (`409`, naming
+missing (with **Install missing models** for catalogued ones) or not in the catalog, and **Run** is refused (`409`, naming
 each missing file) until every one is on disk.
 
 ## Jobs
@@ -126,13 +129,13 @@ times, ComfyUI's error text, and its outputs.
   a download shows its bytes. The end state comes from ComfyUI's history.
 - **Jobs queued in ComfyUI itself**: Studio follows ComfyUI's queue for as long as it runs. Each prompt another client
   queued (ComfyUI's own page, a script) becomes a Studio job from `comfyui`, with the prompt and the editor graph it
-  was queued with, so its run, progress and outputs show on the Dashboard and the Jobs pages like any other job's. It
+  was queued with, so its run, progress and outputs show on Home and the Jobs page like any other job's. It
   is never queued again: Studio only reads ComfyUI's queue and history.
 - **Reconciliation**: when Studio starts, each time it reconnects to ComfyUI, and each time ComfyUI announces a queue
   change, every unfinished job is checked
   against ComfyUI's queue and `/history/{prompt_id}`. A job ComfyUI finished takes ComfyUI's state; a job ComfyUI no
   longer knows (it restarted) becomes `interrupted`; a job Studio never handed over becomes `interrupted` too.
-  Nothing is resubmitted: **Re-run** is an explicit action, and draws new seeds only where `-1` was asked.
+  Nothing is resubmitted: **Run again** is an explicit action, and draws new seeds only where `-1` was asked.
 - **Outputs are never copied**: a succeeded job references each file where ComfyUI wrote it under the output
   folder (relative path, size, SHA-256, media type) and Studio serves it from there. Paths resolve strictly inside
   the output folder, symbolic links included.
@@ -142,7 +145,7 @@ times, ComfyUI's error text, and its outputs.
 | `GET /api/workflows`, `GET /api/workflows/{name}` | The library; one workflow with its API prompt and detected inputs |
 | `PUT /api/workflows/{name}` | Store `{"api": ..., "graph": ...}`; `422` with the export hint for an editor-only file |
 | `POST /api/jobs` | Run `{"workflow": name, "values": {"<node>/<input>": value}}`, or an edited `"prompt"`; `201` with the job. `{"provider": "higgsfield", "model": slug, "values": {...}}` creates a paid job awaiting approval at Higgsfield's estimate (`503` not configured, `422` refused inputs). `{"provider": "download", "model": "<catalog id>"}` installs a catalog entry (`409` already installed or installing). A workflow that loads a missing model is refused with `409` |
-| `GET /api/jobs?state=...` | Newest first, optionally by state |
+| `GET /api/jobs?state=...&provider=...` | Newest first, optionally of the given states and providers (each repeatable) |
 | `GET /api/jobs/{id}` | The job, with the submitted prompt |
 | `POST /api/jobs/{id}/cancel` | Drops a queued job from ComfyUI's queue; interrupts a running one, which ends `cancelled`. A paid job is cancelled before approval or while Higgsfield has it queued; once Higgsfield started it, `409` |
 | `POST /api/jobs/{id}/estimate` | Asks Higgsfield again for the price of a job awaiting approval |
@@ -169,12 +172,12 @@ page); saving checks the inputs against the workflow, so a wrong value is refuse
 it runs. Boards live in `storyboards.sqlite3` next to the job store, one row per board with its shots in their
 explicit order; a re-order names every shot exactly once (`409` otherwise), and a refused edit writes nothing.
 
-Nothing runs until the operator presses **Submit** on a shot: the card saves the shot, then submits what was stored
+Nothing runs until the operator presses **Run shot** on a shot: the card saves the shot, then submits what was stored
 through the job service, as any workflow run (models checked, seeds of `-1` drawn, same-origin only, ComfyUI on this
 host; storyboards never create paid jobs). The job names its shot (`shot`) from its first write, so a shot's attempts
 are exactly the jobs that name it, with their live state and progress from the job stream, their errors and their
-outputs. **Retry** submits the shot again as a new attempt: earlier attempts and their results stay, each opened
-directly from the shot (the job's asset route) or from its job page. **Re-run** on a job page is another attempt of
+outputs. **Run again** submits the shot again as a new attempt: earlier attempts and their results stay, each opened
+directly from the shot (the job's asset route) or from its job page. **Run again** on a job page is another attempt of
 the same shot. Removing a shot takes it off the board; its jobs stay on the Jobs page.
 
 | Route | Answer |
@@ -191,7 +194,7 @@ the same shot. Removing a shot takes it off the board; its jobs stay on the Jobs
 
 The **Montage** page imports media shared with [Portalis](https://portalis.live) into a project on this host. Paste a
 Portalis share link: Studio's Portalis receiver opens it and lists the collection's files, and nothing is downloaded
-until **Import** on the project page. Each file joins the project's library once the receiver reports every piece of it
+until **Import files** on the project page. Each file joins the project's library once the receiver reports every piece of it
 verified; until then its tile shows the verified bytes, and the project its transfer rate. A library tile shows the
 file's preview and facts (size, media type, displayed size, duration) and opens the original in a player.
 
@@ -259,8 +262,8 @@ senders (the backend's `python_test_seeder` fixture) when `PORTALIS_TEST_SEEDER`
 
 ### Analysis
 
-**Analyze** on a project page runs one `analysis` job per verified video, still or sound file, in Studio's job runtime
-(the Jobs page shows each, with its stage, its manifest and proxy as outputs, Cancel and Re-run), one at a time and with
+**Analyze files** on a project page runs one `analysis` job per verified video, still or sound file, in Studio's job runtime
+(the Jobs page shows each, with its stage, its manifest and proxy as outputs, Cancel and Run again), one at a time and with
 FFmpeg at a lower CPU priority and `threads` threads. The project page then lists each file's scenes: its keyframe, the
 range of the file's own time it covers, its measurements and its description; **Play** plays exactly that range, from
 the video's proxy (H.264, upright, on the original's clock, so an HEVC original plays in any browser). Times are seconds from the start of the source as a player presents it; `start_s` maps them back to the
@@ -281,7 +284,7 @@ container's timestamps.
 
 Each stage's file lands in `<data>/analysis/<sha256>/` under a key over its version, the configuration it reads, the
 FFmpeg/NumPy versions, the keys of the stages it reads and, for semantics, the model, its catalog digest and the
-ComfyUI version. A stage whose file exists is never run again, so Re-run after a restart recomputes nothing, a
+ComfyUI version. A stage whose file exists is never run again, so Run again after a restart recomputes nothing, a
 stopped job resumes at its first missing stage, and changing a project, a profile or a soundtrack reuses everything.
 A source analysed before a stage existed gains only that stage's file (and a new manifest) when its analysis is run
 again.
@@ -289,7 +292,7 @@ Originals are only read; keyframes are uploaded to ComfyUI's input folder under 
 conditioning ComfyUI saves for an embedding is read and removed. No model is downloaded: without the model in ComfyUI,
 or with ComfyUI down or answering in a form Studio cannot read, the manifest lists descriptions as unavailable with the
 reason, and the next run fills them. Any other error ends the job `failed` with its type and message (never left
-`running`), and Re-run starts again from the stages already on disk.
+`running`), and Run again starts again from the stages already on disk.
 
 The project manifest (`version` 1) lists every verified file by `media_id` and `sha256` with its state (`succeeded`,
 `failed` with the tool's error, or `unsupported` for a file with no picture or sound), probe, orientation, scenes
@@ -337,7 +340,7 @@ unusable pick.
 
 ### Timeline
 
-**Direct** on a project page (`POST /api/montage/projects/{id}/timeline` with `{"soundtrack": <media id>, "target":
+**Make the edit** on a project page (`POST /api/montage/projects/{id}/timeline` with `{"soundtrack": <media id>, "target":
 {"width": 1080, "height": 1920, "fps": 30, "duration_s": 30}, "title": "Summer Fest"}`, those being the defaults but
 the optional title of one to six words) plans a montage of the ranked
 moments cut to one of the project's sound files, and keeps it as the project's next revision (`201`). The same ranking,
@@ -418,7 +421,7 @@ new ranking or timeline decision version makes a new plan without invalidating t
 
 ### Render
 
-**Render preview** and **Render final** on a project page (`POST /api/montage/projects/{id}/renders` with `{"revision":
+**Quick preview** and **Export full quality** on a project page (`POST /api/montage/projects/{id}/renders` with `{"revision":
 <n>, "profile": "preview" | "final", "acceleration": "auto" | "cpu", "grade": {...}, "transition": {...}}`) make one
 saved v2 or v3 revision into an MP4 as a `render` job in Studio's job runtime (`202` with the job; the same request while it
 is unfinished is that job). `GET …/renders` lists the project's renders; the job's assets are the MP4 and its
@@ -455,12 +458,12 @@ resume on the next start from its verified units; an interrupted unit starts ove
 Originals are only read.
 
 **A representative flow**, with the production entry points only: paste a Portalis share link on the Montage page,
-**Import**, **Analyze**, **Direct** a soundtrack at 9:16 for 30 s (with a title, if wanted), then **Render preview** and **Render final**; or
+**Import files**, **Analyze files**, **Make the edit** to a soundtrack at 9:16 for 30 s (with a title, if wanted), then **Quick preview** and **Export full quality**; or
 `POST /api/montage/links`, `…/import`, `…/analyze`, `…/timeline`, then `…/renders` for each profile.
 
 ### Local generated transition
 
-In **Render → Transition → Local AI**, Studio may replace 25 picture frames around **one** cut at 30 fps. It chooses
+In **Video → Between shots → One AI transition**, Studio may replace 25 picture frames around **one** cut at 30 fps. It chooses
 an eligible pair of video shots from the saved timeline (different sources first, then a downbeat, then room for
 both shots). It works from the exact reframed and graded endpoint frames of the conventional render. The plan,
 originals, cut timestamps and audio never change. The normal cut is the fallback.
@@ -486,7 +489,7 @@ An unusable event timestamp is treated as missing metadata; it does not change t
 
 ### One-click production
 
-**Produce** on the Montage page takes one Portalis share link (or a project already open) and five choices, and makes
+**Make montage** on the Montage page takes one Portalis share link (or a project already open) and five choices, and makes
 the finished montage with no further step: `POST /api/montage/productions` with `{"link": ..., "profile":
 "festival", "duration_s": 30, "aspect": "9:16", "engine": "local", "soundtrack": "auto", "output": "final"}` answers
 `202` with one `production` job in Studio's job runtime (the same request while it is unfinished is that job). The
@@ -505,10 +508,10 @@ productions, newest first.
 Each checkpoint is written on the job itself, with its key over the stage's version and what it read. When Studio
 stops, the production stays `running`; on the next start it resumes after its last checkpoint, and a render it had
 started resumes from its verified units as that same job, so a restart repeats no finished stage and makes no second
-job or export. **Produce** again with another profile, length or frame reuses every analysis (no analysis job runs),
+job or export. **Make montage** again with another profile, length or frame reuses every analysis (no analysis job runs),
 plans a new revision and renders it; the same request again finds the render it made. The production's assets are its
 render's MP4 and `render.json`, so the result is reproducible from that provenance. **Cancel** stops it and its
-render; Re-run from the Jobs page is refused, because Produce already resumes from what is done.
+render; the job page offers no Run again (the API refuses it), because Produce already resumes from what is done.
 
 | Profile | Cutting | Look |
 |---|---|---|

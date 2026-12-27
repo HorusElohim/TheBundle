@@ -21,7 +21,7 @@
 
 import json
 from decimal import Decimal
-from typing import Any
+from typing import Any, get_args
 
 from fastapi import Depends, Query, Request, WebSocket
 from fastapi.responses import FileResponse, HTMLResponse
@@ -36,7 +36,8 @@ from .origin import refuse_cross_site, same_origin
 from .stream import stream
 
 page = PageModule(__file__, "Jobs", slug="jobs")
-STATES = [*TRANSITIONS, *sorted(FINAL_STATES)]
+STATES = {*TRANSITIONS, *FINAL_STATES}
+PROVIDERS = set(get_args(Provider))
 guarded = [Depends(refuse_cross_site)]
 
 
@@ -78,7 +79,7 @@ def detail(service: JobService, job_id: str) -> dict[str, Any]:
 
 @page.router.get("/jobs", response_class=HTMLResponse)
 async def jobs_page(request: Request) -> HTMLResponse:
-    context = base_context(request, {"active": "jobs", "states": STATES})
+    context = base_context(request, {"active": "jobs"})
     return page.templates.TemplateResponse(request, "jobs.html", context)
 
 
@@ -90,9 +91,16 @@ async def job_page(request: Request, job_id: str) -> HTMLResponse:
 
 
 @page.router.get("/api/jobs", dependencies=guarded)
-async def list_jobs(request: Request, state: list[str] = Query(default=[]), limit: int = Query(100, ge=1, le=500)):
+async def list_jobs(
+    request: Request,
+    state: list[str] = Query(default=[]),
+    provider: list[str] = Query(default=[]),
+    limit: int = Query(100, ge=1, le=500),
+):
+    """The newest jobs, of any of the given states and providers."""
     service = jobs(request)
-    return [service.view(job) for job in service.store.recent(set(state) & set(STATES) or None, limit)]
+    found = service.store.recent(set(state) & STATES or None, limit, set(provider) & PROVIDERS or None)
+    return [service.view(job) for job in found]
 
 
 @page.router.post("/api/jobs", status_code=201, dependencies=guarded)

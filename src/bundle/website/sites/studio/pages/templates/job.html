@@ -7,25 +7,23 @@
   <main class="page" data-job="{{ job_id }}">
     <div class="page-head">
       <div>
-        <p class="eyebrow"><a href="/jobs">Jobs</a></p>
+        <a class="back" href="/jobs">Jobs</a>
         <h1 data-field="workflow">—</h1>
-        <p class="sub"><span class="chip" data-field="state">—</span><span data-field="progress"></span></p>
-        <div class="job-bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" data-progress-bar hidden><span></span></div>
+        <p class="sub"><span class="chip" data-field="state">—</span><span data-field="type"></span><span data-field="progress"></span></p>
+        <div class="job-bar" role="progressbar" aria-label="Progress" aria-valuemin="0" aria-valuemax="100" data-progress-bar hidden><span></span></div>
       </div>
       <div class="actions">
-        <button type="button" data-action="rerun">Re-run</button>
-        <button type="button" data-action="cancel" disabled>Cancel</button>
+        <a class="button" data-project-link hidden>Open project</a>
         <button type="button" data-action="open" disabled>Open in ComfyUI</button>
+        <button type="button" data-action="rerun">Run again</button>
+        <button type="button" data-action="cancel" disabled>Cancel</button>
       </div>
     </div>
-    <p class="error" data-field="error" hidden></p>
+    <p class="error" data-field="error" role="alert" hidden></p>
     <p class="notice" data-notice role="status" hidden></p>
 
     <section class="card approval" data-approval aria-labelledby="approval-title" hidden>
-      <div class="card-head">
-        <div><p class="eyebrow">Paid · Higgsfield</p><h2 id="approval-title">Approve this job</h2></div>
-        <span class="figure"><strong data-field="estimate">—</strong><small>estimate</small></span>
-      </div>
+      <div class="card-head"><h2 id="approval-title">Approve this paid job?</h2><span class="figure"><strong data-field="estimate">—</strong><small>estimate</small></span></div>
       <dl class="facts">
         <div><dt>Estimated</dt><dd data-field="estimated_at">—</dd></div>
         <div><dt>Left for one job</dt><dd data-field="left_per_job">—</dd></div>
@@ -37,42 +35,42 @@
       <div class="actions">
         <button type="button" class="primary" data-action="approve" disabled>Approve and spend —</button>
         <button type="button" data-action="estimate">Estimate again</button>
-        <a class="more" href="/budget">Budget</a>
+        <a href="/budget">Change limits</a>
       </div>
     </section>
 
-    <div class="detail-grid">
-      <section class="card media" aria-labelledby="result-title">
-        <div class="card-head"><div><p class="eyebrow">Output</p><h2 id="result-title">Result</h2></div></div>
+    <div class="with-aside">
+      <section class="block" aria-label="Result">
         <div class="players" data-media></div>
-        <p class="hint" data-media-empty>The result appears here when the job succeeds.</p>
+        <p class="hint well" data-media-empty>The result appears here when the job is done.</p>
       </section>
 
-      <section class="card" aria-labelledby="facts-title">
-        <div class="card-head"><div><p class="eyebrow">Job</p><h2 id="facts-title">Details</h2></div></div>
-        <dl class="facts">
-          <div><dt>Job</dt><dd data-field="id">—</dd></div>
-          <div><dt>Provider</dt><dd data-field="provider">—</dd></div>
-          <div><dt data-field="provider_job_label">Provider request</dt><dd data-field="provider_job_id">—</dd></div>
-          <div data-paid hidden><dt>Model</dt><dd data-field="model">—</dd></div>
-          <div data-paid hidden><dt>Charge</dt><dd data-field="charge">—</dd></div>
-          <div><dt>Created</dt><dd data-field="created_at">—</dd></div>
-          <div><dt>Submitted</dt><dd data-field="submitted_at">—</dd></div>
-          <div><dt>Started</dt><dd data-field="started_at">—</dd></div>
-          <div><dt>Finished</dt><dd data-field="finished_at">—</dd></div>
-          <div><dt>Runtime</dt><dd data-field="runtime">—</dd></div>
-        </dl>
-      </section>
-
-      <section class="card params" aria-labelledby="params-title">
-        <div class="card-head"><div><p class="eyebrow">Request</p><h2 id="params-title">Parameters</h2></div></div>
-        <dl class="facts" data-parameters></dl>
-      </section>
-
-      <section class="card prompt" aria-labelledby="prompt-title">
-        <div class="card-head"><div><p class="eyebrow">Submitted</p><h2 id="prompt-title">API prompt</h2></div></div>
-        <details><summary data-field="prompt_label">Show the JSON sent to the provider</summary><pre data-prompt></pre></details>
-      </section>
+      <aside class="stack">
+        <section class="card" aria-labelledby="params-title">
+          <h2 id="params-title">Settings used</h2>
+          <dl class="facts" data-parameters></dl>
+        </section>
+        <section class="card" aria-labelledby="facts-title">
+          <h2 id="facts-title">Details</h2>
+          <dl class="facts">
+            <div><dt>Created</dt><dd data-field="created_at">—</dd></div>
+            <div><dt>Started</dt><dd data-field="started_at">—</dd></div>
+            <div><dt>Finished</dt><dd data-field="finished_at">—</dd></div>
+            <div><dt>Took</dt><dd data-field="runtime">—</dd></div>
+            <div data-paid hidden><dt>Model</dt><dd data-field="model">—</dd></div>
+            <div data-paid hidden><dt>Charge</dt><dd data-field="charge">—</dd></div>
+          </dl>
+          <details class="more"><summary>Technical details</summary>
+            <dl class="facts">
+              <div><dt>Job</dt><dd data-field="id">—</dd></div>
+              <div><dt>Provider</dt><dd data-field="provider">—</dd></div>
+              <div><dt data-field="provider_job_label">Provider request</dt><dd data-field="provider_job_id">—</dd></div>
+              <div><dt>Submitted</dt><dd data-field="submitted_at">—</dd></div>
+            </dl>
+          </details>
+          <details class="more prompt"><summary data-field="prompt_label">Show the JSON sent to the provider</summary><pre data-prompt></pre></details>
+        </section>
+      </aside>
     </div>
   </main>
 {% endblock %}

@@ -2,16 +2,11 @@
 // one library workflow with its own inputs, only when the operator submits it, as a job of the job service. Every
 // attempt stays with its shot, with its live state and its result.
 
-import { api, assetUrl, connect, element, jobRow } from "./jobs.js";
-import { field, formValues } from "./workflows.js";
+import { assetUrl, jobRow } from "./jobs.js";
+import { api, element, follow, plural, status, when, workflowTitle } from "./ui.js";
+import { field, fieldGroups, formValues } from "./workflows.js";
 
-function status(node, text, failed = false) {
-  node.textContent = text;
-  node.classList.toggle("failed", failed);
-}
-
-const plural = (count, word) => `${count} ${word}${count === 1 ? "" : "s"}`;
-const changed = (iso) => `changed ${new Date(iso).toLocaleString()}`;
+const changed = (iso) => `changed ${when(iso)}`;
 
 // The list of boards, and a new one
 
@@ -23,7 +18,6 @@ async function initList(list) {
         element("a", { className: "workflow-card", href: `/storyboards/${board.id}` }, [
           element("strong", { textContent: board.name }),
           element("small", { textContent: `${plural(board.shots, "shot")} · ${changed(board.updated_at)}` }),
-          element("span", { className: "open", textContent: "Open" }),
         ]),
       ]),
     ),
@@ -72,7 +66,7 @@ function attemptItem(job, number) {
   const results = job.state === "succeeded" ? job.assets.flatMap((asset, index) => (asset.size == null ? [] : [[asset, index]])) : [];
   const links = results.map(([asset, index]) =>
     element("a", {
-      className: "open",
+      className: "button",
       href: assetUrl(job, index),
       target: "_blank",
       rel: "noopener",
@@ -119,16 +113,16 @@ async function initBoard(root) {
   function shotCard(shot) {
     const node = element("li", { className: "card shot" });
     node.dataset.shot = shot.id;
-    const number = element("p", { className: "eyebrow" });
+    const number = element("p", { className: "shot-number" });
     const heading = element("h2");
-    const up = element("button", { type: "button", textContent: "↑ Earlier" });
-    const down = element("button", { type: "button", textContent: "↓ Later" });
+    const up = element("button", { type: "button", textContent: "↑", title: "Move earlier", ariaLabel: "Move earlier" });
+    const down = element("button", { type: "button", textContent: "↓", title: "Move later", ariaLabel: "Move later" });
     const remove = element("button", { type: "button", textContent: "Remove" });
     const title = element("input", { name: "title", maxLength: 200, autocomplete: "off" });
     const notes = element("textarea", { name: "notes", rows: 2 });
     const picker = element("select", { name: "workflow" }, [
       element("option", { value: "", textContent: "Choose a workflow" }),
-      ...library.map((name) => element("option", { value: name, textContent: name })),
+      ...library.map((name) => element("option", { value: name, textContent: workflowTitle(name), title: name })),
     ]);
     if (shot.workflow && !library.includes(shot.workflow)) {
       picker.append(element("option", { value: shot.workflow, textContent: `${shot.workflow} (not in the library)` }));
@@ -137,7 +131,7 @@ async function initBoard(root) {
     const submit = element("button", { type: "button", className: "primary" });
     const out = element("p", { className: "status", role: "status" });
     const attempts = element("ol", { className: "job-list attempts" });
-    const none = element("p", { className: "hint", textContent: "No attempts yet: Submit runs this shot as a job." });
+    const none = element("p", { className: "hint", textContent: "Press Run shot and the result appears here." });
     const form = element("form", { className: "form" }, [
       element("label", { textContent: "Title" }, [title]),
       element("label", { textContent: "Notes" }, [notes]),
@@ -152,7 +146,7 @@ async function initBoard(root) {
         element("div", { className: "actions" }, [up, down, remove]),
       ]),
       form,
-      element("section", { className: "shot-attempts" }, [element("p", { className: "eyebrow", textContent: "Attempts" }), attempts, none]),
+      element("section", { className: "shot-attempts" }, [attempts, none]),
     );
 
     async function showInputs(name, values) {
@@ -161,7 +155,7 @@ async function initBoard(root) {
       try {
         const { controls } = await workflow(name);
         if (picker.value !== name) return; // another workflow was chosen meanwhile
-        inputs.replaceChildren(...controls.map((control) => shotField(shot.id, control, values)));
+        inputs.replaceChildren(...fieldGroups(controls, (control) => shotField(shot.id, control, values), false));
         if (!controls.length) inputs.append(element("p", { className: "hint", textContent: "This workflow has no detected inputs." }));
       } catch (error) {
         status(out, error.message, true);
@@ -185,11 +179,11 @@ async function initBoard(root) {
     // What runs is what the card shows: the shot is saved first, then submitted from what was stored.
     submit.addEventListener("click", async () => {
       submit.disabled = true;
-      status(out, "Saving and submitting…");
+      status(out, "Starting…");
       try {
         await save();
         const job = await call(`/shots/${shot.id}/jobs`, "POST");
-        status(out, job.state === "failed" ? job.error : `Submitted as job ${job.id.slice(0, 8)}.`, job.state === "failed");
+        status(out, job.state === "failed" ? job.error : "Started.", job.state === "failed");
         apply(await call("", "GET"));
       } catch (error) {
         status(out, error.message, true);
@@ -233,7 +227,7 @@ async function initBoard(root) {
       });
       attempts.replaceChildren(...rows.reverse());
       none.hidden = list.length > 0;
-      submit.textContent = list.length ? "Retry" : "Submit";
+      submit.textContent = list.length ? "Run again" : "Run shot";
     }
 
     title.value = shot.title;
@@ -277,7 +271,7 @@ async function initBoard(root) {
 
   apply(await call("", "GET"));
   // Each attempt's state and progress, live: the job stream carries every job, each naming its shot.
-  connect((job) => {
+  follow("/ws/jobs", (job) => {
     const shot = board.shots.find((item) => item.id === job.shot);
     if (!shot) return;
     const at = shot.attempts.findIndex((item) => item.id === job.id);

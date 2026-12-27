@@ -4,31 +4,14 @@
 
 import { install, licenseFlag } from "./models.js";
 
-const DASH = "—";
+import { DASH, api, chip, element, plural, status, workflowKind, workflowTitle } from "./ui.js";
+
 const REQUIREMENT = {
   installed: "Installed",
-  missing: "Missing · in the catalog",
-  mismatch: "File differs from the catalog",
-  not_in_catalog: "Missing · not in the catalog",
+  missing: "Not installed",
+  mismatch: "Different file on disk",
+  not_in_catalog: "Not installed, not in the catalog",
 };
-
-async function api(path, options = {}) {
-  const response = await fetch(path, { headers: { "Content-Type": "application/json" }, ...options });
-  const body = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(body.detail ?? `${response.status} ${response.statusText}`);
-  return body;
-}
-
-function element(tag, properties = {}, children = []) {
-  const node = Object.assign(document.createElement(tag), properties);
-  node.append(...children);
-  return node;
-}
-
-function status(node, text, failed = false) {
-  node.textContent = text;
-  node.classList.toggle("failed", failed);
-}
 
 const stem = (filename) => filename.replace(/\.api\.json$|\.json$/i, "").replace(/[^A-Za-z0-9._-]+/g, "-").slice(0, 80);
 
@@ -41,6 +24,12 @@ async function readJson(file) {
   }
 }
 
+function symbol(kind) {
+  const node = element("span", { className: "icon" });
+  node.dataset.icon = kind;
+  return node;
+}
+
 // Library
 
 async function initLibrary(list) {
@@ -50,11 +39,9 @@ async function initLibrary(list) {
     ...workflows.map((workflow) =>
       element("li", {}, [
         element("a", { className: "workflow-card", href: `/workflows/${encodeURIComponent(workflow.name)}` }, [
-          element("strong", { textContent: workflow.name }),
-          element("small", {
-            textContent: `${workflow.nodes} nodes · ${workflow.controls} inputs · ${workflow.has_graph ? "editor graph" : "no editor graph"}`,
-          }),
-          element("span", { className: "open", textContent: "Open" }),
+          symbol(workflowKind(workflow.name)),
+          element("strong", { textContent: workflowTitle(workflow.name) }),
+          element("small", { textContent: `${plural(workflow.controls, "setting")} · ${workflow.name}` }),
         ]),
       ]),
     ),
@@ -98,17 +85,29 @@ export function field(control) {
     input = element("input", { type: "number", step: control.kind === "float" ? "any" : "1" });
     if (control.kind === "seed") input.min = "-1";
   }
-  Object.assign(input, { id, name: control.key, required: true });
+  Object.assign(input, { id, name: control.key, required: true, title: control.key });
   input.dataset.kind = control.kind;
   input.dataset.default = JSON.stringify(control.default);
   input.value = control.default;
-  const hint = control.kind === "seed" ? element("button", { type: "button", className: "link", textContent: "Random (−1)" }) : "";
+  const hint = control.kind === "seed" ? element("button", { type: "button", className: "link", textContent: "Use a random one" }) : "";
   if (hint) hint.addEventListener("click", () => (input.value = "-1"));
   return element("div", { className: `field ${control.kind}` }, [
     element("label", { htmlFor: id, textContent: control.label }),
     input,
-    element("small", {}, [control.key, hint ? " · " : "", hint]),
+    ...(hint ? [hint] : []),
   ]);
+}
+
+// What to make first; how to make it (sizes, seeds, file names) in details of its own.
+export function fieldGroups(controls, build, open) {
+  const texts = controls.filter((control) => control.kind === "text");
+  const others = controls.filter((control) => control.kind !== "text");
+  if (!texts.length || !others.length) return controls.map(build);
+  const details = element("details", { className: "more", open }, [
+    element("summary", { textContent: "Size, seed and other settings" }),
+    element("div", { className: "fields" }, others.map(build)),
+  ]);
+  return [...texts.map(build), details];
 }
 
 export function formValues(form) {
@@ -124,11 +123,13 @@ function renderRequirements(root, requirements, form) {
   const card = root.querySelector("[data-requirements]");
   card.hidden = requirements == null;
   if (requirements == null) return;
+  const missing = requirements.filter((item) => item.state !== "installed").length;
+  root.querySelector("[data-requirement-details]").open = missing > 0;
+  root.querySelector("[data-requirement-summary]").textContent = missing ? `${plural(missing, "model")} missing` : requirements.length ? "Every model it needs is installed" : "Needs no models";
   root.querySelector("[data-requirement-list]").replaceChildren(
     ...(requirements.length
       ? requirements.map((item) => {
-          const state = element("span", { className: "chip", textContent: REQUIREMENT[item.state] });
-          state.dataset.requirement = item.state;
+          const state = chip(REQUIREMENT[item.state], item.state === "installed" ? "succeeded" : "failed");
           const entry = item.entry ? element("a", { href: "/models", textContent: item.entry }) : element("span", { textContent: "" });
           const flag = item.commercial === false ? licenseFlag({ commercial: false }) : "";
           return element("li", {}, [element("code", { textContent: item.folder ? `${item.folder}/${item.name}` : item.name }), entry, flag, state]);
@@ -137,7 +138,7 @@ function renderRequirements(root, requirements, form) {
   );
   const blocked = requirements.filter((item) => item.state !== "installed");
   const message = root.querySelector("[data-blocked]");
-  message.textContent = blocked.length ? `Run is unavailable until every model is installed: ${blocked.map((item) => item.name).join(", ")}.` : "";
+  message.textContent = blocked.length ? `Install these models to run it: ${blocked.map((item) => item.name).join(", ")}.` : "";
   message.hidden = !blocked.length;
   form.querySelector("button[type=submit]").disabled = blocked.length > 0;
   const restricted = [...new Set(requirements.filter((item) => item.commercial === false).map((item) => item.license))];
@@ -172,11 +173,13 @@ async function initWorkflow(root) {
   const runStatus = form.querySelector("[data-status]");
   const rawStatus = root.querySelector("[data-raw-status]");
   const workflow = await api(`/api/workflows/${encodeURIComponent(name)}`);
-  const summary = `${Object.keys(workflow.api).length} nodes · ${workflow.controls.length} inputs · ${workflow.has_graph ? "editor graph kept" : "no editor graph"}`;
+  const summary = `${name} · ${plural(Object.keys(workflow.api).length, "node")}${workflow.has_graph ? "" : " · no editor graph"}`;
+  root.querySelector("h1").textContent = workflowTitle(name);
+  document.title = `${workflowTitle(name)} · TheBundle Studio`;
   root.querySelector("[data-summary]").textContent = summary;
   const fields = root.querySelector("[data-controls]");
-  fields.replaceChildren(...workflow.controls.map(field));
-  if (!workflow.controls.length) fields.append(element("p", { className: "hint", textContent: "No inputs detected; edit the JSON below." }));
+  fields.replaceChildren(...fieldGroups(workflow.controls, field, matchMedia("(min-width: 800px)").matches));
+  if (!workflow.controls.length) fields.append(element("p", { className: "hint", textContent: "No inputs detected; edit the JSON under Advanced." }));
   raw.value = JSON.stringify(workflow.api, null, 1);
   renderRequirements(root, workflow.requirements, form);
 
@@ -247,15 +250,15 @@ function initProviders(buttons) {
 async function initModels(list) {
   const { higgsfield } = await api("/api/models");
   document.querySelector("[data-higgsfield-state]").textContent = higgsfield.configured
-    ? "Paid models. A job is estimated first (free) and runs only after you approve it, inside the budget."
+    ? "These models cost money. You see the price first, and nothing is spent until you approve it."
     : "Higgsfield not configured: its key is not installed on this host, so paid models are disabled.";
   list.replaceChildren(
     ...higgsfield.models.map((model) =>
       element("li", {}, [
         element("a", { className: "workflow-card", href: `/models/${model.slug}` }, [
+          symbol(/video/i.test(model.output) ? "video" : "image"),
           element("strong", { textContent: model.label }),
           element("small", { textContent: `${model.output} · ${model.slug}` }),
-          element("span", { className: "open", textContent: higgsfield.configured ? "Open" : "Not configured" }),
         ]),
       ]),
     ),

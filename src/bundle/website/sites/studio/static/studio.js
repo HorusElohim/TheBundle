@@ -1,6 +1,8 @@
 // TheBundle Studio: render the live telemetry stream. Values the server did not measure stay "—",
 // and the charts break where samples are missing instead of inventing a line.
 
+import { follow } from "./ui.js";
+
 const WINDOW_MS = 120_000;
 const GAP_MS = 5_000;
 const STALE_MS = 6_000;
@@ -91,7 +93,7 @@ function setMeter(name, fraction) {
 function fillGpu(card, gpu, t) {
   const vram = ratio(gpu.memory_used_mib, gpu.memory_total_mib);
   if (gpu.name) setText('[data-field="name"]', gpu.name, card);
-  setText('[data-field="index"]', `#${gpu.index}`, card);
+  setText('[data-field="index"]', `Card ${gpu.index}`, card);
   setText('[data-field="util"]', dash(gpu.utilization_pct), card);
   setText('[data-field="vram"]', gpu.memory_used_mib == null ? "—" : (gpu.memory_used_mib / 1024).toFixed(1), card);
   setText('[data-field="vram_total"]', `of ${dash(gpu.memory_total_mib == null ? null : gpu.memory_total_mib / 1024)} GiB`, card);
@@ -150,12 +152,6 @@ function renderComfy(comfy) {
   setText('[data-bind="comfy.models_count"]', comfy.models == null ? "—" : String(comfy.models.length));
   document.querySelector('[data-empty="comfy"]').hidden = online || comfy.status === "connecting";
   document.querySelector('[data-open="comfy"]').hidden = !online;
-  if (!changed("models", comfy.models)) return;
-  const list = document.getElementById("model-list");
-  list.replaceChildren(...(comfy.models ?? []).map((name) => Object.assign(document.createElement("li"), { textContent: name })));
-  const empty = document.querySelector('[data-empty="models"]');
-  empty.hidden = Boolean(comfy.models?.length);
-  empty.textContent = comfy.models ? "No diffusion models or checkpoints installed." : "The inventory appears once ComfyUI is online.";
 }
 
 function renderPods(pods) {
@@ -182,7 +178,6 @@ function render(snapshot) {
   const t = Date.parse(snapshot.observed_at);
   lastMessageAt = Date.now();
   setLive("live");
-  setText('[data-bind="observed_at"]', new Date(t).toLocaleTimeString());
   setStatus("worker.status", snapshot.worker.status);
   renderGpus(snapshot.worker, t);
   renderHost(snapshot.host, t);
@@ -192,20 +187,10 @@ function render(snapshot) {
 
 function setLive(state) {
   live.dataset.state = state;
-  live.querySelector("[data-live-label]").textContent = { live: "Live", stale: "Stale", connecting: "Connecting", reconnecting: "Reconnecting" }[state];
-}
-
-function connect(delay = 1000) {
-  const socket = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws/telemetry`);
-  socket.onopen = () => (delay = 1000);
-  socket.onmessage = (event) => render(JSON.parse(event.data));
-  socket.onclose = () => {
-    setLive("reconnecting");
-    setTimeout(() => connect(Math.min(delay * 2, 15_000)), delay);
-  };
+  live.querySelector("[data-live-label]").textContent = { live: "Live", stale: "No recent reading", connecting: "Connecting", reconnecting: "Reconnecting" }[state];
 }
 
 setInterval(() => {
   if (live.dataset.state === "live" && Date.now() - lastMessageAt > STALE_MS) setLive("stale");
 }, 1000);
-connect();
+follow("/ws/telemetry", render, { onClose: () => setLive("reconnecting") });

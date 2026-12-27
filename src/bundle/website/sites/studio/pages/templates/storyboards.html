@@ -5,19 +5,14 @@
 {% block title %}Storyboards · TheBundle Studio{% endblock %}
 {% block main %}
   <main class="page">
-    <div class="page-head"><div><p class="eyebrow">Planning</p><h1>Storyboards</h1></div></div>
-    <p class="hint">A storyboard is an ordered list of shots. Each shot runs one library workflow with its own inputs,
-      only when you submit it; every attempt stays with the shot, with its result.</p>
-    <ul class="workflow-list" data-boards></ul>
-    <p class="hint" data-boards-empty hidden>No storyboards yet. Create one below.</p>
-
-    <section class="card" aria-labelledby="new-board-title">
-      <div class="card-head"><div><p class="eyebrow">New</p><h2 id="new-board-title">Create a storyboard</h2></div></div>
-      <form class="form" data-new-board>
-        <label>Name<input name="name" maxlength="120" required autocomplete="off"></label>
-        <div class="actions"><button type="submit" class="primary">Create</button></div>
+    <div class="page-head"><div><h1>Storyboards</h1><p class="sub">Line up shots in order, then generate each one when you are ready.</p></div>
+      <form class="actions" data-new-board>
+        <input name="name" maxlength="120" required autocomplete="off" aria-label="Storyboard name" placeholder="Name a new storyboard">
+        <button type="submit" class="primary">Create</button>
         <p class="status" data-status role="status"></p>
       </form>
-    </section>
+    </div>
+    <ul class="card-grid" data-boards></ul>
+    <p class="hint well" data-boards-empty hidden>No storyboards yet. Name one above to start.</p>
   </main>
 {% endblock %}

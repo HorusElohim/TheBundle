@@ -6,24 +6,25 @@
 {% block main %}
   <main class="page" data-catalog>
     <div class="page-head">
-      <div>
-        <p class="eyebrow">Library</p>
-        <h1>Models</h1>
-        <p class="sub" data-summary>—</p>
-      </div>
-      <div class="actions"><button type="button" data-verify hidden>Verify unverified files</button></div>
+      <div><h1>Models</h1><p class="sub"><span data-summary>—</span> Workflows need them to run; Studio never deletes one.</p></div>
+      <div class="actions"><button type="button" data-verify hidden>Check unchecked files</button></div>
     </div>
-    <p class="hint">Every model Studio may install, from its reviewed catalog. An install is a job: it resumes after an
-      interruption and puts the file in place only once its SHA-256 matches. Licenses are shown, not enforced.
-      Studio never deletes a model.</p>
+    <div class="toolbar">
+      <div class="segments" role="group" aria-label="Show">
+        <button type="button" data-show="all" aria-pressed="true">All</button>
+        <button type="button" data-show="installed" aria-pressed="false">Installed</button>
+        <button type="button" data-show="missing" aria-pressed="false">Not installed</button>
+      </div>
+      <input type="search" data-search placeholder="Search models" aria-label="Search models">
+    </div>
     <p class="status" data-status role="status"></p>
 
     <ul class="catalog-list" data-entries></ul>
+    <p class="hint" data-entries-empty hidden>No model matches.</p>
 
-    <section class="card" aria-labelledby="unknown-title">
-      <div class="card-head"><div><p class="eyebrow">On disk</p><h2 id="unknown-title">Not in the catalog</h2></div></div>
+    <details class="more"><summary>Other files in the models folder (<span data-unknown-count>—</span>)</summary>
       <ul class="unknown-list" data-unknown></ul>
-      <p class="hint" data-unknown-empty>Every model file in the models folder is in the catalog.</p>
-    </section>
+      <p class="hint" data-unknown-empty>Every model file in the folder is in the catalog.</p>
+    </details>
   </main>
 {% endblock %}

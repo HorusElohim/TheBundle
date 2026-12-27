@@ -2,10 +2,9 @@
 // Montage stream. Every value comes from the server; what it does not know renders as "—". A pasted link is sent in
 // a request body and dropped: it never reaches the address bar, storage or the page.
 
-import { api, assetUrl, connect as connectJobs, element, jobRow, keyed } from "./jobs.js";
-import { bytes } from "./models.js";
+import { assetUrl, jobRow } from "./jobs.js";
+import { DASH, api, bytes, chip, disclosure, duration, element, follow, keyed, place, plural, progressBar, projectName, status as say, updateBar, when } from "./ui.js";
 
-const DASH = "—";
 const STATE_LABEL = {
   resolving_metadata: "Asking the sender",
   waiting_for_sender: "Waiting for the sender",
@@ -24,26 +23,19 @@ const STATE_LABEL = {
 };
 const STATE_MESSAGE = {
   resolving_metadata: "Asking the sender for the collection's file list…",
-  waiting_for_sender: "Waiting for the sender: keep Portalis open on the sharing device, on a network Atlas can reach.",
+  waiting_for_sender: "Waiting for the sender: keep Portalis open on the sharing device, on a network this machine can reach.",
   retrying_metadata: "The sender has not answered yet; the receiver keeps trying.",
-  ready: "The file list is here. Press Import to bring every file to Atlas.",
+  ready: "The file list is here. Press Import to bring every file to this machine.",
   metadata_ready: "Starting the import…",
   download_requested: "Import requested; the transfer is starting…",
   downloading: "Transferring: each file joins the library once every piece of it is verified.",
-  checking: "Checking the pieces already on Atlas before resuming…",
+  checking: "Checking the pieces already here before resuming…",
   paused: "The transfer is paused in the receiver.",
   failed: "The receiver cannot continue this collection: ask the sender for a new share link and paste it on the Montage page.",
   detached: "The receiver no longer holds this collection: paste its share link again on the Montage page to reopen it.",
 };
 // The chip colours of the shared job states.
 const STATE_TONE = { complete: "succeeded", available: "succeeded", downloading: "running", checking: "running", failed: "failed", detached: "interrupted" };
-
-const projectName = (project) => project.name || `Collection · ${new Date(project.created_at).toLocaleDateString()}`;
-
-function duration(seconds) {
-  if (seconds == null) return null;
-  return seconds < 90 ? `${seconds.toFixed(1)} s` : `${Math.floor(seconds / 60)} min ${Math.round(seconds % 60)} s`;
-}
 
 function facts(item) {
   const info = item.info ?? {};
@@ -54,7 +46,8 @@ function facts(item) {
 function counts(project) {
   const wanted = project.media.filter((item) => item.bytes > 0);
   const verified = wanted.filter((item) => item.state === "verified").length;
-  return wanted.length ? `${verified} of ${wanted.length} verified` : DASH;
+  if (!wanted.length) return "No files yet";
+  return verified === wanted.length ? plural(verified, "file") : `${verified} of ${wanted.length} files here`;
 }
 
 function progressText(project) {
@@ -64,27 +57,7 @@ function progressText(project) {
   return `${percent}${bytes(done)} of ${bytes(total)}${rate != null ? ` · ${bytes(rate)}/s` : ""}`;
 }
 
-function chip(project) {
-  const node = element("span", { className: "chip", textContent: STATE_LABEL[project.state] ?? project.state });
-  node.dataset.state = STATE_TONE[project.state] ?? "queued";
-  return node;
-}
-
-// The bar shows while files remain to verify after Import, filled to the verified fraction the server reports.
-function updateBar(bar, fraction, active) {
-  bar.hidden = !active;
-  bar.classList.toggle("indeterminate", fraction == null);
-  bar.firstElementChild.style.width = fraction == null ? "" : `${(fraction * 100).toFixed(1)}%`;
-  if (fraction == null) bar.removeAttribute("aria-valuenow");
-  else bar.setAttribute("aria-valuenow", String(Math.floor(fraction * 100)));
-}
-
-function bar(fraction, active) {
-  const node = element("span", { className: "job-bar" }, [element("span")]);
-  for (const [name, value] of [["role", "progressbar"], ["aria-valuemin", "0"], ["aria-valuemax", "100"]]) node.setAttribute(name, value);
-  updateBar(node, fraction, active);
-  return node;
-}
+const stateChip = (project) => chip(STATE_LABEL[project.state] ?? project.state, STATE_TONE[project.state] ?? "queued");
 
 const transferring = (project) => project.import_requested_at != null && project.state !== "complete";
 
@@ -94,31 +67,16 @@ function preview(item, className) {
   return element("span", { className: `${className} empty`, textContent: text });
 }
 
-function projectRow(project) {
-  const first = project.media.find((item) => item.thumbnail);
-  const row = element("a", { className: "job-row", href: `/montage/${project.id}` }, [
-    first ? preview(first, "thumb") : element("span", { className: "thumb empty", textContent: counts(project) }),
-    element("span", { className: "job-main" }, [
-      element("strong", { textContent: projectName(project) }),
-      element("small", { textContent: `${new Date(project.created_at).toLocaleString()} · ${counts(project)}` }),
-    ]),
-    element("span", { className: "job-progress" }, [progressText(project), bar(project.progress.fraction, transferring(project))]),
-    chip(project),
-  ]);
-  const item = element("li", {}, [row]);
+// A project is recognised by its pictures: up to three of them, then its name and state.
+function projectCard(project) {
+  const covers = project.media.filter((item) => item.thumbnail).slice(0, 3);
+  const cover = element("span", { className: "cover" }, covers.length ? covers.map((item) => element("img", { src: item.thumbnail, alt: "", loading: "lazy" })) : [element("span", { className: "empty", textContent: "No pictures yet" })]);
+  const children = [cover, element("strong", { textContent: projectName(project) }), element("small", { textContent: `${counts(project)} · ${when(project.created_at)}` })];
+  if (project.state !== "complete") children.push(stateChip(project));
+  if (transferring(project)) children.push(element("small", { textContent: progressText(project) }), progressBar(project.progress.fraction, true));
+  const item = element("li", {}, [element("a", { className: "result", href: `/montage/${project.id}` }, children)]);
   item.dataset.id = project.id;
   return item;
-}
-
-// Rows and tiles are rebuilt only when what they show changed, so a transfer's progress never reloads a thumbnail.
-export function connect(onProject, onOpen, delay = 1000) {
-  const socket = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws/montage`);
-  socket.onopen = () => {
-    delay = 1000;
-    onOpen();  // catch up on what changed while the stream was down
-  };
-  socket.onmessage = (event) => onProject(JSON.parse(event.data));
-  socket.onclose = () => setTimeout(() => connect(onProject, onOpen, Math.min(delay * 2, 15_000)), delay);
 }
 
 function initMontage(root) {
@@ -130,7 +88,7 @@ function initMontage(root) {
 
   function render() {
     const ordered = [...projects.values()].sort((a, b) => b.created_at.localeCompare(a.created_at));
-    list.replaceChildren(...keyed(rows, ordered, projectRow));
+    place(list, keyed(rows, ordered, projectCard));
     root.querySelector("[data-projects-empty]").hidden = ordered.length > 0;
   }
 
@@ -138,7 +96,7 @@ function initMontage(root) {
     try {
       const overview = await api("/api/montage");
       root.querySelector("[data-summary]").textContent = overview.available
-        ? `Portalis receiver ${overview.backend} · ${overview.projects.length} project${overview.projects.length === 1 ? "" : "s"}`
+        ? "Turn shared photos and videos into a finished video. Everything stays on this machine."
         : overview.reason;
       form.querySelector("[data-submit]").disabled = !overview.available;
       form.querySelector("[data-open-only]").disabled = !overview.available;
@@ -153,35 +111,33 @@ function initMontage(root) {
   async function open() {
     const link = form.elements.link.value;
     if (!link.trim()) return;
-    status.classList.remove("failed");
-    status.textContent = "Opening the link…";
+    say(status, "Opening the link…");
     form.querySelector("[data-open-only]").disabled = true;
     try {
       const project = await api("/api/montage/links", { method: "POST", body: JSON.stringify({ link, name: form.elements.name.value }) });
       form.reset();
       location.assign(`/montage/${project.id}`);
     } catch (error) {
-      status.classList.add("failed");
-      status.textContent = error.message;
+      say(status, error.message, true);
       form.querySelector("[data-open-only]").disabled = false;
     }
   }
 
   form.querySelector("[data-open-only]").addEventListener("click", open);  // Produce is production.js's
 
-  connect((project) => {
+  follow("/ws/montage", (project) => {
     projects.set(project.id, project);
     render();
-  }, load);
+  }, { onOpen: load });
 }
 
 // `scene` plays that scene: a media fragment plays its range of the file's own time. A video scene plays from the
 // analysis proxy (H.264, upright, on the original's clock), which every browser decodes; an HEVC original may not.
 function viewerBody(item, scene = null) {
   const kind = item.info?.kind;
-  const original = element("a", { className: "open", href: `${item.url}?download=1`, textContent: "Save original" });
+  const original = element("a", { className: "button", href: `${item.url}?download=1`, textContent: "Save original" });
   const proxy = scene && kind === "video" ? item.analysis?.proxy : null;
-  const range = scene && scene.end_s != null ? `Scene ${scene.index + 1} · ${clock(scene.start_s)} – ${clock(scene.end_s)}${proxy ? " · proxy on the original's clock" : ""}` : null;
+  const range = scene && scene.end_s != null ? `Scene ${scene.index + 1} · ${clock(scene.start_s)} – ${clock(scene.end_s)}` : null;
   const caption = element("figcaption", {}, [element("span", { textContent: range ?? facts(item) }), original]);
   const fragment = scene && scene.end_s != null ? `#t=${scene.start_s},${scene.end_s}` : "";
   if (kind === "video") return [element("video", { src: `${proxy ?? item.url}${fragment}`, controls: true, autoplay: Boolean(fragment), playsInline: true, preload: "metadata" }), caption];
@@ -194,12 +150,12 @@ function viewerBody(item, scene = null) {
 const ANALYSIS_LABEL = {
   queued: "Queued",
   submitted: "Starting",
-  running: "Analysing",
-  succeeded: "Analysed",
+  running: "Analyzing",
+  succeeded: "Analyzed",
   failed: "Failed",
   interrupted: "Interrupted",
   cancelled: "Cancelled",
-  unsupported: "Not analysable",
+  unsupported: "Nothing to analyze",
 };
 const ANALYSABLE = new Set(["video", "image", "audio"]);
 
@@ -228,7 +184,7 @@ function sceneRow(item, scene, play, mark) {
   const still = scene.keyframe ? element("img", { className: "scene-still", src: scene.keyframe, alt: "", loading: "lazy" }) : element("span", { className: "scene-still empty", textContent: DASH });
   const button = element("button", { type: "button", textContent: item.info?.kind === "image" ? "Open" : "Play" });
   button.addEventListener("click", () => play(item, scene));
-  const marker = element("button", { type: "button", textContent: "Mark highlight", title: "Add this scene to the reference selection" });
+  const marker = element("button", { type: "button", textContent: "Mark as highlight", title: "Add this scene to your own picks" });
   marker.dataset.mark = "";
   marker.addEventListener("click", () => mark({ media_id: item.id, start_s: scene.start_s, end_s: scene.end_s, label: "highlight" }));
   const row = element("li", { className: "scene" }, [
@@ -236,7 +192,7 @@ function sceneRow(item, scene, play, mark) {
     element("div", { className: "scene-main" }, [
       element("strong", { textContent: `Scene ${scene.index + 1} · ${range}` }),
       element("p", { className: "scene-text", textContent: scene.description ?? "No description." }),
-      element("div", { className: "scene-facts" }, sceneFacts(scene.metrics ?? {})),
+      disclosure(`scene-${item.id}-${scene.index}`, "Measurements", [element("div", { className: "scene-facts" }, sceneFacts(scene.metrics ?? {}))]),
     ]),
     element("div", { className: "scene-actions" }, [button, marker]),
   ]);
@@ -244,23 +200,29 @@ function sceneRow(item, scene, play, mark) {
   return row;
 }
 
+function mediaSymbol(item) {
+  const node = element("span", { className: "thumb icon" });
+  node.dataset.icon = item.info?.kind ?? "workflow";
+  return node;
+}
+
 function analysisBlock(item, play, mark) {
   const analysis = item.analysis;
-  const state = element("span", { className: "chip", textContent: ANALYSIS_LABEL[analysis.state] ?? analysis.state });
-  state.dataset.state = analysis.state === "unsupported" ? "interrupted" : analysis.state;
+  const state = chip(ANALYSIS_LABEL[analysis.state] ?? analysis.state, analysis.state === "unsupported" ? "interrupted" : analysis.state);
   const progress = analysis.progress;
   const step = progress?.label ? `${progress.label}${progress.max ? ` ${progress.value ?? 0}/${progress.max}` : ""}` : "";
-  const facts = [analysis.orientation, analysis.duration_s != null ? duration(analysis.duration_s) : null, analysis.rotation ? `rotated ${analysis.rotation}°` : null];
-  if (analysis.semantics) facts.push(`described by ${analysis.semantics.model} on ${analysis.semantics.runtime}`);
-  const head = element("div", { className: "card-head" }, [
-    element("div", {}, [element("strong", { textContent: item.name }), element("small", { className: "hint", textContent: facts.filter(Boolean).join(" · ") || step })]),
+  const facts = [analysis.scenes ? plural(analysis.scenes.length, "scene") : null, analysis.orientation, analysis.duration_s != null ? duration(analysis.duration_s) : null, analysis.rotation ? `rotated ${analysis.rotation}°` : null];
+  const head = element("span", { className: "analysis-head" }, [
+    item.thumbnail ? element("img", { className: "thumb", src: item.thumbnail, alt: "", loading: "lazy" }) : mediaSymbol(item),
+    element("span", { className: "job-main" }, [element("strong", { textContent: item.name }), element("small", { textContent: step || facts.filter(Boolean).join(" · ") })]),
     state,
   ]);
-  const children = [head];
+  const children = [];
   if (analysis.error) children.push(element("p", { className: "notice failed", textContent: analysis.error }));
   for (const missing of analysis.unavailable ?? []) children.push(element("p", { className: "hint", textContent: `Unavailable · ${missing.field}: ${missing.reason}` }));
   if (analysis.scenes) children.push(element("ol", { className: "scene-list" }, analysis.scenes.map((scene) => sceneRow(item, scene, play, mark))));
-  const block = element("article", { className: "analysis" }, children);
+  if (analysis.semantics) children.push(element("p", { className: "hint", textContent: `Described by ${analysis.semantics.model} on ${analysis.semantics.runtime}.` }));
+  const block = element("article", { className: "analysis" }, [disclosure(`analysis-${item.id}`, head, children, analysis.state === "failed")]);
   block.dataset.id = item.id;
   return block;
 }
@@ -271,17 +233,19 @@ const percent = (value) => (value == null ? DASH : `${Math.round(value * 100)}%`
 const span = (start, end) => (end == null ? "Still" : `${clock(start)} – ${clock(end)}`);
 
 function momentRow(candidate, item, play) {
-  const facts = [["Score", percent(candidate.score)], ["Quality", percent(candidate.quality)], ["Interest", percent(candidate.interest)]];
+  const facts = [["Quality", percent(candidate.quality)], ["Interest", percent(candidate.interest)]];
   for (const [name, label] of Object.entries(COMPONENT_LABEL)) facts.push([label, percent(candidate.components[name])]);
-  const state = element("span", { className: "chip", textContent: candidate.selected ? `Pick ${candidate.rank}` : candidate.rejected ? "Rejected" : "Not picked" });
-  state.dataset.state = candidate.selected ? "succeeded" : candidate.rejected ? "failed" : "queued";
+  const state = candidate.selected ? chip(`Pick ${candidate.rank}`, "succeeded") : candidate.rejected ? chip("Rejected", "failed") : chip("Not picked");
   const still = element("img", { className: "scene-still", src: `/api/montage/media/${candidate.media_id}/keyframes/${candidate.scene}`, alt: "", loading: "lazy" });
   const children = [
     element("strong", { textContent: `${candidate.name} · ${span(candidate.start_s, candidate.end_s)}` }),
-    element("div", { className: "scene-facts" }, facts.map(([name, value]) => element("span", {}, [element("small", { textContent: name }), element("b", { textContent: value })]))),
-    element("p", { className: "scene-text", textContent: candidate.cues.join(" · ") }),
+    element("p", { className: "scene-text", textContent: `Score ${percent(candidate.score)}` }),
   ];
   if (candidate.rejection) children.push(element("p", { className: "notice", textContent: candidate.rejection }));
+  children.push(disclosure(`moment-${candidate.id}`, "Why this score", [
+    element("p", { className: "scene-text", textContent: candidate.cues.join(" · ") }),
+    element("div", { className: "scene-facts" }, facts.map(([name, value]) => element("span", {}, [element("small", { textContent: name }), element("b", { textContent: value })]))),
+  ]));
   const button = element("button", { type: "button", textContent: "Play", disabled: !item });
   button.addEventListener("click", () => play(item, { index: candidate.scene, start_s: candidate.start_s, end_s: candidate.end_s }));
   const row = element("li", { className: "scene moment" }, [still, element("div", { className: "scene-main" }, children), element("div", { className: "scene-actions" }, [state, button])]);
@@ -299,7 +263,7 @@ function comparisonTable(comparison) {
     ["Unusable picks", (m) => String(m.unusable)],
     ["Picks", (m) => String(m.selected)],
   ];
-  const head = element("tr", {}, ["", "Ranked", "Baseline"].map((text) => element("th", { textContent: text })));
+  const head = element("tr", {}, ["", "Studio's picks", "Evenly spaced"].map((text) => element("th", { textContent: text })));
   const body = rows.map(([name, value]) => element("tr", {}, [element("th", { textContent: name }), element("td", { textContent: value(comparison.auto) }), element("td", { textContent: value(comparison.baseline) })]));
   return element("table", { className: "comparison" }, [element("thead", {}, [head]), element("tbody", {}, body)]);
 }
@@ -359,7 +323,7 @@ function effectLines(timeline) {
     const cue = effect.cue ? ` · on the ${effect.cue.kind} at ${clock(effect.cue.t / tick)}` : "";
     return element("li", { textContent: `${clock(effectTime(effect, timeline) / tick)} · ${effect.kind}${shot(effect.clip)}${cue} · ${effect.why}` });
   });
-  const plain = (timeline.fallbacks ?? []).map((fallback) => element("li", { textContent: `Conventional · ${fallback.effect}${shot(fallback.clip)} · ${fallback.reason}` }));
+  const plain = (timeline.fallbacks ?? []).map((fallback) => element("li", { textContent: `Plain picture instead of ${fallback.effect}${shot(fallback.clip)} · ${fallback.reason}` }));
   for (const line of plain) line.dataset.kind = "unusable";
   return [...placed, ...plain];
 }
@@ -376,9 +340,9 @@ function clipRow(clip, timeline, item, play) {
   const still = element("span", { className: "crop-preview" }, [picture, frame]);
   const source = clip.source_out === clip.source_in ? "still" : `${clock(clip.source_in / tick)} – ${clock(clip.source_out / tick)}`;
   const facts = [
-    ["Output", `${clock(clip.start / tick)} – ${clock(clip.end / tick)}`],
-    ["Source", source],
-    ["Reframe", `${MODE_LABEL[clip.reframe.mode] ?? clip.reframe.mode}${clip.reframe.keyframes.length > 1 ? ` · ${clip.reframe.keyframes.length} keyframes` : ""}`],
+    ["In the montage", `${clock(clip.start / tick)} – ${clock(clip.end / tick)}`],
+    ["From the file", source],
+    ["Framing", `${MODE_LABEL[clip.reframe.mode] ?? clip.reframe.mode}${clip.reframe.keyframes.length > 1 ? ` · ${clip.reframe.keyframes.length} keyframes` : ""}`],
     ["Own sound", clip.audio_gain_db == null ? "muted" : `${clip.audio_gain_db} dB`],
   ];
   if (clip.match != null) facts.push(["Camera move", `${Math.round(clip.match * 100)}% like the last shot's`]);
@@ -418,7 +382,7 @@ function mediaTile(item, open) {
   ];
   if (item.state === "waiting") {
     const percent = fraction != null ? `${Math.floor(fraction * 100)}% verified` : "Waiting";
-    children.push(element("small", { textContent: item.selected === false ? "Not imported" : percent }), bar(fraction, item.selected !== false));
+    children.push(element("small", { textContent: item.selected === false ? "Not imported" : percent }), progressBar(fraction, item.selected !== false));
   }
   const tile = item.state === "verified" ? element("button", { type: "button", className: "media-tile" }, children) : element("div", { className: "media-tile pending" }, children);
   if (item.state === "verified") tile.addEventListener("click", () => open(item));
@@ -428,18 +392,56 @@ function mediaTile(item, open) {
   return node;
 }
 
+// The project's steps, each on its own tab. A step opens once the one before it has something to show.
+function initSteps(root) {
+  const tabs = [...root.querySelectorAll("[data-step]")];
+  const panel = (tab) => root.querySelector(`#${tab.getAttribute("aria-controls")}`);
+  const find = (name) => tabs.find((tab) => tab.dataset.step === name);
+
+  function open(name) {
+    const chosen = find(name);
+    if (!chosen || chosen.disabled) return;
+    for (const tab of tabs) {
+      tab.setAttribute("aria-selected", String(tab === chosen));
+      tab.tabIndex = tab === chosen ? 0 : -1;
+      panel(tab).hidden = tab !== chosen;
+    }
+  }
+
+  for (const tab of tabs) {
+    tab.addEventListener("click", () => {
+      open(tab.dataset.step);
+      history.replaceState(null, "", `#${tab.dataset.step}`);
+    });
+    tab.addEventListener("keydown", (event) => {
+      const move = { ArrowRight: 1, ArrowLeft: -1 }[event.key];
+      if (!move) return;
+      const enabled = tabs.filter((item) => !item.disabled);
+      const next = enabled[(enabled.indexOf(tab) + move + enabled.length) % enabled.length];
+      next.focus();
+      next.click();
+    });
+  }
+  return {
+    open,
+    set(name, available, note) {
+      const tab = find(name);
+      tab.disabled = !available;
+      if (note != null) tab.querySelector("small").textContent = note;
+    },
+  };
+}
+
 function initProject(root) {
+  const steps = initSteps(root);
   const projectId = root.dataset.project;
   const grid = root.querySelector("[data-media]");
   const importButton = root.querySelector('[data-action="import"]');
   const analyzeButton = root.querySelector('[data-action="analyze"]');
   const analyses = root.querySelector("[data-analyses]");
   const blocks = new Map();
-  const momentsCard = root.querySelector("[data-moments-card]");
   const referenceForm = root.querySelector("[data-reference-form]");
-  const timelineCard = root.querySelector("[data-timeline-card]");
   const directForm = root.querySelector("[data-direct-form]");
-  const rendersCard = root.querySelector("[data-renders-card]");
   const renderForm = root.querySelector("[data-render-form]");
   const renderList = root.querySelector("[data-renders]");
   const renderPlayer = root.querySelector("[data-render-player]");
@@ -455,6 +457,7 @@ function initProject(root) {
   const viewer = root.querySelector("[data-viewer]");
   const field = (name) => root.querySelector(`[data-field="${name}"]`);
   const tiles = new Map();
+  const renderRows = new Map();
 
   function openViewer(item, scene = null) {
     root.querySelector("[data-viewer-title]").textContent = item.name;
@@ -469,9 +472,11 @@ function initProject(root) {
     const state = field("state");
     state.textContent = STATE_LABEL[project.state] ?? project.state;
     state.dataset.state = STATE_TONE[project.state] ?? "queued";
-    field("progress").textContent = progressText(project);
+    field("progress").textContent = transferring(project) ? progressText(project) : "";
     field("counts").textContent = counts(project);
     updateBar(root.querySelector("[data-progress-bar]"), project.progress.fraction, transferring(project));
+    steps.set("media", true, counts(project));
+    root.querySelector("[data-produce]").hidden = !project.media.some((item) => item.state === "verified");
     const message = project.import_requested_at == null && project.state === "metadata_ready" ? STATE_MESSAGE.ready : STATE_MESSAGE[project.state];
     field("message").textContent = message ?? "";
     field("message").hidden = !message;
@@ -481,10 +486,11 @@ function initProject(root) {
     grid.replaceChildren(...keyed(tiles, project.media, (item) => mediaTile(item, openViewer)));
     root.querySelector("[data-media-empty]").hidden = project.media.length > 0;
     const analysable = project.media.filter((item) => item.state === "verified" && ANALYSABLE.has(item.info?.kind));
-    analyzeButton.hidden = analysable.length === 0;
-    analyzeButton.disabled = analysable.every((item) => item.analysis && !item.analysis.needs_picture_reprobe && !["failed", "interrupted", "cancelled"].includes(item.analysis.state));
+    analyzeButton.hidden = analysable.every((item) => item.analysis && !item.analysis.needs_picture_reprobe && !["failed", "interrupted", "cancelled"].includes(item.analysis.state));
+    analyzeButton.disabled = false;
     const analysed = project.media.filter((item) => item.analysis);
-    root.querySelector("[data-scenes-card]").hidden = analysed.length === 0;
+    const finished = analysed.filter((item) => item.analysis.state === "succeeded").length;
+    steps.set("scenes", analysed.length > 0, analysed.length ? `${finished} of ${analysed.length} analyzed` : "Analyze first");
     analyses.replaceChildren(...keyed(blocks, analysed, (item) => analysisBlock(item, openViewer, mark)));
     media = new Map(project.media.map((item) => [item.id, item]));
     syncMarks();
@@ -501,20 +507,23 @@ function initProject(root) {
   function renderMoments(found) {
     const names = new Map([...media.values()].map((item) => [item.id, item.name]));
     const { ranking, comparison } = found;
-    momentsCard.hidden = false;
     const picked = ranking.candidates.filter((candidate) => candidate.selected).length;
-    root.querySelector("[data-moments-summary]").textContent = `${ranking.scorer} · ${picked} picked of ${ranking.candidates.length} segments · ${ranking.candidates.filter((c) => c.rejected).length} rejected`;
+    root.querySelector("[data-moments-summary]").textContent = `Studio picked ${picked} of ${plural(ranking.candidates.length, "moment")}.`;
+    steps.set("moments", true, `${picked} picked`);
     const notes = [...ranking.unavailable, ...found.skipped.map((skip) => `${skip.name}: not ranked (${skip.reason})`)];
     root.querySelector("[data-moments-notes]").replaceChildren(...notes.map((text) => element("p", { className: "hint", textContent: text })));
     const compared = root.querySelector("[data-comparison]");
     compared.replaceChildren(
       ...(comparison
-        ? [comparisonTable(comparison), element("p", { className: "eyebrow", textContent: "Ranked selection against the reference" }), findingList(comparison.auto.findings, names)]
-        : [element("p", { className: "hint", textContent: "No reference yet: mark the highlights below (or on a scene) to compare the ranking with them." })]),
+        ? [comparisonTable(comparison), element("p", { className: "hint", textContent: "Where they differ" }), findingList(comparison.auto.findings, names)]
+        : [element("p", { className: "hint", textContent: "Mark the moments you would pick, here or on the Scenes step, to see how close Studio came." })]),
     );
-    root.querySelector("[data-moments]").replaceChildren(...ranking.candidates.map((candidate) => momentRow(candidate, media.get(candidate.media_id), openViewer)));
+    const row = (candidate) => momentRow(candidate, media.get(candidate.media_id), openViewer);
+    const rest = ranking.candidates.filter((candidate) => !candidate.selected);
+    root.querySelector("[data-moments]").replaceChildren(...ranking.candidates.filter((candidate) => candidate.selected).map(row));
+    root.querySelector("[data-moments-rest]").replaceChildren(...(rest.length ? [disclosure("moments-rest", `${plural(rest.length, "moment")} left out, and why`, [element("ol", { className: "scene-list" }, rest.map(row))])] : []));
     if (reference != null) renderReference();
-    timelineCard.hidden = false;
+    steps.set("edit", true);
     syncDirect();
   }
 
@@ -534,8 +543,9 @@ function initProject(root) {
     const plan = saved.timeline;
     const names = new Map([...media.values()].map((item) => [item.id, item.name]));
     const out = plan.output;
-    timelineCard.hidden = false;
-    root.querySelector("[data-timeline-summary]").textContent = `Revision ${saved.revision} · ${out.width}×${out.height} · ${out.fps} fps · ${clock(out.duration / plan.ticks_per_second)} · ${plan.video.length} shots · ${plan.provenance.director}`;
+    steps.set("edit", true, plural(plan.video.length, "shot"));
+    root.querySelector("[data-timeline-summary]").textContent = `Version ${saved.revision} · ${plural(plan.video.length, "shot")} · ${clock(out.duration / plan.ticks_per_second)} · ${out.width}×${out.height} · ${out.fps} fps`;
+    root.querySelector("[data-timeline-plan]").hidden = false;
     root.querySelector("[data-timeline-json]").href = `/api/montage/projects/${projectId}/timelines/${saved.revision}`;
     const track = root.querySelector("[data-timeline-track]");
     track.hidden = false;
@@ -551,20 +561,21 @@ function initProject(root) {
     form.duration_s.value = String(out.duration / plan.ticks_per_second);
     const title = (plan.effects ?? []).find((effect) => effect.kind === "title");
     form.title.value = title ? title.words.map((word) => word.text).join(" ") : "";
-    rendersCard.hidden = false;
+    steps.set("export", true);
     syncRender();
   }
 
   // Renders: the project's render jobs, newest first, kept live from the jobs stream; the newest published montage plays.
   function syncRender() {
-    root.querySelector("[data-render-summary]").textContent = timeline ? `Renders revision ${timeline.revision}` : "";
+    root.querySelector("[data-render-summary]").textContent = timeline ? `Exports version ${timeline.revision} of the edit.` : "";
     for (const button of renderForm.querySelectorAll("button")) button.disabled = timeline == null;
   }
 
   async function showRenders() {
     const jobs = [...renders.values()].sort((a, b) => b.created_at.localeCompare(a.created_at));
-    rendersCard.hidden = timeline == null && !jobs.length;
-    renderList.replaceChildren(...jobs.map(jobRow));
+    const videos = jobs.filter((job) => job.state === "succeeded").length;
+    steps.set("export", timeline != null || jobs.length > 0, videos ? plural(videos, "video") : "");
+    place(renderList, keyed(renderRows, jobs, jobRow));
     const newest = jobs.find((job) => job.state === "succeeded" && job.assets.length === 2);
     if (!newest || newest.id === playing) return;
     playing = newest.id;
@@ -609,7 +620,7 @@ function initProject(root) {
     }
   });
 
-  connectJobs((job) => {
+  follow("/ws/jobs", (job) => {
     if (job.provider === "render" && job.parameters.project === projectId) {
       renders.set(job.id, job);
       showRenders();
@@ -629,9 +640,9 @@ function initProject(root) {
   // and every edit names the revision it was made from, so the server refuses one from a stale copy.
   function renderReference() {
     const names = new Map([...media.values()].map((item) => [item.id, item.name]));
-    momentsCard.hidden = false;
-    if (rankedFor == null) root.querySelector("[data-moments-summary]").textContent = "Ranked once every analysis has finished";
-    root.querySelector("[data-reference-author]").textContent = reference.annotations.length ? `${reference.annotations.length} ranges · by ${reference.author}` : "Empty";
+    steps.set("moments", true);
+    if (rankedFor == null) root.querySelector("[data-moments-summary]").textContent = "Studio picks the best moments once every file is analyzed.";
+    root.querySelector("[data-reference-author]").textContent = reference.annotations.length ? plural(reference.annotations.length, "pick") : "No picks yet";
     root.querySelector("[data-reference]").replaceChildren(...reference.annotations.map((annotation, index) => {
       const remove = element("button", { type: "button", textContent: "Remove" });
       remove.addEventListener("click", () => saveReference(reference.annotations.filter((_, other) => other !== index)));
@@ -662,7 +673,7 @@ function initProject(root) {
     try {
       renderMoments(await api(`/api/montage/projects/${projectId}/moments`));
     } catch (error) {
-      momentsCard.hidden = false;
+      steps.set("moments", true);
       root.querySelector("[data-moments-summary]").textContent = error.message;
     }
   }
@@ -719,12 +730,23 @@ function initProject(root) {
     mark({ media_id: form.media_id.value, start_s: Number(form.start_s.value || 0), end_s: end, label: form.label.value, group: form.group.value.trim() || null });
   });
 
+  // The finished video is what most visits are for; a link to a step (or the step last opened here) wins.
+  let landed = false;
+  function land() {
+    if (landed) return;
+    landed = true;
+    const asked = location.hash.slice(1);
+    if (asked) steps.open(asked);
+    else if (playing) steps.open("export");
+  }
+
   async function load() {
     try {
       render(await api(`/api/montage/projects/${projectId}`));
       await loadReference();
       if (timeline == null) await loadTimeline();
       await loadRenders();
+      land();
     } catch (error) {
       field("message").hidden = false;
       field("message").textContent = error.message;
@@ -753,9 +775,9 @@ function initProject(root) {
     }
   });
 
-  connect((project) => {
+  follow("/ws/montage", (project) => {
     if (project.id === projectId) render(project);
-  }, load);
+  }, { onOpen: load });
 }
 
 const montage = document.querySelector("[data-montage]");

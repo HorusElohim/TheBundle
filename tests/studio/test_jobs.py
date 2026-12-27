@@ -42,6 +42,7 @@ from starlette.websockets import WebSocket, WebSocketDisconnect
 from bundle.studio import StudioSettings
 from bundle.studio.comfy import CLIENT_ID
 from bundle.studio.hub import SEED_WORKFLOWS
+from bundle.studio.jobs import Job, JobStore
 from bundle.studio.service import stop_tasks
 from bundle.website.core import create_app
 from bundle.website.sites.studio import site_manifest
@@ -555,6 +556,24 @@ def test_workflow_library_lists_seeds_and_refuses_editor_only_uploads(tmp_path, 
     assert saved.status_code == 200 and saved.json()["controls"][0]["key"] == "1/filename_prefix"
     assert derived.json()["has_graph"] is True  # a prompt edited from a library workflow keeps its graph
     assert page.status_code == 200
+
+
+def test_a_montage_is_listed_however_many_file_analyses_ran_after_it(tmp_path, comfy, output):
+    store = JobStore(tmp_path / "studio" / "jobs.sqlite3")
+    montage = store.put(Job(provider="production", state="succeeded", prompt={}))
+    failed = store.put(Job(provider="render", state="failed", prompt={}))
+    for _ in range(3):
+        store.put(Job(provider="analysis", state="succeeded", prompt={}))
+    store.close()
+    with studio(tmp_path, comfy, output) as app:
+
+        def listed(query: str) -> list[str]:
+            return [job["id"] for job in app.get(f"/api/jobs?{query}").json()]
+
+        assert montage.id not in listed("limit=3")
+        assert listed("limit=3&provider=production") == [montage.id]
+        assert listed("provider=production&provider=render") == [failed.id, montage.id]
+        assert listed("provider=production&provider=render&state=succeeded") == [montage.id]
 
 
 def test_job_api_refuses_other_sites(tmp_path, comfy, output):

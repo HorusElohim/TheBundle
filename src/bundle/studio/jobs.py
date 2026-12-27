@@ -227,12 +227,16 @@ class JobStore:
         query = "SELECT 1 FROM jobs WHERE json_extract(record, '$.provider_job_id') = ? LIMIT 1"
         return self._db.execute(query, (provider_job_id,)).fetchone() is not None
 
-    def recent(self, states: set[str] | None = None, limit: int = 100) -> list[Job]:
-        """Newest first, optionally only in the given states."""
-        query, parameters = "SELECT record FROM jobs", []
-        if states:
-            query += f" WHERE state IN ({', '.join('?' * len(states))})"
-            parameters.extend(sorted(states))
+    def recent(self, states: set[str] | None = None, limit: int = 100, providers: set[str] | None = None) -> list[Job]:
+        """Newest first, optionally only in the given states and of the given providers."""
+        wanted = [
+            (column, values)
+            for column, values in (("state", states), ("json_extract(record, '$.provider')", providers))
+            if values
+        ]
+        query, parameters = "SELECT record FROM jobs", [value for _, values in wanted for value in sorted(values)]
+        if wanted:
+            query += " WHERE " + " AND ".join(f"{column} IN ({', '.join('?' * len(values))})" for column, values in wanted)
         rows = self._db.execute(query + " ORDER BY created_at DESC LIMIT ?", (*parameters, limit)).fetchall()
         return [Job.model_validate_json(row[0]) for row in rows]
 

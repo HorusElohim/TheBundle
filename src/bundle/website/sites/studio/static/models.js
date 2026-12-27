@@ -1,44 +1,22 @@
 // TheBundle Studio models: the catalog with each entry's state on this host, its license, the workflows that load it
 // and its install, kept live from the job stream. Installing is a job; nothing here deletes a model.
 
-const DASH = "—";
+import { DASH, api, bytes, chip, disclosure, element, follow, plural, workflowTitle } from "./ui.js";
+
 export const ENTRY_STATE = {
-  verified: "Installed · verified",
-  unverified: "Installed · not verified yet",
+  verified: "Installed",
+  unverified: "Installed, not checked yet",
   partial: "Partly installed",
   missing: "Not installed",
-  mismatch: "File differs from the catalog",
+  mismatch: "Different file on disk",
 };
 
-export function bytes(size) {
-  if (size == null) return DASH;
-  const units = ["B", "KiB", "MiB", "GiB", "TiB"];
-  let value = size;
-  let unit = 0;
-  while (value >= 1024 && unit < units.length - 1) {
-    value /= 1024;
-    unit += 1;
-  }
-  return `${value.toFixed(unit ? 1 : 0)} ${units[unit]}`;
-}
-
-async function api(path, options = {}) {
-  const response = await fetch(path, { headers: { "Content-Type": "application/json" }, ...options });
-  const body = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(body.detail ?? `${response.status} ${response.statusText}`);
-  return body;
-}
-
-function element(tag, properties = {}, children = []) {
-  const node = Object.assign(document.createElement(tag), properties);
-  node.append(...children);
-  return node;
-}
+const ENTRY_TONE = { verified: "succeeded", unverified: "running", partial: "running", mismatch: "failed" };
 
 export function licenseFlag(license) {
   return license.commercial
-    ? element("span", { className: "chip", textContent: "Commercial use allowed" })
-    : element("span", { className: "chip flag", textContent: "Non-commercial" });
+    ? chip("Commercial use allowed")
+    : chip("Non-commercial", "awaiting_approval");
 }
 
 export async function install(entryId) {
@@ -46,15 +24,14 @@ export async function install(entryId) {
 }
 
 function licenseBlock(license) {
-  const lines = [element("a", { href: license.url, textContent: license.name, target: "_blank", rel: "noopener" }), licenseFlag(license)];
+  const lines = [element("a", { href: license.url, textContent: license.name, target: "_blank", rel: "noopener" })];
   if (license.notes) lines.push(element("small", { textContent: license.notes }));
   if (license.excluded_regions.length) lines.push(element("small", { textContent: `Not licensed in: ${license.excluded_regions.join(", ")}` }));
   return element("div", { className: "license" }, lines);
 }
 
 function entryCard(entry, configured, progress) {
-  const state = element("span", { className: "chip", textContent: configured ? ENTRY_STATE[entry.state] : "No models folder" });
-  state.dataset.model = entry.state ?? "";
+  const state = chip(configured ? ENTRY_STATE[entry.state] : "No models folder", ENTRY_TONE[entry.state]);
   const files = entry.files.map((file) =>
     element("li", {}, [
       element("code", { textContent: `${file.folder}/${file.name}` }),
@@ -62,11 +39,11 @@ function entryCard(entry, configured, progress) {
     ]),
   );
   const workflows = entry.workflows.length
-    ? entry.workflows.map((name) => element("a", { href: `/workflows/${encodeURIComponent(name)}`, textContent: name }))
-    : [element("span", { className: "hint", textContent: "No workflow in the library loads it." })];
+    ? entry.workflows.map((name) => element("a", { href: `/workflows/${encodeURIComponent(name)}`, textContent: workflowTitle(name), title: name }))
+    : [element("span", { className: "hint", textContent: "No workflow uses it yet" })];
   const actions = element("div", { className: "actions" });
   if (entry.install_job) {
-    actions.append(element("a", { className: "open", href: `/jobs/${entry.install_job}`, textContent: progress ?? "Installing…" }));
+    actions.append(element("a", { className: "button", href: `/jobs/${entry.install_job}`, textContent: progress ?? "Installing…" }));
   } else if (configured && entry.state !== "verified") {
     const button = element("button", { type: "button", className: "primary", textContent: `Install · ${bytes(entry.size)}` });
     button.disabled = entry.state === "mismatch";
@@ -86,18 +63,20 @@ function entryCard(entry, configured, progress) {
   const source = element("a", { href: entry.source.page, textContent: entry.source.kind === "civitai" ? "Civitai" : "Hugging Face", target: "_blank", rel: "noopener" });
   const card = element("li", { className: "card catalog-entry" }, [
     element("div", { className: "card-head" }, [
-      element("div", {}, [element("p", { className: "eyebrow", textContent: entry.id }), element("h2", { textContent: entry.name })]),
+      element("h2", { textContent: entry.name }),
       state,
     ]),
     element("p", { className: "purpose", textContent: entry.purpose }),
-    element("dl", { className: "facts" }, [
-      element("div", {}, [element("dt", { textContent: "Size" }), element("dd", { textContent: bytes(entry.size) })]),
-      element("div", {}, [element("dt", { textContent: "License" }), element("dd", {}, [licenseBlock(entry.license)])]),
-      element("div", {}, [element("dt", { textContent: "Source" }), element("dd", {}, [source])]),
-      element("div", {}, [element("dt", { textContent: "Workflows" }), element("dd", { className: "links" }, workflows)]),
-      element("div", {}, [element("dt", { textContent: "Files" }), element("dd", {}, [element("ul", { className: "file-list" }, files)])]),
-    ]),
+    element("p", { className: "tally" }, [element("span", { className: "amount", textContent: bytes(entry.size) }), licenseFlag(entry.license)]),
     actions,
+    disclosure(`model-${entry.id}`, "License, files and workflows", [
+      element("dl", { className: "facts" }, [
+        element("div", {}, [element("dt", { textContent: "License" }), element("dd", {}, [licenseBlock(entry.license)])]),
+        element("div", {}, [element("dt", { textContent: "Used by" }), element("dd", { className: "links" }, workflows)]),
+        element("div", {}, [element("dt", { textContent: "Source" }), element("dd", {}, [source])]),
+        element("div", {}, [element("dt", { textContent: "Files" }), element("dd", {}, [element("ul", { className: "file-list" }, files)])]),
+      ]),
+    ]),
   ]);
   card.dataset.entry = entry.id;
   return card;
@@ -115,20 +94,32 @@ function initCatalog(root) {
   const out = root.querySelector("[data-status]");
   const verify = root.querySelector("[data-verify]");
   const progress = {};
+  const search = root.querySelector("[data-search]");
+  const buttons = [...root.querySelectorAll("[data-show]")];
+  let view = "all";
   let library = null;
+
+  const present = (entry) => entry.state === "verified" || entry.state === "unverified";
+  function matches(entry) {
+    const text = [entry.name, entry.id, entry.purpose, ...entry.workflows].join(" ").toLowerCase();
+    return (view === "all" || present(entry) === (view === "installed")) && text.includes(search.value.trim().toLowerCase());
+  }
 
   function render() {
     const { configured, entries, unknown, verifying } = library;
-    list.replaceChildren(...entries.map((entry) => entryCard(entry, configured, progress[entry.install_job])));
-    const installed = entries.filter((entry) => entry.state === "verified" || entry.state === "unverified").length;
+    const shown = entries.filter(matches);
+    list.replaceChildren(...shown.map((entry) => entryCard(entry, configured, progress[entry.install_job])));
+    root.querySelector("[data-entries-empty]").hidden = shown.length > 0;
+    const installed = entries.filter(present).length;
     const unverified = entries.some((entry) => entry.files.some((file) => file.state === "unverified"));
     root.querySelector("[data-summary]").textContent = configured
-      ? `${entries.length} in the catalog · ${installed} installed${verifying ? " · verifying hashes…" : ""}`
+      ? `${installed} of ${entries.length} installed.${verifying ? " Checking files…" : ""}`
       : "No models folder configured: set BUNDLE_STUDIO_MODELS to ComfyUI's models folder.";
     verify.hidden = !configured || !unverified || verifying;
     root.querySelector("[data-unknown]").replaceChildren(
       ...unknown.map((model) => element("li", {}, [element("code", { textContent: model.path }), element("small", { textContent: ` ${bytes(model.size)}` })])),
     );
+    root.querySelector("[data-unknown-count]").textContent = plural(unknown.length, "file");
     root.querySelector("[data-unknown-empty]").hidden = unknown.length > 0;
   }
 
@@ -150,22 +141,22 @@ function initCatalog(root) {
     setTimeout(load, 3000);
   });
 
-  function connect(delay = 1000) {
-    const socket = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws/jobs`);
-    socket.onopen = () => (delay = 1000);
-    socket.onmessage = (event) => {
-      const job = JSON.parse(event.data);
-      if (job.provider !== "download" || !library) return;
-      const known = library.entries.find((entry) => entry.id === job.model);
-      progress[job.id] = progressText(job);
-      if (!known || known.install_job !== job.id || ["succeeded", "failed", "interrupted", "cancelled"].includes(job.state)) load();
-      else render();
-    };
-    socket.onclose = () => setTimeout(() => connect(Math.min(delay * 2, 15_000)), delay);
+  search.addEventListener("input", render);
+  for (const button of buttons) {
+    button.addEventListener("click", () => {
+      view = button.dataset.show;
+      for (const other of buttons) other.setAttribute("aria-pressed", String(other === button));
+      render();
+    });
   }
 
-  load();
-  connect();
+  follow("/ws/jobs", (job) => {
+    if (job.provider !== "download" || !library) return;
+    const known = library.entries.find((entry) => entry.id === job.model);
+    progress[job.id] = progressText(job);
+    if (!known || known.install_job !== job.id || ["succeeded", "failed", "interrupted", "cancelled"].includes(job.state)) load();
+    else render();
+  }, { onOpen: load });
 }
 
 const root = document.querySelector("[data-catalog]");

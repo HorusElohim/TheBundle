@@ -1,17 +1,14 @@
-// TheBundle Studio jobs: the live job lists (dashboard and Jobs page), the job detail page, and the job rows and
-// stream a storyboard shows its attempts with.
+// TheBundle Studio jobs: the Jobs page, the job detail page, and the job rows and result cards other pages show.
 // Every value comes from the server; what it does not know renders as "—".
 
-import { usd } from "./budget.js";
-import { bytes } from "./models.js";
+import { ACTIVE, DASH, api, bytes, chip, day, disclosure, duration, element, follow, keyed, place, plural, progressBar, updateBar, usd, when, workflowKind, workflowTitle } from "./ui.js";
 
-const DASH = "—";
 const STATE_LABEL = {
-  awaiting_approval: "Awaiting approval",
+  awaiting_approval: "Needs approval",
   queued: "Queued",
-  submitted: "Submitted",
+  submitted: "Starting",
   running: "Running",
-  succeeded: "Succeeded",
+  succeeded: "Done",
   failed: "Failed",
   interrupted: "Interrupted",
   cancelled: "Cancelled",
@@ -19,24 +16,30 @@ const STATE_LABEL = {
 const FINAL = new Set(["succeeded", "failed", "interrupted", "cancelled"]);
 
 const time = (iso) => (iso ? new Date(iso).toLocaleString() : DASH);
-const title = (job) => {
-  if (job.provider === "download") return `Install ${job.model}`;
-  if (job.provider === "analysis") return `Analyse ${job.model}`;
-  if (job.provider === "render") return `Render ${job.model}`;
-  return job.workflow ?? job.model ?? (job.origin === "comfyui" ? "Queued in ComfyUI" : "API prompt");
-};
+
+// What each provider makes, how a job of it is called, and what its page says about its request.
 const PROVIDER = {
-  comfyui: { request: "ComfyUI prompt", prompt: "Show the JSON sent to ComfyUI" },
-  higgsfield: { request: "Higgsfield request", prompt: "Show the JSON sent to Higgsfield" },
-  download: { request: "Download", prompt: "Show the catalog files requested" },
-  analysis: { request: "Analysis", prompt: "Show the source and configuration analysed" },
-  render: { request: "Render", prompt: "Show the timeline, sources and parameters rendered" },
+  production: { type: "Montage", icon: "video", prompt: "Show what was asked for" },
+  render: { type: "Render", icon: "video", prompt: "Show the timeline, sources and settings rendered" },
+  analysis: { type: "File analysis", icon: "analysis", prompt: "Show the file and settings analyzed" },
+  comfyui: { type: "Workflow", icon: "workflow", request: "ComfyUI prompt", prompt: "Show the JSON sent to ComfyUI" },
+  higgsfield: { type: "Paid generation", icon: "image", request: "Higgsfield request", prompt: "Show the JSON sent to Higgsfield" },
+  download: { type: "Model install", icon: "download", prompt: "Show the files requested" },
 };
+const icon = (job) => (job.workflow ? workflowKind(job.workflow) : PROVIDER[job.provider]?.icon ?? "workflow");
+
+// A production's name ends with its settings; those have their own place beside it.
+const settings = (job) => (job.provider === "production" ? job.parameters.summary : null);
+export function title(job) {
+  if (job.provider === "production") return (job.model ?? "Montage").replace(` · ${settings(job)}`, "");
+  if (job.workflow) return workflowTitle(job.workflow);
+  if (job.provider === "render") return (job.model ?? "Render").replace(/ · revision (\d+) · (\w+)$/, (_, revision, profile) => `, version ${revision}${profile === "preview" ? " (preview)" : ""}`);
+  return job.model ?? (job.origin === "comfyui" ? "Made in ComfyUI" : "Edited workflow");
+}
 
 function runtime(job) {
-  if (!job.started_at || !job.finished_at) return DASH;
-  const seconds = (Date.parse(job.finished_at) - Date.parse(job.started_at)) / 1000;
-  return seconds < 90 ? `${seconds.toFixed(1)} s` : `${Math.floor(seconds / 60)} min ${Math.round(seconds % 60)} s`;
+  if (!job.started_at || !job.finished_at) return null;
+  return duration((Date.parse(job.finished_at) - Date.parse(job.started_at)) / 1000);
 }
 
 function progressText(job) {
@@ -52,136 +55,156 @@ function progressText(job) {
   return `${percent}${progress.label ?? progress.node ?? DASH}${step}${nodes}`;
 }
 
-// The bar shows while a job runs: filled to the fraction the server reports, sliding without one (nothing countable).
-function updateBar(bar, job) {
-  const fraction = job.progress?.fraction;
-  bar.hidden = job.state !== "running";
-  bar.classList.toggle("indeterminate", fraction == null);
-  bar.firstElementChild.style.width = fraction == null ? "" : `${(fraction * 100).toFixed(1)}%`;
-  if (fraction == null) bar.removeAttribute("aria-valuenow");
-  else bar.setAttribute("aria-valuenow", String(Math.floor(fraction * 100)));
-}
-
-function progressBar(job) {
-  const bar = element("span", { className: "job-bar" }, [element("span")]);
-  for (const [name, value] of [["role", "progressbar"], ["aria-valuemin", "0"], ["aria-valuemax", "100"]]) bar.setAttribute(name, value);
-  updateBar(bar, job);
-  return bar;
-}
-
 export const assetUrl = (job, index, download = false) => `/api/jobs/${job.id}/assets/${index}${download ? "?download=1" : ""}`;
 const kind = (asset) => (asset.media_type ?? "").split("/")[0];
 
-export function element(tag, properties = {}, children = []) {
-  const node = Object.assign(document.createElement(tag), properties);
-  node.append(...children);
-  return node;
-}
-
-function chip(state) {
-  return element("span", { className: "chip", textContent: STATE_LABEL[state] ?? state }, []);
-}
-
-function thumbnail(job) {
+export function thumbnail(job) {
   const index = job.state === "succeeded" ? job.assets.findIndex((asset) => asset.size != null) : -1;
   const asset = job.assets[index];
   if (asset && kind(asset) === "video") {
-    return element("video", { className: "thumb", src: `${assetUrl(job, index)}#t=0.5`, muted: true, preload: "metadata" });
+    return element("video", { className: "thumb", src: `${assetUrl(job, index)}#t=0.5`, muted: true, playsInline: true, preload: "metadata" });
   }
-  if (asset && kind(asset) === "image") return element("img", { className: "thumb", src: assetUrl(job, index), alt: "" });
-  return element("span", { className: "thumb empty", textContent: STATE_LABEL[job.state] ?? DASH });
+  if (asset && kind(asset) === "image") return element("img", { className: "thumb", src: assetUrl(job, index), alt: "", loading: "lazy" });
+  const placeholder = element("span", { className: "thumb icon" });
+  placeholder.dataset.icon = icon(job);
+  return placeholder;
 }
 
+const stateChip = (job) => chip(STATE_LABEL[job.state] ?? job.state, job.state);
+
 export function jobRow(job) {
-  const state = chip(job.state);
-  state.dataset.state = job.state;
-  const link = element("a", { className: "job-row", href: `/jobs/${job.id}` }, [
-    thumbnail(job),
-    element("span", { className: "job-main" }, [
-      element("strong", { textContent: title(job) }),
-      element("small", { textContent: `${time(job.created_at)} · ${job.id.slice(0, 8)}` }),
-    ]),
-    element("span", { className: "job-progress" }, [progressText(job) || runtime(job), progressBar(job)]),
-    state,
-  ]);
+  const running = job.state === "running";
+  const facts = [PROVIDER[job.provider]?.type, settings(job), when(job.created_at), runtime(job)];
+  const main = [
+    element("strong", { textContent: title(job) }),
+    element("small", { textContent: facts.filter(Boolean).join(" · ") }),
+  ];
+  if (job.error) main.push(element("small", { className: "row-error", textContent: job.error }));
+  if (running) main.push(element("span", { className: "job-progress" }, [element("small", { textContent: progressText(job) }), progressBar(job.progress?.fraction, true)]));
+  const link = element("a", { className: "job-row", href: `/jobs/${job.id}` }, [thumbnail(job), element("span", { className: "job-main" }, main), stateChip(job)]);
   const item = element("li", {}, [link]);
   item.dataset.id = job.id;
   item.dataset.state = job.state;
-  item.dataset.created = job.created_at;
   return item;
 }
 
-// Rebuild only the rows whose data changed, so a live list keeps its other nodes (and their players) as they are.
-export function keyed(cache, items, build) {
-  const kept = new Map();
-  const nodes = items.map((item) => {
-    const key = JSON.stringify(item);
-    const node = cache.get(item.id)?.key === key ? cache.get(item.id).node : build(item);
-    kept.set(item.id, { key, node });
-    return node;
-  });
-  cache.clear();
-  for (const [id, entry] of kept) cache.set(id, entry);
-  return nodes;
+// A finished video or image, large enough to recognise.
+export function resultCard(job) {
+  return element("li", {}, [
+    element("a", { className: "result", href: `/jobs/${job.id}` }, [
+      thumbnail(job),
+      element("strong", { textContent: title(job) }),
+      element("small", { textContent: `${PROVIDER[job.provider]?.type ?? job.provider} · ${when(job.created_at)}` }),
+    ]),
+  ]);
 }
 
-export function connect(onJob, delay = 1000) {
-  const socket = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws/jobs`);
-  socket.onopen = () => (delay = 1000);
-  socket.onmessage = (event) => onJob(JSON.parse(event.data));
-  socket.onclose = () => setTimeout(() => connect(onJob, Math.min(delay * 2, 15_000)), delay);
+// The Jobs page: every job by day, newest first. A project's file analyses, one job per file, fold into one entry.
+
+const VIEWS = {
+  all: [],
+  active: ACTIVE,
+  done: ["succeeded"],
+  stopped: ["failed", "interrupted", "cancelled"],
+};
+const PAGE_SIZE = 200;
+const MOST = 500; // the API's limit
+
+function entries(jobs) {
+  const found = [];
+  for (const job of jobs) {
+    const last = found.at(-1);
+    if (job.provider === "analysis" && last?.analyses && day(last.jobs[0].created_at) === day(job.created_at)) last.jobs.push(job);
+    else if (job.provider === "analysis") found.push({ analyses: true, jobs: [job] });
+    else found.push({ jobs: [job] });
+  }
+  // Named after its oldest job, which stays while newer files join.
+  return found.map((entry) => ({ ...entry, id: entry.jobs.at(-1).id, day: day(entry.jobs[0].created_at) }));
 }
 
-export async function api(path, options = {}) {
-  const response = await fetch(path, { headers: { "Content-Type": "application/json" }, ...options });
-  const body = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(body.detail ?? `${response.status} ${response.statusText}`);
-  return body;
+function analysesEntry(entry) {
+  const counts = new Map();
+  for (const job of entry.jobs) counts.set(job.state, (counts.get(job.state) ?? 0) + 1);
+  const tally = [...counts].map(([state, count]) => chip(`${count} ${(STATE_LABEL[state] ?? state).toLowerCase()}`, state));
+  const symbol = element("span", { className: "thumb icon" });
+  symbol.dataset.icon = "analysis";
+  const summary = element("span", { className: "job-row" }, [
+    symbol,
+    element("span", { className: "job-main" }, [
+      element("strong", { textContent: `${plural(entry.jobs.length, "file")} analyzed for Montage` }),
+      element("small", { textContent: when(entry.jobs[0].created_at) }),
+    ]),
+    element("span", { className: "tally" }, tally),
+  ]);
+  return element("li", {}, [disclosure(`analyses-${entry.id}`, summary, [element("ul", { className: "job-list" }, entry.jobs.map(jobRow))])]);
 }
 
-// Lists: the dashboard's recent jobs and the Jobs page, filtered by state, kept live.
+function initList(root) {
+  const list = root.querySelector("[data-jobs]");
+  const buttons = [...root.querySelectorAll("[data-show]")];
+  const type = root.querySelector("[data-type]");
+  const older = root.querySelector("[data-older]");
+  const query = new URLSearchParams(location.search);
+  const jobs = new Map();
+  const rows = new Map();
+  let view = Object.hasOwn(VIEWS, query.get("show")) ? query.get("show") : "all";
+  let limit = PAGE_SIZE;
+  type.value = query.get("type") ?? "";
+  if (type.selectedIndex < 0) type.value = "";
 
-function initList(list) {
-  const limit = Number(list.dataset.limit ?? 50);
-  const empty = list.parentElement.querySelector("[data-jobs-empty]");
-  const buttons = [...document.querySelectorAll("[data-filter]")];
-  let filter = new URLSearchParams(location.search).get("state") ?? "";
+  const shown = (job) => (!VIEWS[view].length || VIEWS[view].includes(job.state)) && (!type.value || job.provider === type.value);
 
-  const show = (job) => !filter || job.state === filter;
-  const refreshEmpty = () => (empty.hidden = list.childElementCount > 0);
-
-  function upsert(job) {
-    const old = list.querySelector(`[data-id="${job.id}"]`);
-    if (!show(job)) {
-      old?.remove();
-    } else if (old) {
-      old.replaceWith(jobRow(job));
-    } else {
-      // Newest first: an older job that changed is placed by its creation time, not on top.
-      const next = [...list.children].find((row) => row.dataset.created < job.created_at);
-      list.insertBefore(jobRow(job), next ?? null);
-      while (list.childElementCount > limit) list.lastElementChild.remove();
-    }
-    refreshEmpty();
+  function render() {
+    const ordered = [...jobs.values()].filter(shown).sort((a, b) => b.created_at.localeCompare(a.created_at));
+    const items = type.value === "analysis" ? ordered.map((job) => ({ id: job.id, day: day(job.created_at), jobs: [job] })) : entries(ordered);
+    const withDays = items.flatMap((item, index) => (item.day === items[index - 1]?.day ? [item] : [{ id: `day-${item.day}`, heading: item.day }, item]));
+    place(list, keyed(rows, withDays, (item) => {
+      if (item.heading) return element("li", { className: "day" }, [element("h2", { textContent: item.heading })]);
+      return item.jobs.length > 1 ? analysesEntry(item) : jobRow(item.jobs[0]);
+    }));
+    root.querySelector("[data-jobs-empty]").hidden = items.length > 0;
   }
 
   async function load() {
-    for (const button of buttons) button.setAttribute("aria-pressed", String(button.dataset.filter === filter));
-    const query = new URLSearchParams({ limit: String(limit), ...(filter ? { state: filter } : {}) });
-    const jobs = await api(`/api/jobs?${query}`);
-    list.replaceChildren(...jobs.map(jobRow));
-    refreshEmpty();
+    for (const button of buttons) button.setAttribute("aria-pressed", String(button.dataset.show === view));
+    const parameters = new URLSearchParams({ limit: String(limit) });
+    for (const state of VIEWS[view]) parameters.append("state", state);
+    if (type.value) parameters.append("provider", type.value);
+    const found = await api(`/api/jobs?${parameters}`);
+    jobs.clear();
+    for (const job of found) jobs.set(job.id, job);
+    older.hidden = found.length < limit || limit >= MOST;
+    render();
+  }
+
+  const failed = (error) => {
+    const empty = root.querySelector("[data-jobs-empty]");
+    empty.hidden = false;
+    empty.textContent = error.message;
+  };
+
+  function change() {
+    limit = PAGE_SIZE;
+    const chosen = new URLSearchParams({ ...(view !== "all" && { show: view }), ...(type.value && { type: type.value }) });
+    history.replaceState(null, "", chosen.size ? `?${chosen}` : location.pathname);
+    load().catch(failed);
   }
 
   for (const button of buttons) {
     button.addEventListener("click", () => {
-      filter = button.dataset.filter;
-      history.replaceState(null, "", filter ? `?state=${filter}` : location.pathname);
-      load();
+      view = button.dataset.show;
+      change();
     });
   }
-  load();
-  connect(upsert);
+  type.addEventListener("change", change);
+  older.addEventListener("click", () => {
+    limit = MOST;
+    load().catch(failed);
+  });
+  follow("/ws/jobs", (job) => {
+    jobs.set(job.id, job);
+    render();
+  }, { onOpen: () => load().catch(failed) });
 }
 
 // Detail: one job, its player, parameters and actions.
@@ -204,14 +227,13 @@ function players(job) {
     } else if (kind(asset) === "audio") {
       player = element("audio", { src: url, controls: true, preload: "metadata" });
     } else {
-      player = element("p", { className: "hint", textContent: asset.media_type ?? "file" });
+      player = ""; // a data file: its caption offers it
     }
-    const size = asset.size == null ? DASH : `${(asset.size / 2 ** 20).toFixed(1)} MiB`;
-    const download = element("a", { className: "open", href: assetUrl(job, index, true), textContent: "Download" });
+    const size = asset.size == null ? DASH : bytes(asset.size);
+    const download = element("a", { className: "button", href: assetUrl(job, index, true), textContent: "Download" });
     download.toggleAttribute("hidden", asset.size == null);
     const caption = element("figcaption", {}, [
-      element("span", { textContent: `${asset.path} · ${size}` }),
-      element("code", { textContent: asset.sha256 ? `sha256 ${asset.sha256.slice(0, 16)}…` : "" }),
+      element("span", { textContent: `${name} · ${size}`, title: asset.sha256 ? `${asset.path} · sha256 ${asset.sha256}` : asset.path }),
       download,
     ]);
     return element("figure", { className: "player" }, [player, caption]);
@@ -230,14 +252,15 @@ function fileRows(job) {
 
 function parameterRows(job) {
   if (job.provider === "download") return fileRows(job);
-  const rows = Object.entries(job.parameters).map(([key, value]) => {
+  const shown = Object.entries(job.parameters).filter(([key]) => !["project", "summary"].includes(key)); // the page links and says them
+  const rows = shown.map(([key, value]) => {
     const seed = job.seeds[key];
-    const shown = seed != null && seed !== value ? `${value} → ${seed}` : String(value);
-    const text = element("dd", { textContent: shown });
+    const used = seed != null && seed !== value ? `${value} → ${seed}` : String(value);
+    const text = element("dd", { textContent: used });
     if (typeof value === "string" && value.length > 60) text.className = "long";
     return element("div", {}, [element("dt", { textContent: key }), text]);
   });
-  return rows.length ? rows : [element("p", { className: "hint", textContent: "No detected inputs." })];
+  return rows.length ? rows : [element("p", { className: "hint", textContent: "This job took no settings." })];
 }
 
 function initDetail(root) {
@@ -277,10 +300,14 @@ function initDetail(root) {
     state.textContent = STATE_LABEL[job.state] ?? job.state;
     state.dataset.state = job.state;
     setField("progress", progressText(job));
-    updateBar(root.querySelector("[data-progress-bar]"), job);
+    updateBar(root.querySelector("[data-progress-bar]"), job.progress?.fraction, job.state === "running");
+    setField("type", [PROVIDER[job.provider]?.type, settings(job)].filter(Boolean).join(" · "));
+    const project = root.querySelector("[data-project-link]");
+    project.hidden = !job.parameters.project;
+    project.href = `/montage/${job.parameters.project}`;
     for (const name of ["id", "provider", "provider_job_id", "model"]) setField(name, job[name]);
     setField("provider_job_label", PROVIDER[job.provider]?.request);
-    root.querySelector('[data-field="provider_job_id"]').parentElement.hidden = ["download", "analysis", "render"].includes(job.provider);  // Studio is the provider
+    root.querySelector('[data-field="provider_job_id"]').parentElement.hidden = !PROVIDER[job.provider]?.request;  // without one, Studio is the provider
     setField("prompt_label", PROVIDER[job.provider]?.prompt);
     for (const row of root.querySelectorAll("[data-paid]")) row.hidden = !paid;
     setField("charge", job.charge ? `${usd(job.charge.usd)} · ${job.charge.state}` : "nothing reserved");
@@ -291,8 +318,10 @@ function initDetail(root) {
     error.textContent = job.error ?? "";
     error.hidden = !job.error;
     root.querySelector("[data-parameters]").replaceChildren(...parameterRows(job));
+    buttons.cancel.hidden = FINAL.has(job.state);
     buttons.cancel.disabled = FINAL.has(job.state) || (paid && job.state === "running");
     buttons.cancel.title = paid && job.state === "running" ? "Higgsfield has started it; it runs to its end." : "";
+    buttons.rerun.hidden = job.provider === "production"; // Produce on the Montage page resumes from what is done
     buttons.open.hidden = job.provider !== "comfyui";
     buttons.open.disabled = !job.has_graph;
     buttons.open.title = job.has_graph ? "Open this job's graph in ComfyUI" : "This job has no editor graph.";
@@ -303,7 +332,7 @@ function initDetail(root) {
       root.querySelector("[data-media]").replaceChildren(...media);
       const empty = root.querySelector("[data-media-empty]");
       empty.hidden = media.length > 0;
-      empty.textContent = FINAL.has(job.state) && job.state !== "succeeded" ? "This job produced no result." : "The result appears here when the job succeeds.";
+      empty.textContent = FINAL.has(job.state) && job.state !== "succeeded" ? "This job produced no result." : "The result appears here when the job is done.";
       if (job.provider === "download") empty.textContent = job.state === "succeeded" ? "Installed and verified in ComfyUI's models folder." : "The files land in ComfyUI's models folder once each one's SHA-256 matches.";
     }
   }
@@ -359,7 +388,7 @@ function initDetail(root) {
     root.querySelector("[data-prompt]").textContent = JSON.stringify(job.prompt, null, 1);
     render();
   }, (error) => say(error.message));
-  connect((event) => {
+  follow("/ws/jobs", (event) => {
     if (event.id !== id || !job) return;
     job = { ...job, ...event };
     render();
@@ -367,6 +396,7 @@ function initDetail(root) {
   });
 }
 
-for (const list of document.querySelectorAll("[data-jobs]")) initList(list);
+const page = document.querySelector("[data-jobs-page]");
+if (page) initList(page);
 const detail = document.querySelector("[data-job]");
 if (detail) initDetail(detail);
