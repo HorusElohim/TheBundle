@@ -1318,7 +1318,7 @@ class Meter:
     def due(self, value: int, final: bool = False) -> bool:
         """Note `value`; True when a new rate was measured (or on the first value), so progress is worth publishing.
         The `final` value is always measured, over however short an interval it closes."""
-        self.latest, moment = value, time.monotonic()
+        self.latest, moment = value, time.perf_counter()  # monotonic() can stand still for 16 ms on Windows
         if self._at is None:
             self._at, self._value = moment, value
             return True
