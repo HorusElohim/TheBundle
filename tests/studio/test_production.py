@@ -273,13 +273,18 @@ def _chronology_files(folder):
     from test_director import _make
 
     folder.mkdir()
-    burst = Image.new("RGB", (320, 480), "#467a99")
-    draw = ImageDraw.Draw(burst)
-    draw.rectangle((30, 55, 180, 230), fill="#fcd35f")
-    draw.ellipse((75, 120, 295, 430), fill="#873835")
-    for x in range(82, 280, 12):
-        draw.line((x, 205, x, 280), fill="#f6e8ac", width=3)
-    near = ImageEnhance.Brightness(burst.crop((3, 5, 317, 475)).resize(burst.size)).enhance(1.05)
+
+    def scene(moved):  # a handheld burst: the subject moves within the scene between two shots
+        picture = Image.new("RGB", (320, 480), "#467a99")
+        draw = ImageDraw.Draw(picture)
+        draw.rectangle((30, 55, 180, 230), fill="#fcd35f")
+        draw.ellipse((75 - moved, 120 + moved, 295 - moved, 430 + moved), fill="#873835")
+        for x in range(82 - moved, 280 - moved, 12):
+            draw.line((x, 205 + moved, x, 280 + moved), fill="#f6e8ac", width=3)
+        return picture
+
+    burst = scene(0)
+    near = ImageEnhance.Brightness(scene(24).crop((3, 5, 317, 475)).resize(burst.size)).enhance(1.05)
     near = near.filter(ImageFilter.GaussianBlur(1.1))
     other = Image.new("RGB", burst.size, "#ccccaa")
     draw = ImageDraw.Draw(other)
@@ -318,7 +323,7 @@ def _chronology_files(folder):
     _make(score, "-f", "lavfi", "-i", "sine=f=330:r=48000:d=24", "-c:a", "aac")
     return {
         "AAA-undated.jpg": still(other.transpose(Image.Transpose.ROTATE_90)),
-        "b-burst.jpg": still(near, date, fraction="3"),
+        "b-burst.jpg": still(near, "2025:07:08 12:00:05"),
         "a-landscape.mov": video.read_bytes(),
         "c-control.HEIC": still(other, "2025:07:08 06:00:00", "-04:00", heic=True),
         "z-best.jpg": winner,

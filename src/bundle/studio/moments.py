@@ -48,7 +48,10 @@ from bundle.core.data import Data, Field
 
 from .analysis import Manifest, Scene, SceneMetrics, _key, scene_metrics
 
-SCORER_VERSION = 4
+SCORER_VERSION = 5
+# Stills this close in time and picture are one burst. Measured on real handheld phone photos: repeats of a subject
+# correlated 0.86 or more, up to 5 s apart; different shots 0.81 or less.
+BURST_S, BURST_ALIKE = 10.0, 0.84
 STILL_S = 1.0  # how long a still counts for, wherever a duration is needed
 COMPONENTS = ("action", "sound", "expression", "moment", "distinct")
 # Words of the describer's answer (the analysis asks for who is there, what they do, the light and the mood).
@@ -344,32 +347,26 @@ def rank(footage: list[Footage], config: MomentsConfig | None = None) -> Ranking
 
 
 def _burst_similarity(a: Footage, b: Footage, left: np.ndarray, right: np.ndarray) -> float | None:
-    """Tiny upright RGB pictures: allow a small shift and exposure change only with nearby capture evidence."""
+    """How alike two stills of one burst are: tiny upright RGB pictures, correlated so that exposure does not count,
+    at the best of the small shifts a hand makes. None when they are not repeats of each other."""
     av, bv = a.manifest.probe.video, b.manifest.probe.video
     if not all((av.width, av.height, bv.width, bv.height)):
         return None
     if abs(math.log((av.width * bv.height) / (av.height * bv.width))) > 0.08:
         return None
-    nearby = a.captured_at is not None and b.captured_at is not None
-    if nearby and abs((a.captured_at - b.captured_at).total_seconds()) > 3:
-        return None
     # Without time evidence, accept only a much closer, unshifted match (e.g. another JPEG encode).
-    if not nearby:
+    if a.captured_at is None or b.captured_at is None:
         error = float(np.abs(left - right).mean())
         return 1 - error / 255 if error <= 3 else None
+    if abs((a.captured_at - b.captured_at).total_seconds()) > BURST_S:
+        return None
     height, width = left.shape[:2]
     centre = left[1:-1, 1:-1]
     if float(centre.std(axis=(0, 1)).mean()) < 12:  # no reliable spatial evidence
         return None
-    errors = []
-    for y, x in itertools.product(range(3), repeat=2):
-        delta = centre - right[y : y + height - 2, x : x + width - 2]
-        if abs(exposure := float(np.median(delta))) <= 24:
-            residual = np.abs(delta - exposure)
-            if float(np.percentile(residual, 90)) <= 20:
-                errors.append(float(residual.mean()))
-    error = min(errors, default=math.inf)
-    return 1 - error / 255 if error <= 8 else None
+    shifted = [right[y : y + height - 2, x : x + width - 2] for y, x in itertools.product(range(3), repeat=2)]
+    alike = max((float(np.corrcoef(centre.ravel(), view.ravel())[0, 1]) for view in shifted if view.std() > 0), default=0.0)
+    return alike if alike >= BURST_ALIKE else None
 
 
 def _reject_still_copies(candidates: list[Candidate], signatures: list[np.ndarray | None], footage: dict[str, Footage]) -> None:

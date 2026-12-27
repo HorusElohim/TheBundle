@@ -322,7 +322,7 @@ already picked (from half alike) and subtracting 0.08 per pick already taken fro
 an existing pick is still rejected as its near-copy. Diversity can move a shot later without making it ineligible;
 this can surface more distinct shots from one file when there are few other choices. Nothing here orders an edit.
 
-The ranking (`scorer` `moments-4`) names each source's manifest file and lists every segment by a stable id (the file's
+The ranking (`scorer` `moments-5`) names each source's manifest file and lists every segment by a stable id (the file's
 media id and start, unique even for the same bytes imported twice), its range of source time, score components, cues,
 rank and rejection. It is written to `<data>/montage/moments/<project>/` under a key over the scorer version, its
 configuration and those manifests, so the same analysis gives the same file and a re-analysis gives a new one.
@@ -380,9 +380,9 @@ mtime is never used. Offsets increase within a video. Existing imports refresh t
 or frame reanalysis; a newly directed edit gets a new revision without rewriting old timelines or exports.
 
 **Burst stills** are filtered before the ranked selection, including its non-selected fallbacks. Exact copies use the
-original's digest. For visually close stills, the ranker compares upright RGB fingerprints, requiring a similar aspect
-ratio and no more than three seconds between known capture times. A small shift and exposure change are tolerated
-only with enough spatial detail; if a date is missing, only very close unshifted matches qualify. The best usable
+original's digest. For visually close stills, the ranker correlates upright RGB fingerprints (0.84 or more, whatever the
+exposure, at the best small shift), requiring a similar aspect ratio, enough spatial detail and no more than ten seconds
+between known capture times; if a date is missing, only very close unshifted matches qualify. The best usable
 technical-quality representative is kept; duplicate and rejected originals remain available in the project.
 
 **The director** (`director.py`, `director-7`) records these local decisions in the plan:
