@@ -34,7 +34,7 @@ from bundle.studio.workflows import WorkflowError
 
 from ...core import SiteManifest, initialize_pages
 from ...core.security import DEFAULT_SECURITY_HEADERS
-from .pages import budget, comfy, dashboard, jobs, models, montage, storyboards, workflows
+from .pages import budget, comfy, dashboard, devices, jobs, models, montage, storyboards, workflows
 
 
 async def refusal(request: Request, error: Exception) -> JSONResponse:
@@ -74,6 +74,7 @@ def site_manifest(settings: StudioSettings | None = None) -> SiteManifest:
             montage.page,
             storyboards.page,
             workflows.page,
+            devices.page,
             models.page,
             jobs.page,
             budget.page,

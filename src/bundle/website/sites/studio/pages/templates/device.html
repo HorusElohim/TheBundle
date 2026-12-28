@@ -1,0 +1,18 @@
+{% extends "layout.html" %}
+{% block scripts %}
+  <link rel="stylesheet" href="{{ url_for('static', path='devices.css') }}?v={{ asset_version }}">
+  <script type="module" src="{{ url_for('static', path='device.js') }}?v={{ asset_version }}"></script>
+{% endblock %}
+{% block title %}{{ device.name }} · TheBundle Studio{% endblock %}
+{% block main %}
+  <main class="page wide" data-device="{{ device.id }}">
+    <div class="page-head">
+      <div><a class="back" href="/devices">Devices</a><h1>{{ device.name }}</h1><p class="sub">{{ device.maker }}<span class="chip" data-state="" data-status>Not connected</span></p></div>
+      <div class="actions"><button type="button" class="primary" data-connect>Connect</button><button type="button" data-lights disabled>Test the lights</button><button type="button" data-train>Train my hands</button></div>
+    </div>
+    <p class="notice" data-notice role="status"></p>
+    <div class="controller" data-drawing></div>
+    <section class="readout" aria-live="polite" data-readout><h2>Touch any control</h2><p class="hint">On the device, or on the drawing.</p></section>
+    <details class="more"><summary>MIDI messages</summary><ol class="midi-log" data-log></ol><p class="hint">Source: {{ device.source }}.</p></details>
+  </main>
+{% endblock %}
