@@ -1,0 +1,55 @@
+{% extends "layout.html" %}
+{% block scripts %}
+  <link rel="stylesheet" href="{{ url_for('static', path='audio.css') }}?v={{ asset_version }}">
+  <script type="module" src="{{ url_for('static', path='music.js') }}?v={{ asset_version }}"></script>
+{% endblock %}
+{% block title %}Music · TheBundle Studio{% endblock %}
+{% block main %}
+  <main class="page" data-music>
+    <div class="page-head"><div><h1>Music</h1><p class="sub" data-summary></p></div></div>
+    <p class="error" data-problem hidden></p>
+
+    <section class="card prep" aria-labelledby="prep-title" data-prep hidden>
+      <div class="stack"><h2 id="prep-title"></h2><p class="hint" data-prep-text></p></div>
+      <div class="actions"><button type="button" data-prepare>Prepare cues</button><button type="button" data-export>Export to rekordbox</button></div>
+      <p class="status" data-prep-status role="status"></p>
+      <ol class="steps-list" data-import-steps hidden>
+        <li>In rekordbox, open Preferences, Advanced, Database, and choose this file under rekordbox xml: <code data-xml></code></li>
+        <li>In the tree on the left, open rekordbox xml, then the playlist <strong>Studio prepared</strong>. If the entry is missing, turn it on under Preferences, View, Layout.</li>
+        <li>Try one track first: right-click it and choose Import To Collection. When it looks right, do the rest.</li>
+      </ol>
+    </section>
+
+    <section class="block" aria-label="Tracks">
+      <div class="toolbar">
+        <input type="search" data-search aria-label="Search tracks" placeholder="Title, artist, 128 or 8A" autocomplete="off">
+        <div class="segments" role="group" aria-label="Show" data-filter>
+          <button type="button" value="all" aria-pressed="true">All</button>
+          <button type="button" value="available" aria-pressed="false">On this computer</button>
+          <button type="button" value="bare" aria-pressed="false">No cues</button>
+          <button type="button" value="spotify" aria-pressed="false">Spotify</button>
+          <button type="button" value="edit" aria-pressed="false">My edits</button>
+        </div>
+        <label class="inline">Sort <select data-sort><option value="plays">Most played</option><option value="title">Title</option><option value="bpm">Tempo</option><option value="key">Key</option></select></label>
+      </div>
+      <ul class="track-list" data-tracks></ul>
+      <p class="hint well" data-empty hidden>No track matches.</p>
+      <button type="button" data-more hidden>Show more</button>
+    </section>
+
+    <section class="card" aria-labelledby="spotify-title" data-spotify hidden>
+      <h2 id="spotify-title">Spotify</h2>
+      <p class="hint" data-spotify-text></p>
+      <form class="form" data-spotify-form hidden>
+        <ol class="steps-list">
+          <li>Open <a href="https://developer.spotify.com/dashboard" target="_blank" rel="noopener">Spotify's developer page</a> with your Premium account and create an app that uses the Web API.</li>
+          <li>As its redirect address, enter <code>{{ spotify_address }}</code></li>
+          <li>Paste the app's Client ID here. There is no password to copy.</li>
+        </ol>
+        <div class="actions"><input name="client_id" required maxlength="64" autocomplete="off" spellcheck="false" aria-label="Spotify Client ID" placeholder="Client ID"><button type="submit">Connect Spotify</button></div>
+      </form>
+      <div class="actions"><button type="button" data-disconnect hidden>Disconnect Spotify</button></div>
+      <p class="status" data-spotify-status role="status"></p>
+    </section>
+  </main>
+{% endblock %}

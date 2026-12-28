@@ -35,6 +35,8 @@ import bundle.pods
 from bundle.core import logger
 from bundle.core.data import Data, Field
 
+from .audio.spotify import ACCOUNTS_URL as SPOTIFY_ACCOUNTS_URL
+from .audio.spotify import API_URL as SPOTIFY_API_URL
 from .catalog import CATALOG
 from .higgsfield import API_URL
 from .sources import poll_comfy, poll_pods, sample_host, stream_gpus
@@ -75,6 +77,11 @@ class StudioSettings(Data):
     models_catalog: Path = CATALOG
     # The Portalis receiver's private directory (mode 0700): Montage imports shared collections into it. None: off.
     portalis_root: Path | None = None
+    # The audio section: rekordbox's library folder (read, never written) and where Studio puts new music files.
+    rekordbox_dir: Path = Field(default_factory=lambda: Path.home() / "Library" / "Pioneer" / "rekordbox")
+    music_dir: Path = Field(default_factory=lambda: Path.home() / "Music" / "TheBundle Studio")
+    spotify_api_url: str = SPOTIFY_API_URL
+    spotify_accounts_url: str = SPOTIFY_ACCOUNTS_URL
     # Optional download tokens, from the environment: each is sent only to its own host.
     hf_token: SecretStr | None = None
     civitai_token: SecretStr | None = None
@@ -97,6 +104,8 @@ class StudioSettings(Data):
             "higgsfield_key_secret": os.getenv("HF_API_KEY_SECRET"),
             "models_root": os.getenv("BUNDLE_STUDIO_MODELS"),
             "portalis_root": os.getenv("BUNDLE_STUDIO_PORTALIS"),
+            "rekordbox_dir": os.getenv("BUNDLE_STUDIO_REKORDBOX"),
+            "music_dir": os.getenv("BUNDLE_STUDIO_MUSIC"),
             "hf_token": os.getenv("HF_TOKEN"),
             "civitai_token": os.getenv("CIVITAI_TOKEN"),
         }

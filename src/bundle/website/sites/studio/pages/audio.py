@@ -1,0 +1,211 @@
+# Copyright 2026 HorusElohim
+#
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+
+"""The audio section: the DJ library, a track's page, the recorded sets, the practice decks, and their API.
+
+A request names a track by its id in the library; the file it stands for is never taken from, or told to, a page.
+"""
+
+from typing import Annotated
+
+from fastapi import BackgroundTasks, Depends, Request
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
+from starlette.requests import HTTPConnection
+
+from bundle.core.data import Data, Field
+from bundle.studio.audio import AudioError, AudioService, Cue
+from bundle.studio.audio.coach import Check
+from bundle.studio.audio.spotify import SpotifyError
+from bundle.studio.audio.waves import Block
+from bundle.website.core.templating import PageModule, base_context
+
+from .origin import refuse_cross_site
+
+page = PageModule(__file__, "Audio", slug="audio")
+guarded = [Depends(refuse_cross_site)]
+LOOPBACK = ("127.0.0.1", "localhost", "::1")
+
+
+class CuesRequest(Data):
+    cues: list[Cue] = Field(max_length=64)
+
+
+class EditRequest(Data):
+    blocks: list[Block] = Field(min_length=1, max_length=400)
+    name: str = Field(default="", max_length=120)
+
+
+class SpotifyRequest(Data):
+    client_id: str = Field(max_length=64)
+
+
+def audio(connection: HTTPConnection) -> AudioService:
+    return connection.app.state.studio_audio
+
+
+Service = Annotated[AudioService, Depends(audio)]
+
+
+def render(request: Request, template: str, active: str, **context: str) -> HTMLResponse:
+    return page.templates.TemplateResponse(request, template, base_context(request, {"active": active, **context}))
+
+
+@page.router.get("/audio", response_class=HTMLResponse)
+async def music_page(request: Request) -> HTMLResponse:
+    return render(request, "audio.html", "audio", spotify_address=callback_address(request))
+
+
+@page.router.get("/audio/sets", response_class=HTMLResponse)
+async def sets_page(request: Request) -> HTMLResponse:
+    return render(request, "sets.html", "sets")
+
+
+@page.router.get("/audio/practice", response_class=HTMLResponse)
+async def practice_page(request: Request) -> HTMLResponse:
+    return render(request, "practice.html", "practice")
+
+
+@page.router.get("/audio/tracks/{track_id}", response_class=HTMLResponse)
+async def track_page(request: Request, service: Service, track_id: str) -> HTMLResponse:
+    await service.track(track_id)
+    return render(request, "track.html", "audio", track_id=track_id)
+
+
+@page.router.get("/api/audio", dependencies=guarded)
+async def overview(service: Service, background: BackgroundTasks):
+    """The library with what is connected; names still missing are asked of Spotify once this is answered."""
+    background.add_task(service.learn_names)
+    return await service.overview()
+
+
+@page.router.get("/api/audio/tracks/{track_id}", dependencies=guarded)
+async def track(service: Service, track_id: str):
+    return await service.detail(track_id)
+
+
+@page.router.get("/api/audio/tracks/{track_id}/wave", dependencies=guarded)
+async def wave(service: Service, track_id: str) -> Response:
+    """The waveform: 150 columns a second, three bytes each (low, mid and high band)."""
+    return Response(service.wave(await service.track(track_id)), media_type="application/octet-stream")
+
+
+@page.router.get("/api/audio/tracks/{track_id}/sound", dependencies=guarded)
+async def sound(service: Service, track_id: str) -> FileResponse:
+    return FileResponse(service.file(await service.track(track_id)))
+
+
+@page.router.get("/api/audio/tracks/{track_id}/alignment", dependencies=guarded)
+async def alignment(service: Service, track_id: str):
+    """How far this file's heard beats sit from rekordbox's grid."""
+    return await service.alignment(await service.track(track_id))
+
+
+@page.router.put("/api/audio/tracks/{track_id}/cues", dependencies=guarded)
+async def set_cues(service: Service, track_id: str, body: CuesRequest):
+    await service.set_cues(track_id, body.cues)
+    return await service.detail(track_id)
+
+
+@page.router.delete("/api/audio/tracks/{track_id}/cues", dependencies=guarded)
+async def forget_cues(service: Service, track_id: str):
+    """Drop Studio's cues for the track: rekordbox's own are back."""
+    await service.track(track_id)
+    await service.forget_cues(track_id)
+    return await service.detail(track_id)
+
+
+@page.router.post("/api/audio/tracks/{track_id}/edits", dependencies=guarded)
+async def make_edit(service: Service, track_id: str, body: EditRequest) -> JSONResponse:
+    edit_id = await service.edit(track_id, body.blocks, body.name)
+    return JSONResponse(await service.detail(edit_id), status_code=201)
+
+
+@page.router.post("/api/audio/prepare", dependencies=guarded)
+async def prepare(service: Service):
+    """Suggested cues for every track without any."""
+    return {"prepared": await service.prepare_all()}
+
+
+@page.router.post("/api/audio/export", dependencies=guarded)
+async def export(service: Service):
+    """Write the prepared tracks as rekordbox XML; the owner imports it in rekordbox."""
+    path, count = await service.export()
+    return {"path": str(path), "tracks": count}
+
+
+@page.router.get("/api/audio/sets", dependencies=guarded)
+async def recorded_sets(service: Service):
+    return await service.sets()
+
+
+@page.router.get("/api/audio/sets/{set_id}", dependencies=guarded)
+async def recorded_set(service: Service, set_id: str):
+    return await service.recorded_set(set_id)
+
+
+@page.router.get("/api/audio/pair", dependencies=guarded)
+async def pair(service: Service):
+    """Two tracks worth beatmatching."""
+    return await service.pair()
+
+
+@page.router.get("/api/audio/practice", dependencies=guarded)
+async def attempts(service: Service):
+    return service.attempts()
+
+
+@page.router.post("/api/audio/practice", status_code=201, dependencies=guarded)
+async def practise(service: Service, body: Check):
+    return service.practise(body).model_dump(mode="json", exclude={"check": {"samples"}})
+
+
+# Spotify
+
+
+def callback_address(request: Request) -> str:
+    """Where Spotify sends the owner back. It accepts this computer only by its number, not as "localhost"."""
+    return str(request.url_for("spotify_callback")).replace("//localhost", "//127.0.0.1", 1)
+
+
+@page.router.post("/api/audio/spotify", dependencies=guarded)
+async def connect_spotify(request: Request, service: Service, body: SpotifyRequest):
+    if request.url.hostname not in LOOPBACK:
+        raise AudioError("Spotify only signs in on the computer Studio runs on. Open Studio there.")
+    try:
+        return {"url": service.spotify.sign_in(body.client_id, callback_address(request))}
+    except SpotifyError as error:
+        raise AudioError(str(error)) from error
+
+
+@page.router.get("/audio/spotify/callback")
+async def spotify_callback(service: Service, state: str = "", code: str = "") -> RedirectResponse:
+    """Spotify's answer. `state` proves this browser asked; the problem, if any, shows on the Music page."""
+    try:
+        await service.spotify.finish(state, code)
+        await service.learn_names()
+    except SpotifyError as error:
+        service.spotify.problem = str(error)
+    return RedirectResponse("/audio", status_code=303)
+
+
+@page.router.delete("/api/audio/spotify", dependencies=guarded)
+async def disconnect_spotify(service: Service):
+    """Forget the account and every name it gave."""
+    service.spotify.disconnect()
+    return {"connected": False}

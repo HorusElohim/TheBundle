@@ -18,6 +18,7 @@ Every page is reached from Studio's navigation: **Home** (`/`: where to start, t
 and this host's telemetry), **Montage** (`/montage`: make a montage from a Portalis share link; each link is a project
 whose page goes step by step, Files, Scenes, Best moments, Edit, Video), **Storyboards** (`/storyboards`),
 **Workflows** (`/workflows`: ComfyUI's library with a run page per workflow, or the curated paid Higgsfield models),
+**Music**, **Practice** and **Sets** (`/audio`: the DJ library, see [Audio](#audio)), **Devices** (`/devices`),
 **Jobs** (`/jobs`: every job by day, live, by state and type, with a project's file analyses folded into one entry; each
 opens its page with the result, and the approval of a paid job), **Models** (`/models`: the catalog with each model's
 state, license and workflows, **Install**, and the files on disk the catalog does not know), **Budget** (`/budget`: the
@@ -39,6 +40,8 @@ which every source has answered, for scripts.
 | `BUNDLE_STUDIO_MODELS` | none | ComfyUI's models folder on this host (the pod's `data/models`); without it Studio shows the catalog but cannot check or install models, and runs workflows unchecked |
 | `HF_TOKEN`, `CIVITAI_TOKEN` | none | Optional download tokens for gated or rate-limited files; each is sent only to its own host (`huggingface.co`, `civitai.com`) |
 | `BUNDLE_STUDIO_PORTALIS` | none | The Portalis receiver's private folder (created mode `0700`); without it Montage is off. Needs the `portalis-peer` binding (see [Montage](#montage)) |
+| `BUNDLE_STUDIO_REKORDBOX` | `~/Library/Pioneer/rekordbox` | rekordbox's library folder, read and never written |
+| `BUNDLE_STUDIO_MUSIC` | `~/Music/TheBundle Studio` | Where the audio section writes edits and the rekordbox XML |
 
 ## Workflow library
 
@@ -569,6 +572,38 @@ originals or the containing directory. Open the MP4 locally for a final check.
 The Python `portalis_peer` integration imports invitations; it has no sender API. The supported GUI share above
 needs no sender binding changes and Studio implements no network publication endpoint. A synthetic loopback
 Nexus-to-`portalis_peer` transfer can verify exact payload bytes without certifying iPhone or LAN reachability.
+
+## Audio
+
+For a DJ who uses rekordbox. Run Studio on the computer that holds the rekordbox library, with the `dj` extra
+(`thebundle[dj]`), and open it at `http://127.0.0.1:8100`: browsers give MIDI, and Spotify its sign-in, only to a page of
+this computer or of an HTTPS site. FFmpeg decodes and writes sound.
+
+- **Music** (`/audio`): the library, by title, tempo (`128`) or Camelot key (`8A`). *Prepare cues* sets hot cues in every
+  track that has none, from rekordbox's phrases: mix in, drop, break, second drop, and a mix out that leaves 16 bars.
+  *Export to rekordbox* writes `rekordbox.xml`, which the owner imports in rekordbox.
+- **A track** (`/audio/tracks/{id}`): its waveform in rekordbox's colours, its hot cues, what mixes after it, and *Make an
+  edit*: parts left out or repeated, cut on the beat into a new AIFF with its own grid, phrases and cues.
+- **Sets** (`/audio/sets`): rekordbox's histories, each step judged on tempo (within 6%) and key, with a track of the
+  library that would have joined two that did not fit. The mix itself is not recorded, so nothing is said about it.
+- **Practice** (`/audio/practice`): two decks in the browser, played from the screen or a controller, without sync.
+  *Check my mix* compares the beats for 10 seconds and says what to correct; every check is kept.
+- **Devices** (`/devices`): a controller drawn live from what it sends, its lights, and a training to find each control.
+
+What it stands on:
+
+- **rekordbox is only read.** `master.db` and its write-ahead log are copied to a private folder, opened there with
+  `pyrekordbox`, and the copy is deleted. Grids, phrases and waveforms come from rekordbox's analysis files on this
+  computer, so a track can be prepared while the drive with its music is unplugged. The one way back is the XML the owner
+  imports; it carries the track's own details, cues and tempo so an import does not blank them.
+- **Heard time is not grid time.** rekordbox counts an MP3 from its first frame and a decoder from its first sound, up to
+  some 25 ms apart, depending on the encoder. `waves.align` measures it per file from the attacks on the beats; decks and
+  edits use the measured offset.
+- **Spotify** gives names only. rekordbox encrypts the names of streaming tracks, which stay unread; the owner connects
+  their own Spotify app (PKCE, no secret) and Studio asks for the names of the tracks already in the library. Spotify's
+  terms allow neither mixing nor analysing its music: it plays in rekordbox. Disconnecting deletes the account and names.
+- **A device is one file** in `bundle/studio/devices/`: controls with their place, MIDI messages, light and purpose. The
+  pages and `midi.js` know no particular controller; adding one is adding its file.
 
 ## Paid generation (Higgsfield)
 

@@ -1,0 +1,51 @@
+// The audio pages' shared words and rows: a track as a line, a key as a colour of the Camelot wheel, a time, a tempo change.
+
+import { DASH, element } from "./ui.js";
+
+export const time = (seconds) => {
+  const whole = Math.max(0, Math.floor(seconds));
+  return `${Math.floor(whole / 60)}:${String(whole % 60).padStart(2, "0")}`;
+};
+export const bpm = (value) => (value == null ? DASH : value.toFixed(Math.abs(value - Math.round(value)) < 0.05 ? 0 : 1));
+export const signed = (value, digits = 1) => {
+  const size = Math.abs(value).toFixed(digits);
+  return Number(size) === 0 ? size : `${value > 0 ? "+" : "−"}${size}`;
+};
+export const title = (track) => track.title ?? (track.source === "spotify" ? "Spotify track" : "Untitled");
+export const RELATION = { same: "same key", relative: "relative key", neighbour: "next key on the wheel", clash: "keys clash", unknown: "key unknown" };
+
+// Neighbours on the wheel get neighbouring hues, so tracks that blend look alike.
+export function keyChip(track) {
+  const chip = element("span", { className: "key-chip", textContent: track.camelot ?? DASH, title: track.key ? `Key: ${track.key}` : "Key unknown" });
+  if (track.camelot) chip.style.setProperty("--hue", String((parseInt(track.camelot, 10) - 1) * 30));
+  chip.classList.toggle("major", Boolean(track.camelot?.endsWith("B")));
+  return chip;
+}
+
+export const spotifyLink = (track) => element("a", { href: `https://open.spotify.com/track/${track.spotify_id}`, target: "_blank", rel: "noopener", textContent: "Open in Spotify" });
+
+export function trackRow(track, { note = "", action } = {}) {
+  const name = element(action ? "button" : "a", { className: "track-name" }, [element("strong", { textContent: title(track) }), element("small", { textContent: track.artist ?? "" })]);
+  if (action) Object.assign(name, { type: "button", onclick: () => action(track) });
+  else name.href = `/audio/tracks/${encodeURIComponent(track.id)}`;
+  const facts = element("span", { className: "track-note" }, [note]);
+  if (track.source === "spotify") facts.append(" ", spotifyLink(track));
+  const row = element("li", { className: "track-row" }, [keyChip(track), name, facts, element("span", { className: "track-bpm", textContent: bpm(track.bpm) }), element("span", { className: "track-time", textContent: time(track.duration_s) })]);
+  row.dataset.id = track.id;
+  return row;
+}
+
+// "128" finds a tempo, "8A" a key, anything else a title or artist.
+export function finder(text) {
+  const wanted = text.trim().toLowerCase();
+  if (/^\d{2,3}$/.test(wanted)) return (track) => track.bpm != null && Math.abs(track.bpm - Number(wanted)) < 1;
+  if (/^(1[0-2]|[1-9])[ab]$/.test(wanted)) return (track) => track.camelot?.toLowerCase() === wanted;
+  const words = wanted.split(/\s+/);
+  return (track) => words.every((word) => `${title(track)} ${track.artist ?? ""}`.toLowerCase().includes(word));
+}
+
+export const deckUrl = (track, part) => `/api/audio/tracks/${encodeURIComponent(track.id)}/${part}`;
+export async function waveOf(track) {
+  const answer = await fetch(deckUrl(track, "wave"));
+  return new Uint8Array(answer.ok ? await answer.arrayBuffer() : 0);
+}

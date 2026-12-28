@@ -1,0 +1,42 @@
+{% extends "layout.html" %}
+{% block scripts %}
+  <link rel="stylesheet" href="{{ url_for('static', path='audio.css') }}?v={{ asset_version }}">
+  <script type="module" src="{{ url_for('static', path='practice.js') }}?v={{ asset_version }}"></script>
+{% endblock %}
+{% block title %}Practice · TheBundle Studio{% endblock %}
+{% block main %}
+  <main class="page wide" data-practice>
+    <div class="page-head">
+      <div><h1>Practice</h1><p class="sub">Two decks and no sync button. Match the beat, then ask how you did.</p></div>
+      <div class="actions"><span class="chip" data-controller data-state="">No controller</span><button type="button" data-connect>Connect controller</button><button type="button" data-pair>Pick two tracks for me</button></div>
+    </div>
+    <p class="notice" data-notice role="status"></p>
+
+    <section class="stage" aria-label="Decks" data-stage>
+      <canvas class="wave" data-wave="1" aria-hidden="true"></canvas>
+      <div class="phase" data-phase><span class="phase-needle" data-needle></span><span class="phase-text" data-phase-text>Play both decks to compare them</span></div>
+      <canvas class="wave" data-wave="2" aria-hidden="true"></canvas>
+    </section>
+
+    <div class="booth">
+      <section class="deck" data-deck="1" aria-label="Deck 1"></section>
+      <section class="mixer" data-mixer aria-label="Mixer"></section>
+      <section class="deck" data-deck="2" aria-label="Deck 2"></section>
+    </div>
+
+    <div class="with-aside">
+      <section class="block" aria-labelledby="crate-title">
+        <div class="block-head"><h2 id="crate-title">Load a track</h2><input type="search" data-search aria-label="Search tracks" placeholder="Title, artist, 128 or 8A" autocomplete="off"></div>
+        <ul class="track-list compact" data-crate></ul>
+        <p class="hint well" data-crate-empty hidden>No track is on this computer right now. Plug in the drive that holds your music and reload.</p>
+      </section>
+      <section class="card" aria-labelledby="coach-title">
+        <h2 id="coach-title">How is the mix?</h2>
+        <div class="segments" role="group" aria-label="Help" data-help><button type="button" value="eyes" aria-pressed="true">With helpers</button><button type="button" value="ears" aria-pressed="false">By ear only</button></div>
+        <button type="button" class="primary" data-check disabled>Check my mix</button>
+        <div data-result aria-live="polite"><p class="hint">Get both decks playing in time, then check. It listens for 10 seconds.</p></div>
+        <div data-history></div>
+      </section>
+    </div>
+  </main>
+{% endblock %}

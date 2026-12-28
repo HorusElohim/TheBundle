@@ -92,6 +92,8 @@ website-core = ["fastapi", "uvicorn[standard]", "jinja2"]
 # studio: the private GPU-host control plane, which also forwards ComfyUI under /comfy/; NumPy measures media and
 # pillow-heif (its own recent libheif) decodes the HEIF/HEIC stills FFmpeg cannot; yt-dlp fetches a soundtrack link.
 studio = ["thebundle[website-core]", "httpx", "websockets", "numpy", "pillow-heif", "yt-dlp"]
+# dj: Studio on the computer that holds the rekordbox library, whose database and analysis files pyrekordbox reads.
+dj = ["thebundle[studio]", "pyrekordbox>=0.5,<0.6"]
 website = [
     "thebundle[website-core]",
     "websockets",

@@ -1,0 +1,454 @@
+# Copyright 2026 HorusElohim
+#
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+
+"""The audio section's service: rekordbox's library as read, with what the owner prepared in Studio beside it.
+
+rekordbox stays the owner of the library: Studio reads a copy, keeps its own cues, edits and practice in
+`<data>/audio/audio.sqlite3`, and writes only new files, in the owner's Studio music folder.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import itertools
+import os
+import random
+import re
+import sqlite3
+import uuid
+from collections.abc import Iterable
+from datetime import datetime
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+from bundle.core import logger
+from bundle.core.data import Data, Field
+
+from ..analysis import AnalysisError
+from ..jobs import now
+from . import coach, keys, waves
+from .model import Analysis, Collection, Cue, Track
+from .rekordbox import RekordboxUnavailable, library_xml, read_analysis, read_collection, read_wave, stamp
+from .spotify import Spotify
+
+if TYPE_CHECKING:
+    from ..hub import StudioSettings
+
+log = logger.get_logger(__name__)
+
+MAX_EDIT_S = 20 * 60
+NOT_HERE = "The file is not on this computer right now. Plug in the drive that holds it and try again."
+
+
+class AudioError(Exception):
+    """An audio request Studio refuses; `status` is the HTTP status that says why."""
+
+    status = 422
+
+
+class AudioNotFound(AudioError):
+    status = 404
+
+
+class AudioConflict(AudioError):
+    status = 409
+
+
+class CueSheet(Data):
+    """The cues of one track as the owner wants them, in place of rekordbox's until exported and imported there."""
+
+    track: str
+    cues: list[Cue] = Field(max_length=64)
+    updated_at: datetime = Field(default_factory=now)
+
+
+class Edit(Data):
+    """A new version of a track, cut on its grid; its waveform is the file `<id>.wave` beside the store."""
+
+    id: str
+    origin: str
+    title: str
+    artist: str | None
+    bpm: float | None
+    key: str | None
+    camelot: str | None
+    duration_s: float
+    path: Path
+    analysis: Analysis
+    cues: list[Cue]
+    created_at: datetime = Field(default_factory=now)
+
+    def track(self) -> Track:
+        described = {"Name": self.title, "Artist": self.artist, "Tonality": self.key}
+        shared = self.model_dump(include={"id", "title", "artist", "bpm", "key", "camelot", "duration_s", "path"})
+        details = {name: value for name, value in described.items() if value}
+        return Track(**shared, cues=self.cues, source="edit", details=details)
+
+
+class Attempt(Data):
+    id: str
+    at: datetime
+    check: coach.Check
+    grade: coach.Grade
+
+
+class AudioStore:
+    """Cue sheets, edits and practice attempts: one SQLite table each, the typed record as JSON."""
+
+    TABLES = ("sheets", "edits", "attempts")
+
+    def __init__(self, path: Path) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        self._db = sqlite3.connect(path, isolation_level=None)
+        self._db.execute("PRAGMA journal_mode=WAL")
+        for table in self.TABLES:
+            self._db.execute(f"CREATE TABLE IF NOT EXISTS {table} (id TEXT PRIMARY KEY, record TEXT NOT NULL)")
+
+    def close(self) -> None:
+        self._db.close()
+
+    def put(self, table: str, records: Iterable[tuple[str, Data]]) -> None:
+        self._db.execute("BEGIN IMMEDIATE")
+        self._db.executemany(
+            f"INSERT INTO {table} VALUES (?, ?) ON CONFLICT (id) DO UPDATE SET record = excluded.record",
+            [(key, record.model_dump_json()) for key, record in records],
+        )
+        self._db.execute("COMMIT")
+
+    def drop(self, table: str, key: str) -> None:
+        self._db.execute(f"DELETE FROM {table} WHERE id = ?", (key,))
+
+    def records(self, table: str) -> list[str]:
+        """Oldest first."""
+        return [row[0] for row in self._db.execute(f"SELECT record FROM {table} ORDER BY rowid")]
+
+
+class AudioService:
+    def __init__(self, rekordbox: Path, data: Path, music: Path, spotify: Spotify) -> None:
+        self.rekordbox, self.data, self.music, self.spotify = rekordbox, data, music, spotify
+        self._store = AudioStore(data / "audio.sqlite3")
+        self._sheets = {sheet.track: sheet for sheet in map(CueSheet.model_validate_json, self._store.records("sheets"))}
+        self._edits = {edit.id: edit for edit in map(Edit.model_validate_json, self._store.records("edits"))}
+        self._collection, self._stamp = Collection(), None
+        self._phraseless: set[str] = set()  # tried by prepare_all, with nothing to suggest
+        self._analyses: dict[tuple[Path, int], Analysis] = {}
+        self._alignments: dict[tuple[Path, int], waves.Alignment] = {}
+        self._reading, self._decoding = asyncio.Lock(), asyncio.Semaphore(2)
+
+    @classmethod
+    def from_settings(cls, settings: StudioSettings) -> AudioService:
+        data = settings.data_dir / "audio"
+        spotify = Spotify(data / "spotify.json", settings.spotify_api_url, settings.spotify_accounts_url)
+        return cls(settings.rekordbox_dir, data, settings.music_dir, spotify)
+
+    def close(self) -> None:
+        self._store.close()
+
+    # The library
+
+    async def collection(self) -> Collection:
+        """rekordbox's library, read again only after rekordbox saved it."""
+        async with self._reading:
+            current = await asyncio.to_thread(stamp, self.rekordbox)
+            if current != self._stamp or not current:
+                self._collection = await asyncio.to_thread(read_collection, self.rekordbox)
+                self._stamp = current
+        return self._collection
+
+    async def tracks(self) -> dict[str, Track]:
+        """Every track with its name and the owner's own cues: rekordbox's, then Studio's edits."""
+        try:
+            read = (await self.collection()).tracks
+        except RekordboxUnavailable:
+            read = {}
+        return {track.id: self._named(track) for track in [*read.values(), *(edit.track() for edit in self._edits.values())]}
+
+    def _named(self, track: Track) -> Track:
+        changes: dict[str, Any] = {}
+        if track.spotify_id and (name := self.spotify.account.names.get(track.spotify_id)):
+            changes["title"], changes["artist"] = name
+        if (sheet := self._sheets.get(track.id)) is not None:
+            changes["cues"] = sheet.cues
+        return track.model_copy(update=changes) if changes else track
+
+    async def track(self, track_id: str) -> Track:
+        if (track := (await self.tracks()).get(track_id)) is None:
+            raise AudioNotFound(f"No track {track_id} in the library.")
+        return track
+
+    def view(self, track: Track) -> dict[str, Any]:
+        available = track.path is not None and track.path.is_file()
+        on_drive = track.path is not None and track.path.parts[1:2] == ("Volumes",)
+        return {
+            **track.model_dump(mode="json", exclude={"cues"}),
+            "cues": len(track.cues),
+            "available": available,
+            "drive": track.path.parts[2] if on_drive and not available else None,  # where to look for a file not here
+            "prepared": track.id in self._sheets,
+        }
+
+    async def overview(self) -> dict[str, Any]:
+        problem = None
+        try:
+            await self.collection()
+        except RekordboxUnavailable as error:
+            problem = str(error)
+        tracks = await self.tracks()
+        views = await asyncio.to_thread(lambda: [self.view(track) for track in tracks.values()])
+        return {
+            "rekordbox": {"connected": problem is None, "problem": problem},
+            "spotify": {
+                "connected": self.spotify.connected,
+                "problem": self.spotify.problem,
+                "client_id": self.spotify.account.client_id,
+            },
+            "tracks": views,
+            "to_prepare": len(self._unprepared(tracks)),
+            "prepared": sum(view["prepared"] or view["source"] == "edit" for view in views),
+        }
+
+    async def learn_names(self) -> None:
+        tracks = await self.tracks()
+        await self.spotify.learn_names([track.spotify_id for track in tracks.values() if track.spotify_id])
+
+    # One track
+
+    def analysis(self, track: Track) -> Analysis:
+        """The grid and phrases (blocking: it reads rekordbox's analysis files)."""
+        if (edit := self._edits.get(track.id)) is not None:
+            return edit.analysis
+        if track.analysis_file is None or not track.analysis_file.is_file():
+            return Analysis()
+        key = (track.analysis_file, track.analysis_file.stat().st_mtime_ns)
+        if key not in self._analyses:
+            self._analyses[key] = read_analysis(track)
+        return self._analyses[key]
+
+    def wave(self, track: Track) -> bytes:
+        if track.id in self._edits:
+            file = self.data / f"{track.id}.wave"
+            return file.read_bytes() if file.is_file() else b""
+        return read_wave(track)
+
+    async def detail(self, track_id: str) -> dict[str, Any]:
+        """Everything a track's page and a practice deck draw, but the waveform and the sound."""
+        tracks = await self.tracks()
+        track = await self.track(track_id)
+        analysis = await asyncio.to_thread(self.analysis, track)
+        return {
+            **self.view(track),
+            "cues": [cue.model_dump(mode="json") for cue in track.cues],
+            "analysis": analysis.model_dump(mode="json"),
+            "suggested": [cue.model_dump(mode="json") for cue in coach.suggest_cues(analysis)],
+            "matches": [
+                {**match.model_dump(mode="json"), "track": self.view(tracks[match.track])}
+                for match in coach.matches(track, tracks.values())
+            ],
+        }
+
+    def file(self, track: Track) -> Path:
+        if track.source == "spotify":
+            raise AudioConflict("Spotify tracks play in rekordbox only.")
+        if track.path is None or not track.path.is_file():
+            raise AudioConflict(NOT_HERE)
+        return track.path
+
+    async def alignment(self, track: Track) -> waves.Alignment:
+        """How far the heard beats sit from the grid, measured once per file."""
+        file = self.file(track)
+        key = (file, file.stat().st_mtime_ns)
+        if key not in self._alignments:
+            beats = (await asyncio.to_thread(self.analysis, track)).beats
+            async with self._decoding:
+                try:
+                    self._alignments[key] = await waves.measure_alignment(file, beats)
+                except AnalysisError as error:
+                    log.warning("track %s not decoded: %s", track.id, error)
+                    raise AudioError("This file cannot be decoded. It may be damaged.") from error
+        return self._alignments[key]
+
+    # Preparing
+
+    async def set_cues(self, track_id: str, cues: list[Cue]) -> None:
+        track = await self.track(track_id)
+        if track.source == "spotify":
+            raise AudioConflict("rekordbox takes no cues back for Spotify tracks. Set them there.")
+        pads = [cue.hot for cue in cues if cue.hot is not None]
+        if len(pads) != len(set(pads)):
+            raise AudioError("Two cues share a pad.")
+        if any(cue.t > track.duration_s + 1 or (cue.end is not None and cue.end <= cue.t) for cue in cues):
+            raise AudioError("A cue lies outside the track.")
+        self._keep([CueSheet(track=track_id, cues=sorted(cues, key=lambda cue: cue.t))])
+
+    def _keep(self, sheets: list[CueSheet]) -> None:
+        self._store.put("sheets", [(sheet.track, sheet) for sheet in sheets])
+        self._sheets |= {sheet.track: sheet for sheet in sheets}
+
+    async def forget_cues(self, track_id: str) -> None:
+        """Back to rekordbox's own cues."""
+        self._store.drop("sheets", track_id)
+        self._sheets.pop(track_id, None)
+
+    def _unprepared(self, tracks: dict[str, Track]) -> list[Track]:
+        """Files rekordbox analysed that nobody has set a cue in yet, here or there."""
+        return [
+            track
+            for track in tracks.values()
+            if track.source == "file"
+            and not track.cues
+            and track.analysis_file is not None
+            and track.id not in self._sheets
+            and track.id not in self._phraseless
+        ]
+
+    async def prepare_all(self) -> int:
+        """Suggested cues for every track that has none; a track with any cue is left as it is."""
+        waiting = self._unprepared(await self.tracks())
+        suggested = await asyncio.to_thread(lambda: [(track, coach.suggest_cues(self.analysis(track))) for track in waiting])
+        self._keep([CueSheet(track=track.id, cues=cues) for track, cues in suggested if cues and track.id not in self._sheets])
+        self._phraseless |= {track.id for track, cues in suggested if not cues}
+        return sum(bool(cues) for _, cues in suggested)
+
+    async def export(self) -> tuple[Path, int]:
+        """Write the prepared tracks and the edits as the XML library the owner imports in rekordbox."""
+        chosen = [track for track in (await self.tracks()).values() if track.id in self._sheets or track.source == "edit"]
+        if not chosen:
+            raise AudioConflict("Nothing to export yet: prepare cues or make an edit first.")
+
+        def write() -> Path:
+            self.music.mkdir(parents=True, exist_ok=True)
+            target = self.music / "rekordbox.xml"
+            partial = target.with_suffix(".partial")
+            partial.write_bytes(library_xml((track, track.cues, self.analysis(track)) for track in chosen))
+            os.replace(partial, target)
+            return target
+
+        return await asyncio.to_thread(write), len(chosen)
+
+    # Edits
+
+    async def edit(self, track_id: str, blocks: list[waves.Block], name: str) -> str:
+        """Render `blocks` of the track as a new file and add it to the library. The original is only read."""
+        track = await self.track(track_id)
+        source = self.file(track)
+        analysis = await asyncio.to_thread(self.analysis, track)
+        if not blocks or any(not block.first < block.last < len(analysis.beats) for block in blocks):
+            raise AudioError("Choose at least one part of the track.")
+        seconds = sum((analysis.beats[block.last] - analysis.beats[block.first]) * block.repeat for block in blocks)
+        if seconds > MAX_EDIT_S:
+            raise AudioError("An edit is at most 20 minutes long.")
+        alignment = await self.alignment(track)
+        title = name.strip()[:120] or f"{track.title or source.stem} (Studio edit)"
+        async with self._decoding:
+            pcm = await waves.decode(source)
+            joined = await asyncio.to_thread(waves.splice, pcm, blocks, analysis.beats, alignment.offset_s)
+            target = self._free_name(title)
+            await waves.encode(joined, target, title, track.artist or "")
+        wave = await asyncio.to_thread(self.wave, track)
+        grid, columns, cues = waves.splice_analysis(analysis, wave, blocks, track.cues)
+        edit = Edit(
+            id=f"edit-{uuid.uuid4().hex}",
+            origin=track.id,
+            title=title,
+            artist=track.artist,
+            bpm=track.bpm,
+            key=track.key,
+            camelot=track.camelot,
+            duration_s=round(len(joined) / waves.RATE, 3),
+            path=target,
+            analysis=grid,
+            cues=cues,
+        )
+        (self.data / f"{edit.id}.wave").write_bytes(columns)
+        self._store.put("edits", [(edit.id, edit)])
+        self._edits[edit.id] = edit
+        log.info("edit %s: %d blocks, %.1f s", edit.id, len(blocks), edit.duration_s)
+        return edit.id
+
+    def _free_name(self, title: str) -> Path:
+        stem = " ".join(re.sub(r'[\\/:*?"<>|\x00-\x1f]', " ", title).split()).strip(".")[:100] or "Studio edit"
+        folder = self.music / "Edits"
+        names = (f"{stem}.aiff" if n == 1 else f"{stem} {n}.aiff" for n in range(1, 10_000))
+        return next(folder / name for name in names if not (folder / name).exists())
+
+    # Sets and practice
+
+    async def sets(self) -> list[dict[str, Any]]:
+        collection = await self.collection()
+        tracks = await self.tracks()
+        return [
+            {
+                "id": recorded.id,
+                "name": recorded.name,
+                "at": recorded.plays[0].at.isoformat(),
+                "tracks": len(recorded.plays),
+                "verdicts": [transition.verdict for transition in coach.review(recorded, tracks)],
+            }
+            for recorded in collection.sets
+        ]
+
+    async def recorded_set(self, set_id: str) -> dict[str, Any]:
+        collection = await self.collection()
+        if (recorded := next((found for found in collection.sets if found.id == set_id), None)) is None:
+            raise AudioNotFound(f"No recorded set {set_id}.")
+        tracks = await self.tracks()
+        transitions = await asyncio.to_thread(coach.review, recorded, tracks)
+        used = {play.track for play in recorded.plays} | {step.bridge for step in transitions if step.bridge}
+        return {
+            "id": recorded.id,
+            "name": recorded.name,
+            "at": recorded.plays[0].at.isoformat(),
+            "plays": [play.model_dump(mode="json") for play in recorded.plays],
+            "transitions": [step.model_dump(mode="json") for step in transitions],
+            "tracks": {track_id: self.view(tracks[track_id]) for track_id in used},
+        }
+
+    async def pair(self) -> list[dict[str, Any]]:
+        """Two tracks on this computer to beatmatch: steady, and a tempo apart that the fader can close."""
+        songs = [
+            track for track in (await self.tracks()).values() if track.duration_s > 90 and track.path and track.path.is_file()
+        ]
+        random.shuffle(songs)
+
+        def steady(track: Track) -> bool:
+            tempos = self.analysis(track).tempos
+            return bool(tempos) and max(tempos) - min(tempos) < 0.5
+
+        def find() -> list[Track]:
+            for one, two in itertools.combinations(songs, 2):
+                shift = keys.tempo_shift(one.bpm or 0, two.bpm or 0)
+                if shift is not None and 0.4 < abs(shift) < coach.EASY_TEMPO - 0.5 and steady(one) and steady(two):
+                    return [one, two]
+            return []
+
+        if not (found := await asyncio.to_thread(find)):
+            raise AudioConflict(
+                "No two steady tracks on this computer are close enough in tempo. Plug in the drive with your music."
+            )
+        return [self.view(track) for track in found]
+
+    def practise(self, check: coach.Check) -> Attempt:
+        attempt = Attempt(id=uuid.uuid4().hex, at=now(), check=check, grade=coach.grade(check))
+        self._store.put("attempts", [(attempt.id, attempt)])
+        return attempt
+
+    def attempts(self) -> list[dict[str, Any]]:
+        """Every check, oldest first, without its samples."""
+        found = map(Attempt.model_validate_json, self._store.records("attempts"))
+        return [attempt.model_dump(mode="json", exclude={"check": {"samples"}}) for attempt in found]

@@ -1,0 +1,365 @@
+# Copyright 2026 HorusElohim
+#
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+
+"""The audio section through the shipped site: a genuine encrypted rekordbox library with its analysis files, sound decoded
+and cut by FFmpeg, and a stand-in Spotify on a loopback port."""
+
+import base64
+import hashlib
+import shutil
+import socket
+import stat
+import struct
+import wave
+import xml.etree.ElementTree as ET
+from datetime import datetime, timedelta
+from pathlib import Path
+from threading import Thread
+from urllib.parse import parse_qs, urlsplit
+
+import numpy as np
+import pytest
+import uvicorn
+from fastapi.testclient import TestClient
+from starlette.applications import Starlette
+from starlette.responses import JSONResponse
+from starlette.routing import Route
+
+from bundle.studio import StudioSettings
+from bundle.studio.audio.coach import Check, PhaseSample, grade
+from bundle.website.core.app import create_app
+from bundle.website.sites.studio import site_manifest
+
+pytest.importorskip("pyrekordbox", reason="the dj extra is not installed")
+needs_ffmpeg = pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="FFmpeg is not installed")
+
+RATE, BPM, BEATS = 44100, 120.0, 257
+HIGH, INTRO, UP, DOWN, CHORUS, OUTRO = 1, 1, 2, 3, 5, 6
+PHRASES = [(1, INTRO), (33, CHORUS), (97, DOWN), (129, UP), (145, CHORUS), (225, OUTRO)]  # (first beat, kind), 1-based
+CLIENT_ID = "0123456789abcdef0123456789abcdef"
+SPOTIFY_ID = "4uLU6hMCjMI75M1A2tKUQC"
+ENCRYPTED = "$A7:v1:c3R1ZGlv:bm90LXRvLWJlLXJlYWQ="
+
+
+def section(name: bytes, head: bytes, body: bytes) -> bytes:
+    return name + struct.pack(">II", 12 + len(head), 12 + len(head) + len(body)) + head + body
+
+
+def analysis_file(*sections: bytes) -> bytes:
+    body = b"".join(sections)
+    return b"PMAI" + struct.pack(">IIIIII", 28, 28 + len(body), 1, 0x10000, 0x10000, 0) + body
+
+
+def write_analysis(file: Path, phrases: list[tuple[int, int]]) -> None:
+    """The three files rekordbox writes for a track of BEATS beats at BPM: grid, phrases, three-band waveform."""
+    file.parent.mkdir(parents=True)
+    grid = b"".join(struct.pack(">HHI", i % 4 + 1, round(BPM * 100), round(i * 60_000 / BPM)) for i in range(BEATS))
+    file.write_bytes(analysis_file(section(b"PQTZ", struct.pack(">III", 0, 0x80000, BEATS), grid)))
+    entries = b"".join(struct.pack(">HHH18x", i + 1, beat, kind) for i, (beat, kind) in enumerate(phrases))
+    head = struct.pack(">IHH6xH4x", 24, len(phrases), HIGH, BEATS)
+    file.with_suffix(".EXT").write_bytes(analysis_file(section(b"PSSI", head, entries) if phrases else b""))
+    columns = round(BEATS * 60 / BPM * 150)
+    wave_head = struct.pack(">III", 3, columns, 150 << 16)
+    file.with_suffix(".2EX").write_bytes(analysis_file(section(b"PWV7", wave_head, bytes((90, 60, 30)) * columns)))
+
+
+def write_kicks(file: Path, late_s: float) -> None:
+    """A kick with a sharp click on every beat, `late_s` after the grid says, as an encoder's delay does."""
+    t = np.arange(round(0.08 * RATE)) / RATE
+    kick = 0.7 * np.sin(2 * np.pi * 60 * t) * np.exp(-t * 40) + 0.3 * np.sin(2 * np.pi * 6000 * t) * np.exp(-t * 400)
+    sound = np.zeros(round((BEATS * 60 / BPM + 1) * RATE))
+    for beat in range(BEATS):
+        at = round((beat * 60 / BPM + late_s) * RATE)
+        sound[at : at + len(kick)] += kick
+    with wave.open(str(file), "wb") as out:
+        out.setnchannels(1), out.setsampwidth(2), out.setframerate(RATE)
+        out.writeframes((sound * 32000).astype("<i2").tobytes())
+
+
+@pytest.fixture
+def library(tmp_path) -> Path:
+    """A rekordbox folder: `kicks` (a file with phrases), `cued` (with the owner's cue), `gone` (deleted), and a Spotify
+    track whose name rekordbox encrypted; one recorded set."""
+    from pyrekordbox.masterdb import models as m
+    from pyrekordbox.masterdb.database import BLOB, deobfuscate
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import Session
+    from sqlcipher3 import dbapi2
+
+    folder = tmp_path / "rekordbox"
+    folder.mkdir()
+    write_kicks(tmp_path / "kicks & co.wav", late_s=0.02)
+    engine = create_engine(f"sqlite+pysqlcipher://:{deobfuscate(BLOB)}@/{folder / 'master.db'}?", module=dbapi2)
+    for table in m.Base.metadata.tables.values():  # rekordbox leaves most columns empty; the models forbid it
+        for column in table.columns:
+            column.nullable = not column.primary_key
+    m.Base.metadata.create_all(engine)
+    start = datetime(2026, 12, 27, 22, 0)
+
+    def content(key: str, title: str, path: str, bpm: float, scale: str, **more) -> m.DjmdContent:
+        write_analysis(folder / "share" / "ANLZ" / key / "ANLZ0000.DAT", PHRASES)
+        known = {"BPM": round(bpm * 100), "KeyID": scale, "Length": 128, "AnalysisDataPath": f"/ANLZ/{key}/ANLZ0000.DAT"}
+        return m.DjmdContent(ID=key, Title=title, FolderPath=path, **known, **more)
+
+    with Session(engine) as session:
+        session.add_all([m.DjmdKey(ID=name, ScaleName=name) for name in ("Am", "8A", "Em", "F#m")])
+        session.add(m.DjmdArtist(ID="1", Name="The Artist"))
+        session.add_all(
+            [
+                content(
+                    "kicks", "Kicks & co", str(tmp_path / "kicks & co.wav"), 120, "Am", ArtistID="1", Rating=4, Commnt="mine"
+                ),
+                content("cued", "Cued", "/Volumes/DJ/cued.mp3", 124, "Em"),
+                content("bridge", "Between", "/Volumes/DJ/between.mp3", 129, "8A"),
+                content("far", "Far", "/Volumes/DJ/far.mp3", 135, "8A"),
+                content("clash", "Clash", "/Volumes/DJ/clash.mp3", 135, "F#m"),
+                content("gone", "Gone", "/Volumes/DJ/gone.mp3", 120, "Am", rb_local_deleted=1),
+                content("stream", ENCRYPTED, f"spotify:track:{SPOTIFY_ID}", 60, "8A"),
+            ]
+        )
+        session.add(m.DjmdCue(ID="1", ContentID="cued", InMsec=1000, OutMsec=-1, Kind=5, Comment="Mine"))
+        session.add(m.DjmdCue(ID="2", ContentID="kicks", InMsec=9000, OutMsec=-1, Kind=1, rb_local_deleted=1))
+        session.add(m.DjmdHistory(ID="h", Name="HISTORY 2026-12-27", Attribute=0))
+        for number, (track, minute) in enumerate([("kicks", 0), ("cued", 5), ("far", 10), ("clash", 10.2), ("stream", 15)]):
+            at = start + timedelta(minutes=minute)
+            session.add(m.DjmdSongHistory(ID=str(number), HistoryID="h", ContentID=track, TrackNo=number + 1, created_at=at))
+        session.commit()
+    engine.dispose()
+    return folder
+
+
+def studio(tmp_path: Path, **settings) -> TestClient:
+    own = {"data_dir": tmp_path / "studio", "music_dir": tmp_path / "music", "rekordbox_dir": tmp_path / "rekordbox"}
+    settings = StudioSettings(gpu_command=("true",), comfy_port=9, workflow_seeds=None, **own, **settings)
+    return TestClient(create_app(site_manifest(settings)), base_url="http://127.0.0.1:8100")
+
+
+def test_the_library_is_read_from_a_copy_and_an_encrypted_name_is_not_shown(tmp_path, library):
+    before = {file: (file.read_bytes(), file.stat().st_mtime_ns) for file in library.glob("master.db*")}
+    with studio(tmp_path) as app:
+        answer = app.get("/api/audio")
+        found = answer.json()
+        page = app.get("/audio")
+    tracks = {track["id"]: track for track in found["tracks"]}
+    assert found["rekordbox"] == {"connected": True, "problem": None}
+    assert set(tracks) == {"kicks", "cued", "bridge", "far", "clash", "stream"}
+    assert (tracks["kicks"]["title"], tracks["kicks"]["artist"], tracks["kicks"]["camelot"]) == (
+        "Kicks & co",
+        "The Artist",
+        "8A",
+    )
+    assert (tracks["kicks"]["available"], tracks["kicks"]["cues"], tracks["cued"]["cues"]) == (True, 0, 1)
+    assert (tracks["cued"]["available"], tracks["cued"]["drive"]) == (False, "DJ")
+    assert (tracks["stream"]["title"], tracks["stream"]["source"], tracks["stream"]["spotify_id"]) == (
+        None,
+        "spotify",
+        SPOTIFY_ID,
+    )
+    assert ENCRYPTED not in answer.text and str(tmp_path) not in answer.text
+    assert page.status_code == 200 and 'href="/audio/practice"' in page.text
+    assert {file: (file.read_bytes(), file.stat().st_mtime_ns) for file in library.glob("master.db*")} == before
+
+
+def test_without_rekordbox_the_section_says_so_and_still_opens(tmp_path):
+    with studio(tmp_path) as app:
+        found = app.get("/api/audio").json()
+        assert app.get("/audio").status_code == app.get("/audio/practice").status_code == 200
+    assert found["rekordbox"] == {"connected": False, "problem": "No rekordbox library on this computer."}
+    assert found["tracks"] == []
+
+
+def test_prepared_cues_reach_the_rekordbox_xml_with_the_grid_and_the_details_already_there(tmp_path, library):
+    with studio(tmp_path) as app:
+        refused = app.post("/api/audio/export")
+        prepared = app.post("/api/audio/prepare").json()
+        edited = [{"t": 16.0, "hot": 1, "name": "My drop", "color": "#E62828"}, {"t": 20.0, "end": 22.0, "name": "Hold"}]
+        assert app.put("/api/audio/tracks/kicks/cues", json={"cues": edited}).status_code == 200
+        twice = app.put("/api/audio/tracks/kicks/cues", json={"cues": [{"t": 1, "hot": 0}, {"t": 2, "hot": 0}]})
+        exported = app.post("/api/audio/export").json()
+    assert refused.status_code == 409 and twice.status_code == 422
+    assert prepared == {"prepared": 4}  # `cued` has the owner's cue and `stream` is Spotify's
+    with studio(tmp_path) as app:  # kept across a restart
+        assert app.get("/api/audio/tracks/kicks").json()["cues"][0]["name"] == "My drop"
+        assert app.get("/api/audio/tracks/cued").json()["cues"][0] | {"color": None} == {
+            "t": 1.0, "end": None, "hot": 3, "name": "Mine", "color": None,
+        }  # fmt: skip
+
+    root = ET.parse(exported["path"]).getroot()
+    tracks = {node.get("TrackID"): node for node in root.iter("TRACK") if node.get("TrackID")}
+    assert set(tracks) == {"kicks", "bridge", "far", "clash"} and exported["tracks"] == 4
+    kicks = tracks["kicks"]
+    assert kicks.get("Location").startswith("file://localhost/") and kicks.get("Location").endswith("/kicks%20%26%20co.wav")
+    assert [kicks.get(name) for name in ("Name", "Artist", "Rating", "Comments", "Tonality")] == [
+        "Kicks & co", "The Artist", "204", "mine", "Am",
+    ]  # fmt: skip
+    assert [tempo.attrib for tempo in kicks.iter("TEMPO")] == [
+        {"Inizio": "0.000", "Bpm": "120.00", "Metro": "4/4", "Battito": "1"}
+    ]
+    marks = [(mark.get("Name"), mark.get("Type"), mark.get("Start"), mark.get("Num")) for mark in kicks.iter("POSITION_MARK")]
+    assert marks == [("My drop", "0", "16.000", "1"), ("Hold", "4", "20.000", "-1")]
+    suggested = [(mark.get("Name"), float(mark.get("Start"))) for mark in tracks["far"].iter("POSITION_MARK")]
+    assert suggested == [("Mix in", 0.0), ("Drop", 16.0), ("Break", 48.0), ("Drop 2", 72.0)]  # the last phrases are too short
+
+
+def kick_times(file: Path) -> np.ndarray:
+    """When each kick's click starts in an AIFF Studio wrote (16-bit big-endian stereo at the end of the file)."""
+    data = file.read_bytes()
+    at = data.index(b"SSND")
+    size = struct.unpack(">I", data[at + 4 : at + 8])[0] - 8
+    loud = np.abs(np.frombuffer(data[at + 16 : at + 16 + size], ">i2").reshape(-1, 2)[:, 0].astype(float)) > 1500
+    starts = np.flatnonzero(loud & ~np.concatenate([[False], loud[:-1]]))
+    return starts[np.concatenate([[True], np.diff(starts) > 0.2 * RATE])] / RATE
+
+
+@needs_ffmpeg
+def test_an_edit_is_cut_on_the_beats_that_are_heard_and_joins_the_library(tmp_path, library):
+    original = (tmp_path / "kicks & co.wav").read_bytes()
+    blocks = [{"first": 0, "last": 32, "repeat": 2}, {"first": 96, "last": 128}]
+    with studio(tmp_path) as app:
+        heard = app.get("/api/audio/tracks/kicks/alignment").json()
+        app.put("/api/audio/tracks/kicks/cues", json={"cues": [{"t": 48.0, "hot": 2, "name": "Break"}]})
+        made = app.post("/api/audio/tracks/kicks/edits", json={"blocks": blocks, "name": "Long / mix"})
+        assert made.status_code == 201, made.text
+        edit = made.json()
+        wave_bytes = app.get(f"/api/audio/tracks/{edit['id']}/wave").content
+        again = app.post("/api/audio/tracks/kicks/edits", json={"blocks": blocks[:1], "name": "Long / mix"}).json()
+        for wrong in ([], [{"first": 4, "last": 4}], [{"first": 0, "last": 9999}]):
+            assert app.post("/api/audio/tracks/kicks/edits", json={"blocks": wrong}).status_code == 422
+        away = app.post("/api/audio/tracks/cued/edits", json={"blocks": blocks})
+        stream = app.get("/api/audio/tracks/stream/sound")
+        exported = ET.parse(app.post("/api/audio/export").json()["path"]).getroot()
+    assert heard["measured"] and heard["offset_s"] == pytest.approx(0.02, abs=0.003)
+    assert (edit["title"], edit["artist"], edit["source"], edit["available"]) == ("Long / mix", "The Artist", "edit", True)
+    files = sorted(file.name for file in (tmp_path / "music" / "Edits").iterdir())
+    assert files == ["Long mix 2.aiff", "Long mix.aiff"] and again["id"] != edit["id"]
+
+    kicks, grid = kick_times(tmp_path / "music" / "Edits" / "Long mix.aiff"), np.array(edit["analysis"]["beats"])
+    assert len(kicks) == 96 and np.abs(kicks - grid[:96]).max() < 0.003  # what is heard is where the grid says
+    assert edit["analysis"]["numbers"][:96] == [1, 2, 3, 4] * 24
+    assert edit["cues"][0]["t"] == pytest.approx(grid[64], abs=0.001)  # the cue moved with its part
+    assert len(wave_bytes) == 3 * round(48.005 * 150)
+    assert exported.find(f".//TRACK[@TrackID='{edit['id']}']/TEMPO").get("Bpm") == "120.00"
+    assert away.status_code == 409 and "Plug in the drive" in away.json()["detail"]
+    assert stream.status_code == 409
+    assert (tmp_path / "kicks & co.wav").read_bytes() == original
+
+
+def test_a_recorded_set_is_judged_step_by_step_and_offers_a_track_in_between(tmp_path, library):
+    with studio(tmp_path) as app:
+        (listed,) = app.get("/api/audio/sets").json()
+        steps = app.get("/api/audio/sets/h").json()["transitions"]
+        follows = app.get("/api/audio/tracks/kicks").json()["matches"]
+        missing = app.get("/api/audio/sets/nope")
+    assert listed["tracks"] == 5 and listed["verdicts"] == ["smooth", "tempo", "skipped", "both"]
+    assert [step["tempo_pct"] for step in steps[:2]] == [-3.23, -8.15]
+    assert steps[1]["bridge"] == "bridge"  # 129 BPM in a neighbouring key: within the fader's reach of both sides
+    assert follows[0]["track"]["id"] == "stream" and follows[0]["tempo_pct"] == 0.0  # 60 BPM is 120 in half time
+    assert missing.status_code == 404
+
+
+def check(gap_ms: float, drift_ms_per_min: float, **more) -> Check:
+    samples = [PhaseSample(t=i / 20, phase_ms=gap_ms + drift_ms_per_min * (i / 20 - 5) / 60) for i in range(201)]
+    return Check(origin="a", target="b", samples=samples, **more)
+
+
+def test_the_coach_names_the_error_that_was_made():
+    tight = grade(check(3, 0))
+    late, fast = grade(check(-35, 0)), grade(check(0, 120))
+    messy = grade(check(35, 600, beat_offset=2, both_basses=True))
+    assert tight.score == 100 and tight.advice == []
+    assert late.advice == ["The incoming kick is 35 ms behind: push the jog forward a touch."]
+    assert fast.advice == ["The incoming deck runs faster: bring its tempo down by about 0.20%."]
+    assert len(messy.advice) == 4 and messy.score < fast.score < tight.score
+
+
+def test_a_check_is_graded_and_kept(tmp_path, library):
+    body = check(-35, 0, by_ear=True).model_dump(mode="json")
+    with studio(tmp_path) as app:
+        made = app.post("/api/audio/practice", json=body)
+        foreign = app.post("/api/audio/practice", json=body, headers={"Origin": "https://elsewhere.example"})
+    with studio(tmp_path) as app:
+        (kept,) = app.get("/api/audio/practice").json()
+    assert made.status_code == 201 and foreign.status_code == 403
+    assert kept["grade"]["phase_ms"] == -35 and kept["check"]["by_ear"] and "samples" not in kept["check"]
+
+
+class FakeSpotify:
+    """Spotify's sign-in and Web API on a loopback port; the code is given for one PKCE challenge only."""
+
+    def __init__(self) -> None:
+        self.challenge = ""
+        self.asked: list[str] = []
+        routes = [Route("/api/token", self._token, methods=["POST"]), Route("/v1/tracks", self._tracks)]
+        self.server = uvicorn.Server(uvicorn.Config(Starlette(routes=routes), log_level="warning"))
+        listener = socket.socket()
+        listener.bind(("127.0.0.1", 0))
+        self.url = f"http://127.0.0.1:{listener.getsockname()[1]}"
+        self.thread = Thread(target=self.server.run, kwargs={"sockets": [listener]}, daemon=True)
+        self.thread.start()
+        while not self.server.started:
+            self.thread.join(0.01)
+
+    def stop(self) -> None:
+        self.server.should_exit = True
+        self.thread.join(10)
+
+    async def _token(self, request) -> JSONResponse:
+        form = {key: values[0] for key, values in parse_qs((await request.body()).decode()).items()}
+        proof = base64.urlsafe_b64encode(hashlib.sha256(form.get("code_verifier", "").encode()).digest()).rstrip(b"=").decode()
+        if form.get("code") != "granted" or proof != self.challenge or form["client_id"] != CLIENT_ID:
+            return JSONResponse({"error": "invalid_grant"}, status_code=400)
+        return JSONResponse({"access_token": "access", "refresh_token": "refresh", "expires_in": 3600})
+
+    async def _tracks(self, request) -> JSONResponse:
+        if request.headers["authorization"] != "Bearer access":
+            return JSONResponse({}, status_code=401)
+        self.asked.append(request.query_params["ids"])
+        return JSONResponse({"tracks": [{"name": "Real name", "artists": [{"name": "One"}, {"name": "Two"}]}]})
+
+
+@pytest.fixture
+def spotify():
+    fake = FakeSpotify()
+    yield fake
+    fake.stop()
+
+
+def test_spotify_signs_in_with_pkce_gives_the_names_and_is_forgotten_on_request(tmp_path, library, spotify):
+    urls = {"spotify_api_url": f"{spotify.url}/v1", "spotify_accounts_url": spotify.url}
+    account = tmp_path / "studio" / "audio" / "spotify.json"
+    with studio(tmp_path, **urls) as app:
+        assert app.post("/api/audio/spotify", json={"client_id": "not an id"}).status_code == 422
+        sign_in = urlsplit(app.post("/api/audio/spotify", json={"client_id": CLIENT_ID}).json()["url"])
+        query = {key: values[0] for key, values in parse_qs(sign_in.query).items()}
+        spotify.challenge = query["code_challenge"]
+        assert query["redirect_uri"] == "http://127.0.0.1:8100/audio/spotify/callback" and "client_secret" not in query
+
+        app.get("/audio/spotify/callback", params={"state": "forged", "code": "granted"}, follow_redirects=False)
+        refused = app.get("/api/audio").json()["spotify"]
+        back = app.get("/audio/spotify/callback", params={"state": query["state"], "code": "granted"}, follow_redirects=False)
+        named = app.get("/api/audio/tracks/stream").json()
+    assert not refused["connected"] and "expired" in refused["problem"]
+    assert back.status_code == 303 and back.headers["location"] == "/audio"
+    assert (named["title"], named["artist"]) == ("Real name", "One, Two") and spotify.asked == [SPOTIFY_ID]
+    assert stat.S_IMODE(account.stat().st_mode) == 0o600
+    with studio(tmp_path, **urls) as app:
+        assert app.get("/api/audio/tracks/stream").json()["title"] == "Real name"
+        app.delete("/api/audio/spotify")
+        assert app.get("/api/audio/tracks/stream").json()["title"] is None
+    assert not account.exists()
