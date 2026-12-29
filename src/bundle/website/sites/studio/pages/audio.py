@@ -33,6 +33,7 @@ from bundle.core.data import Data, Field
 from bundle.studio.audio import AudioError, AudioService, Cue
 from bundle.studio.audio.coach import Check
 from bundle.studio.audio.discogs import Filed
+from bundle.studio.audio.exports import FILE, PREPARED
 from bundle.studio.audio.library import Chosen, Seed
 from bundle.studio.audio.spotify import Page, SpotifyError
 from bundle.studio.audio.waves import Block
@@ -84,6 +85,12 @@ class CrateRequest(Data):
     name: str = Field(min_length=1, max_length=100)
     about: str = Field(default="", max_length=300)
     songs: list[Chosen] = Field(min_length=1, max_length=100)
+    file: str = Field(default=FILE, max_length=100)  # the XML library for rekordbox
+
+
+class ExportRequest(Data):
+    playlists: list[str] = Field(default=[PREPARED], min_length=1, max_length=200)
+    file: str = Field(default=FILE, max_length=100)
 
 
 class SpotifyRequest(Data):
@@ -192,11 +199,15 @@ async def prepare(service: Service):
 
 
 @page.router.post("/api/audio/export", dependencies=guarded)
-async def export(service: Service):
-    """Write the prepared tracks as rekordbox XML; the owner imports it in rekordbox."""
-    path, places = await service.export()
-    drives = {drive: count for drive, count in places.items() if drive}
-    return {"path": str(path), "tracks": sum(places.values()), "drives": drives}
+async def export(service: Service, body: ExportRequest):
+    """Write the chosen playlists as rekordbox XML; the owner imports it in rekordbox."""
+    return await service.export(body.playlists, body.file)
+
+
+@page.router.get("/api/audio/export", dependencies=guarded)
+async def exportable(service: Service):
+    """The playlists that can be exported, and how many files each has."""
+    return [{"id": one.id, "name": one.name, "kind": one.kind, "files": len(one.tracks)} for one in await service.exportable()]
 
 
 @page.router.get("/api/audio/radio", dependencies=guarded)
@@ -237,7 +248,7 @@ async def similar(service: Service, body: SimilarRequest):
 @page.router.post("/api/audio/crates", status_code=201, dependencies=guarded)
 async def make_crate(service: Service, body: CrateRequest):
     """Make a playlist in the owner's Spotify account, and one of its files for rekordbox."""
-    return await service.make_crate(body.name, body.about, body.songs)
+    return await service.make_crate(body.name, body.about, body.songs, body.file)
 
 
 @page.router.get("/api/audio/styles", dependencies=guarded)

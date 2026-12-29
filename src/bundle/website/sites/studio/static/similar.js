@@ -2,6 +2,7 @@
 // of it for Spotify and rekordbox.
 
 import { layout } from "./cluster.js";
+import { lastFile, written } from "./exports.js";
 import { boxOf } from "./map.js";
 import { play, playable } from "./player.js";
 import { bpm, finder, keyChip, title } from "./tracks.js";
@@ -214,31 +215,29 @@ function drawSongs() {
   if (lit) light(lit);
 }
 
-function result({ spotify, rekordbox, problem }) {
+function result({ spotify, rekordbox, problem }, file) {
   const lines = [];
   if (spotify) lines.push(element("p", {}, [`${plural(spotify.songs, "song")} in your Spotify${spotify.missing ? `, ${spotify.missing} not found there` : ""}. rekordbox shows the playlist under Spotify. `, element("a", { href: spotify.url, target: "_blank", rel: "noopener", textContent: "Open it" })]));
-  if (rekordbox) {
-    const drives = Object.keys(rekordbox.drives).join(" and ");
-    lines.push(element("p", { textContent: `${plural(rekordbox.songs, "file")} with cues, style and notes for rekordbox. ${drives ? `Plug in ${drives} first: rekordbox skips files it cannot see. ` : ""}In rekordbox, open “rekordbox xml”, press its refresh arrow, right-click the playlist and choose Import Playlist.` }));
-  }
+  if (rekordbox) lines.push(...written(rekordbox, file));
   if (problem) lines.push(element("p", { className: "failed", textContent: problem }));
   part("made").replaceChildren(...lines);
 }
 
 part("crate").addEventListener("submit", async (event) => {
   event.preventDefault();
-  const name = part("crate").elements.name.value.trim();
+  const [name, file] = ["name", "file"].map((field) => part("crate").elements[field].value.trim());
   if (!name || !playlist().length) return;
   part("create").disabled = true;
   status(part("like-status"), "Making your playlist…");
   try {
     const about = `Songs like ${seeds.map((song) => `${song.title} by ${song.artist}`).join(", ")}. Made with TheBundle Studio.`.slice(0, 300);
     const chosen = playlist().map((song) => ({ track: song.track, spotify_id: song.spotify_id, title: song.title, artist: song.artist, duration_s: song.duration_s, note: (song.note || "Picked in Studio").slice(0, 300) }));
-    result(await api("/api/audio/crates", { method: "POST", body: JSON.stringify({ name, about, songs: chosen }) }));
+    result(await api("/api/audio/crates", { method: "POST", body: JSON.stringify({ name, file, about, songs: chosen }) }), file);
     status(part("like-status"), "");
   } catch (error) { status(part("like-status"), error.message, true); }
   part("create").disabled = false;
 });
+part("crate").elements.file.value = lastFile();
 part("crate").elements.name.addEventListener("input", ({ target }) => { named = Boolean(target.value.trim()); });
 part("fresh").addEventListener("change", gather);
 part("amount").addEventListener("change", gather);

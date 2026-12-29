@@ -10,9 +10,17 @@
 .steps-list strong, .steps-list code { color: var(--text); }
 .prep { grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
 .prep .stack { gap: .3rem; }
+.export-lists { display: grid; gap: 1rem; max-height: 26rem; overflow-y: auto; }
+.export-lists fieldset { display: grid; grid-template-columns: repeat(auto-fill, minmax(16rem, 1fr)); gap: .5rem; min-width: 0; margin: 0; padding: 0; border: 0; }
+.export-lists legend { padding: 0 0 .4rem; color: var(--muted); font-size: .9rem; }
+.export-lists .choice { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: .7rem; align-items: center; min-height: 2.8rem; padding: .5rem .8rem; border: 1px solid var(--edge); border-radius: var(--radius-small); cursor: pointer; }
+.export-lists .choice:has(:checked) { border-color: var(--accent); }
+.export-lists .choice span { overflow-wrap: anywhere; }
+.export-lists small { color: var(--muted); }
+.file-name { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: .4rem; align-items: center; }
 [data-spotify-form] { gap: 1.1rem; }
 [data-music] .segments { max-width: 100%; }
-.prep > .status, .prep > .steps-list { grid-column: 1 / -1; }
+.prep > .status { grid-column: 1 / -1; }
 
 /* A track as a line */
 .key-chip { display: inline-grid; place-items: center; width: 3rem; height: 1.7rem; border-radius: .45rem; background: hsl(var(--hue, 0) 62% 32%); color: #fff; font-size: .85rem; font-weight: 650; font-variant-numeric: tabular-nums; }
@@ -191,6 +199,7 @@ input[type="range"] { min-height: 1.8rem; padding: 0; border: 0; background: non
 .seeds button { min-height: 2.1rem; padding: 0 .8rem; border-color: var(--accent); }
 .blend { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: .7rem; align-items: center; color: var(--muted); font-size: .9rem; }
 .make { display: grid; gap: .5rem; }
+.make label { display: grid; gap: .3rem; color: var(--muted); font-size: .9rem; }
 .mix-songs { display: grid; gap: .1rem; max-height: 27rem; overflow-y: auto; }
 .mix-songs::before { content: attr(data-facts); padding-bottom: .4rem; color: var(--muted); font-size: .88rem; }
 .mix-songs[aria-busy] { opacity: .4; }
@@ -210,6 +219,7 @@ input[type="range"] { min-height: 1.8rem; padding: 0; border: 0; background: non
 .results button:hover, .results button:focus-visible { background: var(--panel); }
 .results small { color: var(--muted); }
 .seeds:empty, .made:empty { display: none; }
+.made code { overflow-wrap: anywhere; }
 .like [aria-busy] .music-map svg, .like [aria-busy] .mix-songs { opacity: .4; }
 .cluster-songs circle { fill: var(--family, var(--muted)); stroke: var(--family, var(--muted)); stroke-width: 1.8; cursor: pointer; outline: none; }
 .cluster-songs circle.new { fill: color-mix(in srgb, var(--family, var(--muted)) 18%, #0d0e0c); }

@@ -26,13 +26,22 @@
 
     <section class="card prep" aria-labelledby="prep-title" data-prep hidden>
       <div class="stack"><h2 id="prep-title"></h2><p class="hint" data-prep-text></p></div>
-      <div class="actions"><button type="button" data-prepare>Prepare cues</button><button type="button" data-export>Export to rekordbox</button></div>
+      <div class="actions"><button type="button" data-prepare>Prepare cues</button></div>
       <p class="status" data-prep-status role="status"></p>
-      <ol class="steps-list" data-import-steps hidden>
-        <li>In rekordbox, open Preferences, Advanced, Database, and choose this file under rekordbox xml: <code data-xml></code></li>
-        <li>In the tree on the left, open rekordbox xml, then a <strong>Studio</strong> playlist: one for the music on this computer, one for each drive. If the entry is missing, turn it on under Preferences, View, Layout.</li>
-        <li>Try one track first: right-click it and choose Import To Collection. When it looks right, do the rest.</li>
-      </ol>
+    </section>
+
+    <section class="card" aria-labelledby="export-title" data-export hidden>
+      <h2 id="export-title">Export to rekordbox</h2>
+      <p class="hint">Choose what goes into the file. Every song gets its cues, style and notes; songs without cues get suggested ones. Your own cues, genres and comments stay. Spotify's songs are left out: rekordbox takes files only.</p>
+      <form class="stack" data-export-form>
+        <div class="export-lists" data-lists></div>
+        <div class="inline-form">
+          <label class="wide">File name <span class="file-name"><input name="file" required maxlength="96" autocomplete="off" spellcheck="false">.xml</span></label>
+          <button type="submit" class="primary" data-write disabled>Export</button>
+        </div>
+        <p class="status" data-export-status role="status"></p>
+      </form>
+      <div class="made" data-written></div>
     </section>
 
     <section class="block" aria-label="Tracks">

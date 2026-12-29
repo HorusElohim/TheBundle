@@ -36,7 +36,8 @@
               <button type="button" data-again>Shuffle</button><button type="button" data-back>Show the tree</button>
             </div>
             <form class="make" data-crate>
-              <input name="name" required maxlength="100" autocomplete="off" aria-label="Name of the playlist">
+              <label>Playlist name <input name="name" required maxlength="100" autocomplete="off"></label>
+              <label>File for rekordbox <span class="file-name"><input name="file" required maxlength="96" autocomplete="off" spellcheck="false">.xml</span></label>
               <button type="submit" class="primary" data-create>Create playlist</button>
             </form>
             <div class="made" data-made role="status"></div>

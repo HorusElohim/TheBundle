@@ -46,7 +46,7 @@ from starlette.responses import JSONResponse
 from starlette.routing import Route
 
 from bundle.studio import StudioSettings
-from bundle.studio.audio import artists, discogs, listen, names, placing, similar, styles
+from bundle.studio.audio import artists, discogs, exports, listen, names, placing, similar, styles
 from bundle.studio.audio.coach import Check, PhaseSample, grade
 from bundle.studio.audio.listenbrainz import Neighbour
 from bundle.studio.audio.model import Track
@@ -149,6 +149,11 @@ def make_library(tmp_path: Path, unanalysed: bool = False) -> Path:
         session.add(m.DjmdCue(ID="1", ContentID="cued", InMsec=1000, OutMsec=-1, Kind=5, Comment="Mine"))
         session.add(m.DjmdCue(ID="2", ContentID="kicks", InMsec=9000, OutMsec=-1, Kind=1, rb_local_deleted=1))
         session.add(m.DjmdHistory(ID="h", Name="HISTORY 2026-12-27", Attribute=0))
+        session.add_all(
+            [m.DjmdPlaylist(ID="p", Name="Warm-up", Attribute=0), m.DjmdPlaylist(ID="e", Name="Empty", Attribute=0)]
+        )
+        for number, track in enumerate(("far", "stream", "kicks", "gone")):
+            session.add(m.DjmdSongPlaylist(ID=f"p{number}", PlaylistID="p", ContentID=track, TrackNo=number + 1))
         for number, (track, minute) in enumerate([("kicks", 0), ("cued", 5), ("far", 10), ("clash", 10.2), ("stream", 15)]):
             at = start + timedelta(minutes=minute)
             session.add(m.DjmdSongHistory(ID=str(number), HistoryID="h", ContentID=track, TrackNo=number + 1, created_at=at))
@@ -205,14 +210,45 @@ def test_without_rekordbox_the_section_says_so_and_still_opens(tmp_path):
     assert found["tracks"] == []
 
 
+def test_the_owner_chooses_the_playlists_and_the_name_of_the_export(tmp_path, library):
+    with studio(tmp_path) as app:
+        listed = app.get("/api/audio/export").json()
+        ask = {"playlists": ["rekordbox:p"], "file": "../../Friday: warm-up.XML"}
+        app.put("/api/audio/tracks/kicks/style", json={"style": "house"})
+        made = app.post("/api/audio/export", json=ask).json()
+        nameless = app.post("/api/audio/export", json={**ask, "file": " ../ "})
+        gone = app.post("/api/audio/export", json={**ask, "playlists": ["rekordbox:p", "studio:gone"]})
+        cross = app.post("/api/audio/export", json=ask, headers={"Origin": "http://evil"})
+    assert listed == [{"id": "rekordbox:p", "name": "Warm-up", "kind": "rekordbox", "files": 2}]  # without Spotify's song
+    assert Path(made["path"]) == tmp_path / "music" / "Friday warm-up.xml"
+    assert (made["tracks"], made["cued"], made["drives"], made["playlists"]) == (2, 2, {"DJ": 1}, ["Warm-up"])
+    assert (nameless.status_code, gone.status_code, cross.status_code) == (422, 404, 403)
+    assert [file.name for file in (tmp_path / "music").iterdir()] == ["Friday warm-up.xml"]
+    root = ET.parse(made["path"]).getroot()
+    tracks = {node.get("TrackID"): node for node in root.find("COLLECTION")}
+    assert set(tracks) == {"kicks", "far"} and all(track.find("POSITION_MARK") is not None for track in tracks.values())
+    assert (tracks["kicks"].get("Genre"), tracks["kicks"].get("Comments")) == ("House", "mine")
+    assert [
+        [node.get("Name"), *(entry.get("Key") for entry in node)] for node in root.iter("NODE") if node.get("Type") == "1"
+    ] == [["Warm-up", "far", "kicks"]]
+
+
+def test_folders_are_playlists_and_names_stay_apart():
+    tracks = [Track(id=str(n), title="x", path=Path(f"/x/Techno/{n}.m4a"), duration_s=200) for n in range(5)]
+    tracks += [Track(id="alone", title="x", path=Path("/x/Album/1.m4a"), duration_s=200)]
+    (found,) = exports.folders(tracks)
+    assert (found.name, found.tracks) == ("Techno", list("01234"))
+    assert list(exports.by_unique_name([found, found, found])) == ["Techno", "Techno (2)", "Techno (3)"]
+
+
 def test_prepared_cues_reach_the_rekordbox_xml_with_the_grid_and_the_details_already_there(tmp_path, library):
     with studio(tmp_path) as app:
-        refused = app.post("/api/audio/export")
+        refused = app.post("/api/audio/export", json={})
         prepared = app.post("/api/audio/prepare").json()
         edited = [{"t": 16.0, "hot": 1, "name": "My drop", "color": "#E62828"}, {"t": 20.0, "end": 22.0, "name": "Hold"}]
         assert app.put("/api/audio/tracks/kicks/cues", json={"cues": edited}).status_code == 200
         twice = app.put("/api/audio/tracks/kicks/cues", json={"cues": [{"t": 1, "hot": 0}, {"t": 2, "hot": 0}]})
-        exported = app.post("/api/audio/export").json()
+        exported = app.post("/api/audio/export", json={}).json()
     assert refused.status_code == 409 and twice.status_code == 422
     assert prepared == {"prepared": 4}  # `cued` has the owner's cue and `stream` is Spotify's
     with studio(tmp_path) as app:  # kept across a restart
@@ -269,7 +305,7 @@ def test_an_edit_is_cut_on_the_beats_that_are_heard_and_joins_the_library(tmp_pa
             assert app.post("/api/audio/tracks/kicks/edits", json={"blocks": wrong}).status_code == 422
         away = app.post("/api/audio/tracks/cued/edits", json={"blocks": blocks})
         stream = app.get("/api/audio/tracks/stream/sound")
-        exported = ET.parse(app.post("/api/audio/export").json()["path"]).getroot()
+        exported = ET.parse(app.post("/api/audio/export", json={}).json()["path"]).getroot()
     assert heard["measured"] and heard["offset_s"] == pytest.approx(0.02, abs=0.003)
     assert (edit["title"], edit["artist"], edit["source"], edit["available"]) == ("Long / mix", "The Artist", "edit", True)
     files = sorted(file.name for file in (tmp_path / "music" / "Edits").iterdir())
@@ -557,7 +593,7 @@ def test_a_song_rekordbox_has_not_analysed_gets_its_beat_from_studio(tmp_path):
         drawn = app.get("/api/audio/tracks/new/wave").content
         after = app.get("/api/audio").json()
         app.put("/api/audio/tracks/new/cues", json={"cues": [{"t": 16.0, "hot": 0}]})
-        exported = ET.parse(app.post("/api/audio/export").json()["path"]).getroot()
+        exported = ET.parse(app.post("/api/audio/export", json={}).json()["path"]).getroot()
     assert first["listening"] == 1 and after["listening"] == 0
     assert (song["bpm"], song["estimated"], song["available"], sound.status_code) == (BPM, True, True, 200)
     beats = np.array(song["analysis"]["beats"])
@@ -882,10 +918,14 @@ def test_a_playlist_goes_to_spotify_whole_and_to_rekordbox_with_its_notes(radio,
     new = {"spotify_id": "n" * 22, "title": "New one", "artist": "Friend", "note": "Like Real name: same artist"}
     songs = [{"track": "stream"}, {"track": "kicks", "note": "Like Real name: also House"}, new]
     with radio() as app:
-        made = app.post("/api/audio/crates", json={"name": "Night & day", "about": "Songs like it", "songs": songs}).json()
+        made = app.post(
+            "/api/audio/crates", json={"name": "Night & day", "about": "Songs like it", "songs": songs, "file": "Friday"}
+        ).json()
         cross = app.post("/api/audio/crates", json={"name": "x", "songs": songs}, headers={"Origin": "http://evil"})
-        app.post("/api/audio/export")  # a later export keeps the playlist
-    assert (made["spotify"]["songs"], made["spotify"]["missing"], made["rekordbox"]["songs"]) == (3, 0, 1)
+        listed = {one["id"]: one["files"] for one in app.get("/api/audio/export").json()}
+        app.post("/api/audio/export", json={"file": "Another"})  # leaves the first file as it is
+    assert (made["spotify"]["songs"], made["spotify"]["missing"], made["rekordbox"]["tracks"]) == (3, 0, 1)
+    assert made["rekordbox"]["path"].endswith("/Friday.xml") and listed["studio:Night & day"] == 1
     assert spotify.made[1]["uris"] == [f"spotify:track:{track}" for track in (SPOTIFY_ID, "f" * 22, "n" * 22)]
     assert made["problem"] is None and cross.status_code == 403
     root = ET.parse(made["rekordbox"]["path"]).getroot()

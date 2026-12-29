@@ -1,5 +1,6 @@
 // The Music page: the library, what still needs cues, the way back to rekordbox, and Spotify's names.
 
+import { lastFile, written } from "./exports.js";
 import { finder, title, trackRow } from "./tracks.js";
 import { api, element, plural, status } from "./ui.js";
 
@@ -49,11 +50,9 @@ function drawPrep({ to_prepare: waiting, prepared }) {
   page.querySelector("#prep-title").textContent = waiting ? `${plural(waiting, "track")} without cues` : `${plural(prepared, "track")} ready for rekordbox`;
   part("prep-text").textContent = waiting
     ? "Studio can place them from rekordbox's own phrases: mix in, drop, break, second drop and mix out. Tracks that already have cues are left alone."
-    : "Export them with their cues, then import the file in rekordbox. Your library changes only when you import.";
+    : "Export them below, then import the file in rekordbox. Your library changes only when you import.";
   part("prepare").hidden = !waiting;
   part("prepare").classList.toggle("primary", waiting > 0);
-  part("export").hidden = !prepared;
-  part("export").classList.toggle("primary", !waiting);
 }
 
 function drawSpotify({ connected, problem, client_id: clientId, reads_playlists: allowed, makes_playlists: makes, playlists = [] }) {
@@ -101,6 +100,7 @@ async function load() {
   clearTimeout(listening);
   if (library.listening) listening = setTimeout(load, 5000);
   drawPrep(library);
+  drawExport().catch((error) => { part("export").hidden = false; status(part("export-status"), `${error.message} If Studio was just updated, restart it.`, true); });
   drawSpotify(library.spotify);
   draw();
 }
@@ -128,12 +128,42 @@ part("prepare").addEventListener("click", () => run(part("prepare"), async () =>
   await load();
   status(part("prep-status"), prepared ? `Cues placed in ${plural(prepared, "track")}. Open any of them to adjust.` : "rekordbox found no phrases in the remaining tracks, so their cues are yours to set.");
 }));
-part("export").addEventListener("click", () => run(part("export"), async () => {
-  const { path, tracks: count, drives } = await api("/api/audio/export", { method: "POST" });
-  status(part("prep-status"), [`${plural(count, "track")} written.`, ...Object.entries(drives).map(([drive, away]) => `${away} of them are on the drive ${drive}: plug it in before you load them in rekordbox.`)].join(" "));
-  part("xml").textContent = path;
-  part("import-steps").hidden = false;
-}));
+
+// The export
+
+const KINDS = { prepared: "Everything", studio: "Made in Studio", rekordbox: "In rekordbox", folder: "Your folders" };
+const chosen = () => [...part("lists").querySelectorAll(":checked")].map((box) => box.value);
+
+let drawn;
+
+async function drawExport() {
+  const lists = await api("/api/audio/export");
+  if (JSON.stringify(lists) === drawn) return; // the owner may be choosing
+  drawn = JSON.stringify(lists);
+  const kept = new Set(chosen());
+  const choice = ({ id, name, files }) => element("label", { className: "choice" }, [element("input", { type: "checkbox", value: id, checked: kept.has(id) }), element("span", { textContent: name }), element("small", { textContent: plural(files, "file") })]);
+  part("lists").replaceChildren(...Object.entries(KINDS).map(([kind, label]) => [label, lists.filter((list) => list.kind === kind)]).filter(([, some]) => some.length)
+    .map(([label, some]) => element("fieldset", {}, [element("legend", { textContent: label }), ...some.map(choice)])));
+  part("export").hidden = !lists.length;
+  part("write").disabled = !chosen().length;
+}
+
+part("export-form").elements.file.value = lastFile();
+part("lists").addEventListener("change", () => { part("write").disabled = !chosen().length; });
+part("export-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const file = part("export-form").elements.file.value.trim();
+  part("write").disabled = true;
+  part("written").replaceChildren();
+  status(part("export-status"), "Writing the file…");
+  try {
+    part("written").replaceChildren(...written(await api("/api/audio/export", { method: "POST", body: JSON.stringify({ playlists: chosen(), file }) }), file));
+    status(part("export-status"), "");
+    await load();
+  } catch (error) { status(part("export-status"), error.message, true); }
+  part("write").disabled = !chosen().length;
+});
+
 async function signIn() {
   try {
     const { url } = await api("/api/audio/spotify", { method: "POST", body: JSON.stringify({ client_id: part("spotify-form").elements.client_id.value }) });

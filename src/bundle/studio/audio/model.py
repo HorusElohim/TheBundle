@@ -109,6 +109,15 @@ class RecordedSet(Data):
     plays: list[Play]
 
 
+class Playlist(Data):
+    """A playlist of rekordbox's, with its tracks in order."""
+
+    id: str
+    name: str
+    tracks: list[str]
+
+
 class Collection(Data):
     tracks: dict[str, Track] = Field(default_factory=dict)
     sets: list[RecordedSet] = Field(default_factory=list)  # newest first
+    playlists: list[Playlist] = Field(default_factory=list)

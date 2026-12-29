@@ -581,7 +581,10 @@ this computer or of an HTTPS site. FFmpeg decodes and writes sound.
 
 - **Music** (`/audio`): the library, by title, tempo (`128`) or Camelot key (`8A`). *Prepare cues* sets hot cues in every
   track that has none, from rekordbox's phrases: mix in, drop, break, second drop, and a mix out that leaves 16 bars.
-  *Export to rekordbox* writes `rekordbox.xml`, which the owner imports in rekordbox.
+  *Export to rekordbox* writes an XML library, `rekordbox.xml` or another name the owner gives, which they import in
+  rekordbox. It holds the playlists they choose (`exports.py`): all music with cues, those made in Studio, rekordbox's
+  own, and folders of five songs or more. Each song goes with its cues, style and notes; a style only guessed from its
+  artist stays out. Spotify's songs do too, because rekordbox takes files only.
 - **A track** (`/audio/tracks/{id}`): its waveform in rekordbox's colours, its hot cues, what mixes after it, and *Make an
   edit*: parts left out or repeated, cut on the beat into a new AIFF with its own grid, phrases and cues.
 - **Sets** (`/audio/sets`): rekordbox's histories, each step judged on tempo (within 6%) and key, with a track of the
@@ -618,7 +621,7 @@ What it stands on:
   Spotify's catalogue. Library songs are compared by styles, tempo and artist; new ones are by the artists people play next
   to the picked ones (ListenBrainz), searched in the owner's Spotify. Only the picked songs are looked up, and where nobody
   knows their artist, the library songs most like them. A cluster becomes a playlist twice: whole in Spotify, which
-  rekordbox shows, and its files in `rekordbox.xml` with cues, genre and the reason as comment, since rekordbox takes no
+  rekordbox shows, and its files in the XML library with cues, genre and the reason as comment, since rekordbox takes no
   notes for Spotify's songs.
 - **The style tree** (`styles.py`) places a song by the first that knows: the owner's choice, the folder it is kept in, its
   title, the releases it is on (Discogs), its sound, what its artist usually makes. A folder that names a family only is

@@ -46,7 +46,7 @@ from bundle.core.data import Data, Field
 
 from ..analysis import AnalysisError
 from ..jobs import now
-from . import coach, grid, keys, similar, waves
+from . import coach, exports, grid, keys, similar, waves
 from .listenbrainz import ListenBrainz
 from .model import SONG_S, Analysis, Collection, Cue, Track
 from .placing import Placing
@@ -478,20 +478,16 @@ class AudioService:
         ]
         return known, circles
 
-    async def make_crate(self, name: str, about: str, songs: list[Chosen]) -> dict[str, Any]:
+    async def make_crate(self, name: str, about: str, songs: list[Chosen], file: str) -> dict[str, Any]:
         """A playlist twice, because rekordbox takes notes and cues for files only: all songs in the owner's Spotify, which
-        rekordbox shows too, and the files with cues, style and notes in the library Studio writes for rekordbox."""
+        rekordbox shows too, and the files with cues, style and notes in the XML library `file`."""
         library = {key_of(track): track for track in await self._all_music()}
         files = [song for song in songs if song.track in library and library[song.track].source != "spotify"]
         answer: dict[str, Any] = {"spotify": None, "rekordbox": None, "problem": None}
         if files:
             self._crates[name] = Crate(id=name, songs=songs)
             self._store.put("crates", [(name, self._crates[name])])
-            chosen = {song.track for song in files}
-            await self._prepare([track for track in self._unprepared(await self.tracks()) if track.id in chosen])
-            path, _ = await self.export()
-            drives = Counter(drive for song in files if song.track and (drive := library[song.track].drive))
-            answer["rekordbox"] = {"path": str(path), "songs": len(files), "drives": dict(drives)}
+            answer["rekordbox"] = await self.export([f"studio:{name}"], file)
         try:
             known = [song for song in songs if song.spotify_id or song.track in library]
             ids = [song.spotify_id or await self.radio.on_spotify(library[song.track or ""]) for song in known]
@@ -670,51 +666,93 @@ class AudioService:
         self._phraseless |= {track.id for track, cues in suggested if not cues}
         return sum(bool(cues) for _, cues in suggested)
 
-    async def export(self) -> tuple[Path, dict[str, int]]:
-        """Write the prepared tracks and the edits as the XML library the owner imports in rekordbox; the count
-        of tracks by the drive that must be plugged in to play them, "" for none."""
+    async def exportable(self) -> list[exports.Listed]:
+        """Everything that can go to rekordbox in a file, by where the owner keeps it. rekordbox takes files only."""
         tracks = await self.tracks()
-        notes = {song.track: song.note for crate in self._crates.values() for song in crate.songs if song.track in tracks}
-        notes = {key: note for key, note in notes.items() if key and tracks[key].source != "spotify"}
-        chosen = [
-            self._described(track, notes[track.id]) if track.id in notes else track
-            for track in tracks.values()
-            if track.id in self._sheets or track.source == "edit" or track.id in notes
-        ]
-        playlists = {
-            crate.id: [song.track for song in crate.songs if song.track in notes and song.track is not None]
-            for crate in self._crates.values()
-        }
-        if not chosen:
-            raise AudioConflict("Nothing to export yet: prepare cues or make an edit first.")
+        prepared = [track.id for track in tracks.values() if track.id in self._sheets or track.source == "edit"]
+        found = [exports.Listed(id=exports.PREPARED, name="All music with cues", kind="prepared", tracks=prepared)]
+        for crate in sorted(self._crates.values(), key=lambda crate: crate.created_at, reverse=True):
+            notes = {song.track: song.note for song in crate.songs if song.track is not None}
+            found.append(exports.Listed(id=f"studio:{crate.id}", name=crate.id, kind="studio", tracks=list(notes), notes=notes))
+        try:
+            own = (await self.collection()).playlists
+        except RekordboxUnavailable:
+            own = []
+        found += [exports.Listed(id=f"rekordbox:{one.id}", name=one.name, kind="rekordbox", tracks=one.tracks) for one in own]
+        found += exports.folders(tracks.values())
+        files = {track.id for track in tracks.values() if track.source != "spotify" and track.path is not None}
+        kept = (one.model_copy(update={"tracks": [track for track in one.tracks if track in files]}) for one in found)
+        return [one for one in kept if one.tracks]
+
+    async def export(self, playlists: list[str], file: str) -> dict[str, Any]:
+        """Write the playlists, chosen by id, as the XML library `file`, which the owner imports in rekordbox: each track
+        with its cues, grid, style and notes. Tracks without cues get Studio's suggestions first."""
+        if not (name := exports.file_name(file)):
+            raise AudioError("Give the file a name with letters or numbers.")
+        listed = {one.id: one for one in await self.exportable()}
+        if unknown := [key for key in playlists if key not in listed]:
+            if unknown == [exports.PREPARED]:
+                raise AudioConflict("Nothing to export yet: prepare cues or make an edit first.")
+            raise AudioNotFound("One of these playlists is gone, or holds no files. Reload the page.")
+        chosen = [listed[key] for key in dict.fromkeys(playlists)]
+        wanted = set(itertools.chain.from_iterable(one.tracks for one in chosen))
+        await self._prepare([track for track in self._unprepared(await self.tracks()) if track.id in wanted])
+        tracks = [track for track in (await self.tracks()).values() if track.id in wanted]
+        notes: dict[str, list[str]] = {}
+        for one in chosen:
+            for key, note in one.notes.items():
+                notes.setdefault(key, []).append(note)
+        lists = [place for one in chosen for place in (self._by_place(tracks, one) if one.id == exports.PREPARED else [one])]
+        described = [self._described(track, notes.get(track.id, [])) for track in tracks]
 
         def write() -> Path:
             self.music.mkdir(parents=True, exist_ok=True)
-            target = self.music / "rekordbox.xml"
+            target = self.music / name
             partial = target.with_suffix(".partial")
             # Studio's own grid stays here: rekordbox counts time its own way and will make its own.
             grids = (
                 (track.model_copy(update={"bpm": None}), Analysis()) if track.estimated else (track, self.analysis(track))
-                for track in chosen
+                for track in described
             )
-            partial.write_bytes(library_xml(((track, track.cues, analysis) for track, analysis in grids), playlists))
+            prepared = ((track, track.cues, analysis) for track, analysis in grids)
+            partial.write_bytes(library_xml(prepared, exports.by_unique_name(lists)))
             os.replace(partial, target)
             return target
 
-        return await asyncio.to_thread(write), dict(Counter(track.drive or "" for track in chosen))
-
-    def _described(self, track: Track, note: str) -> Track:
-        """The track with what Studio knows about it in rekordbox's own fields; the owner's genre and comments stay."""
-        details = {
-            **track.details,
-            **{field: name for field, name in (("Name", track.title), ("Artist", track.artist)) if name},
+        return {
+            "path": str(await asyncio.to_thread(write)),
+            "tracks": len(tracks),
+            "cued": sum(bool(track.cues) for track in tracks),
+            "drives": dict(Counter(track.drive for track in tracks if track.drive)),
+            "playlists": [one.name for one in lists],
         }
+
+    @staticmethod
+    def _by_place(tracks: list[Track], everything: exports.Listed) -> list[exports.Listed]:
+        """All prepared music as one playlist per place its files are: rekordbox lists a track whose drive is unplugged
+        like any other, and only fails when it is loaded."""
+        places: dict[str, list[str]] = {}
+        inside = set(everything.tracks)
+        for track in tracks:
+            if track.id in inside:
+                places.setdefault(track.drive or "", []).append(track.id)
+        return [
+            everything.model_copy(update={"name": f"Studio: on {drive or 'this computer'}", "tracks": keys})
+            for drive, keys in sorted(places.items())
+        ]
+
+    def _described(self, track: Track, notes: list[str]) -> Track:
+        """The track with what Studio knows about it in rekordbox's own fields; the owner's genre and comments stay, and
+        a style that is only what the artist usually makes is not written: half of those are wrong."""
+        names = {field: name for field, name in (("Name", track.title), ("Artist", track.artist)) if name}
+        details = {**track.details, **names}
         place = self.placing.place(track)
-        if place is not None and "Genre" not in details:
+        if place is not None and place.basis != "artists" and "Genre" not in details:
             details["Genre"] = BY_ID[place.styles[0][0]].name
         comments = details.get("Comments", "")
-        if note not in comments:
-            details["Comments"] = " / ".join(filter(None, (note, comments)))
+        parts = [*(note for note in dict.fromkeys(notes) if note and note not in comments), comments]
+        if text := " / ".join(filter(None, parts)):
+            details["Comments"] = text
         return track.model_copy(update={"details": details})
 
     # Edits

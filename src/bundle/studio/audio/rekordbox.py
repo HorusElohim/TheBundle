@@ -39,7 +39,7 @@ from urllib.parse import quote
 from bundle.core import logger
 
 from .keys import camelot
-from .model import Analysis, Collection, Cue, Phrase, Play, RecordedSet, Track
+from .model import Analysis, Collection, Cue, Phrase, Play, Playlist, RecordedSet, Track
 
 log = logger.get_logger(__name__)
 
@@ -171,7 +171,14 @@ def _collection(database: Any, share: Path) -> Collection:
         plays = [Play(track=str(song.ContentID), at=song.created_at) for song in songs if str(song.ContentID) in tracks]
         if plays:
             sets.append(RecordedSet(id=str(history.ID), name=history.Name, plays=plays))
-    return Collection(tracks=tracks, sets=sorted(sets, key=lambda recorded: recorded.plays[0].at, reverse=True))
+    playlists = []
+    for playlist in _kept(database.get_playlist()):
+        songs = sorted(_kept(playlist.Songs), key=lambda song: song.TrackNo or 0)
+        kept = list(dict.fromkeys(str(song.ContentID) for song in songs if str(song.ContentID) in tracks))
+        if kept:  # folders and rekordbox's intelligent playlists list none
+            playlists.append(Playlist(id=str(playlist.ID), name=playlist.Name, tracks=kept))
+    newest = sorted(sets, key=lambda recorded: recorded.plays[0].at, reverse=True)
+    return Collection(tracks=tracks, sets=newest, playlists=playlists)
 
 
 # rekordbox's analysis files, which stay on this computer even while the drive holding the music is unplugged
@@ -239,15 +246,11 @@ def _tempo_changes(analysis: Analysis) -> Iterable[tuple[float, float, int]]:
 
 
 def library_xml(prepared: Iterable[tuple[Track, list[Cue], Analysis]], playlists: Mapping[str, list[str]]) -> bytes:
-    """A rekordbox XML library of `prepared` tracks with their cues and grid, in one playlist per place their files are:
-    rekordbox lists a track whose drive is unplugged like any other, and only fails when it is loaded.
-    `playlists` are those the owner made in Studio, by name: the ids of their tracks in order."""
+    """A rekordbox XML library of `prepared` tracks with their cues and grid, and of `playlists`: track ids by name."""
     root = ET.Element("DJ_PLAYLISTS", Version="1.0.0")
     ET.SubElement(root, "PRODUCT", Name="TheBundle Studio", Version="1", Company="TheBundle")
     collection = ET.SubElement(root, "COLLECTION")
-    places: dict[str, list[str]] = {}
     for track, cues, analysis in prepared:
-        places.setdefault(f"Studio: on {track.drive}" if track.drive else "Studio: on this computer", []).append(track.id)
         node = ET.SubElement(
             collection,
             "TRACK",
@@ -269,11 +272,9 @@ def library_xml(prepared: Iterable[tuple[Track, list[Cue], Analysis]], playlists
             if cue.color and cue.hot is not None:
                 mark |= {band: str(int(cue.color[i : i + 2], 16)) for band, i in (("Red", 1), ("Green", 3), ("Blue", 5))}
             ET.SubElement(node, "POSITION_MARK", mark)
-    collection.set("Entries", str(sum(map(len, places.values()))))
-    top = ET.SubElement(
-        ET.SubElement(root, "PLAYLISTS"), "NODE", Type="0", Name="ROOT", Count=str(len(playlists) + len(places))
-    )
-    for name, ids in [*playlists.items(), *sorted(places.items(), key=lambda place: place[0] != "Studio: on this computer")]:
+    collection.set("Entries", str(len(collection)))
+    top = ET.SubElement(ET.SubElement(root, "PLAYLISTS"), "NODE", Type="0", Name="ROOT", Count=str(len(playlists)))
+    for name, ids in playlists.items():
         playlist = ET.SubElement(top, "NODE", Name=name, Type="1", KeyType="0", Entries=str(len(ids)))
         for track_id in ids:
             ET.SubElement(playlist, "TRACK", Key=track_id)
