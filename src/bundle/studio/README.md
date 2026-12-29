@@ -627,7 +627,8 @@ What it stands on:
   title, the releases it is on (Discogs), its sound, what its artist usually makes. A folder that names a family only is
   refined by the others. What is left gets the usual style of the owner's songs at its tempo, drawn as the guess it is.
 - **Listening** (`player.js`): one bar for all audio pages. The list a song was started from is its queue, and both follow
-  the owner from page to page, except to Practice, whose decks are music enough.
+  the owner from page to page, except to Practice, whose decks are music enough. It plays the file, or Spotify's own player
+  in a frame: the audio pages allow that one address in their policy, and none of Spotify's code runs in Studio.
 - **Covers** are rekordbox's own copies, there even when the drive is not. Spotify's are loaded by the browser from Spotify,
   whole, uncovered and never kept, as its terms ask. A song without one shows a record in the colour of its key.
 - **Names** (`names.py`): a file whose artist is only in its file name gets both back from YouTube, by the video id in the
@@ -638,8 +639,6 @@ What it stands on:
 - **Listening for style** (`listen.py`) uses the Music Technology Group's Discogs-EffNet model, downloaded when the owner
   grows the tree: its weights are for **non-commercial use only** (CC BY-NC-SA 4.0). `artists.py` sends artists' names,
   nothing else, to MusicBrainz. Spotify's music is never analysed.
-- **Listening to one song** (`player.js`) uses the file, or Spotify's own player in a frame: the audio pages allow that
-  one address in their policy, and none of Spotify's code runs in Studio.
 - **A device is one file** in `bundle/studio/devices/`: controls with their place, MIDI messages, light and purpose. The
   pages and `midi.js` know no particular controller; adding one is adding its file.
 
