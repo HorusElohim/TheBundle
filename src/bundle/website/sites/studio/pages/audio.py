@@ -26,6 +26,7 @@ from typing import Annotated
 
 import httpx
 from fastapi import BackgroundTasks, Body, Depends, Query, Request
+from fastapi import Path as PathParam
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
 from starlette.requests import HTTPConnection
 
@@ -44,7 +45,10 @@ from .origin import refuse_cross_site
 
 # Spotify's own player sits in the page as a frame; none of its code runs in Studio.
 PREFIX = "/audio"
-CONTENT_SECURITY_POLICY = SELF_ONLY_CSP.replace("frame-src 'self'", "frame-src 'self' https://open.spotify.com")
+CONTENT_SECURITY_POLICY = SELF_ONLY_CSP.replace("frame-src 'self'", "frame-src 'self' https://open.spotify.com").replace(
+    "img-src 'self'", "img-src 'self' https://*.spotifycdn.com https://*.scdn.co"
+)
+COVER_KEPT = {"Cache-Control": "private, max-age=86400"}
 page = PageModule(__file__, "Audio", slug="audio")
 guarded = [Depends(refuse_cross_site)]
 LOOPBACK = ("127.0.0.1", "localhost", "::1")
@@ -164,6 +168,21 @@ async def wave(service: Service, track_id: str) -> Response:
 @page.router.get("/api/audio/tracks/{track_id}/sound", dependencies=guarded)
 async def sound(service: Service, track_id: str) -> FileResponse:
     return FileResponse(service.file(await service.track(track_id)))
+
+
+@page.router.get("/api/audio/tracks/{track_id}/cover", dependencies=guarded)
+async def cover(service: Service, track_id: str, large: bool = False) -> FileResponse:
+    return FileResponse(service.cover(await service.track(track_id), large), headers=COVER_KEPT)
+
+
+@page.router.get("/api/audio/covers/{spotify_id}", dependencies=guarded)
+async def spotify_cover(service: Service, spotify_id: Annotated[str, PathParam(pattern=r"^[0-9A-Za-z]{22}$")]) -> Response:
+    """Sends the browser to the cover at Spotify."""
+    try:
+        address = await service.spotify.cover(spotify_id)
+    except (httpx.HTTPError, ValueError):
+        address = None
+    return RedirectResponse(address, headers=COVER_KEPT) if address else Response(status_code=404)
 
 
 @page.router.get("/api/audio/tracks/{track_id}/alignment", dependencies=guarded)

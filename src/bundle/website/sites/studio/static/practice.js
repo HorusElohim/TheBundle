@@ -4,7 +4,7 @@
 import { Booth, compare } from "./deck.js";
 import { EFFECTS, PAD_EFFECTS, lengthName } from "./effects.js";
 import { allowed, connect } from "./midi.js";
-import { bpm, finder, keyChip, signed, time, title, trackRow } from "./tracks.js";
+import { bpm, cover, finder, keyChip, signed, time, title, trackRow } from "./tracks.js";
 import { api, element, plural, status } from "./ui.js";
 import { Wave, cueColor } from "./wave.js";
 
@@ -56,6 +56,7 @@ const panels = booth.decks.map((deck) => {
   const name = element("strong", { textContent: `Deck ${deck.number}` });
   const artist = element("small", { textContent: "Empty" });
   const key = element("span");
+  const art = element("span", { className: "deck-art" });
   const tempo = element("strong", { className: "deck-bpm", textContent: "—" });
   const shift = element("small", { textContent: "0.0%" });
   const left = element("span", { className: "track-time" });
@@ -72,12 +73,12 @@ const panels = booth.decks.map((deck) => {
   const reach = element("button", { type: "button", className: "link", textContent: `±${deck.range}%`, ariaLabel: `Deck ${deck.number} tempo range`, onclick: () => { deck.nextRange(); reach.textContent = `±${deck.range}%`; } });
   const nudge = (steps, label) => element("button", { type: "button", textContent: label, ariaLabel: `${steps < 0 ? "Hold back" : "Push"} deck ${deck.number}`, onclick: () => deck.jog(steps) });
   host.replaceChildren(
-    element("div", { className: "deck-head" }, [key, element("div", { className: "job-main" }, [name, artist]), element("div", { className: "deck-tempo" }, [tempo, shift])]),
+    element("div", { className: "deck-head" }, [art, element("div", { className: "job-main" }, [name, artist, key]), element("div", { className: "deck-tempo" }, [tempo, shift])]),
     element("div", { className: "deck-body" }, [platter, element("div", { className: "deck-buttons" }, [cue, play, nudge(-20, "Hold"), nudge(20, "Push")])]),
     pads,
     element("div", { className: "tempo" }, [element("span", {}, [element("span", {}, ["Tempo ", reach]), left]), slider]),
   );
-  return { deck, name, artist, key, tempo, shift, left, mark, play, pads, reach, wave: new Wave(page.querySelector(`[data-wave="${deck.number}"]`)) };
+  return { deck, name, artist, key, art, tempo, shift, left, mark, play, pads, reach, wave: new Wave(page.querySelector(`[data-wave="${deck.number}"]`)) };
 });
 
 function act(work) {
@@ -166,6 +167,7 @@ async function load(deck, track) {
     panel.name.textContent = title(track);
     panel.artist.textContent = track.artist ?? "";
     panel.key.replaceChildren(keyChip(track));
+    panel.art.replaceChildren(cover(track));
     panel.wave.load(deck.columns, deck.track.analysis, deck.track.cues);
     drawPads(panel);
     const [slowest, fastest] = deck.wander;

@@ -1,8 +1,8 @@
 // The Radio page: all music as a map of artists, a playlist that grows from the ones clicked, and its way into Spotify.
 
 import { boxOf, dots, layout } from "./map.js";
-import { play, playable } from "./player.js";
-import { bpm, title } from "./tracks.js";
+import { mark, play, playable } from "./player.js";
+import { bpm, cover, title } from "./tracks.js";
 import { api, element, plural, status } from "./ui.js";
 import { Viewport, shape } from "./viewport.js";
 
@@ -78,12 +78,14 @@ function paint() {
   const line = (from, to, css) => {
     const wire = shape("line", { x1: from.x, y1: from.y, x2: to.x, y2: to.y, class: css });
     wire.style.setProperty("--color", to.color);
+    if (css) wire.setAttribute("pathLength", 1);
     return wire;
   };
   const lit = everyone.filter((node) => playing.has(node.id) && !seeds.includes(node.id));
   const nearest = (node) => seeds.map((id) => byId.get(id)).sort((a, b) => Math.hypot(a.x - node.x, a.y - node.y) - Math.hypot(b.x - node.x, b.y - node.y))[0];
   wires.replaceChildren(...found.links.map(([a, b]) => line(nodes[a], nodes[b], "")), ...(seeds.length ? lit.map((node) => line(nearest(node), node, "beam")) : []));
   label();
+  mark();
 }
 
 // Names keep their size on the screen; where two would touch, the more important one stays.
@@ -170,7 +172,7 @@ async function mix(first) {
   part("empty-mix").hidden = seeds.length > 0;
   part("seeds").replaceChildren(...seeds.map((id) => element("li", {}, [element("button", { type: "button", textContent: `${byId.get(id).name} ×`, ariaLabel: `Take out ${byId.get(id).name}`, onclick: () => toggle(id) })])));
   if (!named) part("make").elements.name.value = `${seeds.map((id) => byId.get(id).name).join(" + ")} radio`.slice(0, 100);
-  if (!seeds.length) { songs = []; guests = []; paint(); return; }
+  if (!seeds.length) { songs = []; guests = []; part("jump").hidden = true; paint(); return; }
   paint();
   part("submit").disabled = true;
   part("songs").setAttribute("aria-busy", "true");
@@ -185,17 +187,23 @@ async function mix(first) {
   } catch (error) { if (mine === asked) status(part("mix-status"), error.message, true); } finally { if (mine === asked) part("songs").removeAttribute("aria-busy"); }
 }
 
+// From the file when it is here, else in Spotify's player.
+const forPlayer = (song) => ({ ...songOf(song.track), ...song, id: song.track });
+
 function drawSongs() {
   const fresh = songs.filter((song) => song.new).length;
   part("songs").replaceChildren(...songs.map((song) => {
-    const track = { ...songOf(song.track), ...song }; // from the file when it is here, else in Spotify's player
-    const listen = element("button", { type: "button", className: "track-play", ariaLabel: `Play ${song.title}`, disabled: !playable(track), onclick: () => play(track) });
+    const track = forPlayer(song);
+    const listen = element("button", { type: "button", className: "track-play", ariaLabel: `Play ${song.title}`, disabled: !playable(track), onclick: () => play(track, songs.map(forPlayer)) });
     const drop = element("button", { type: "button", className: "drop", textContent: "×", ariaLabel: `Leave out ${song.title}`, onclick: () => { songs = songs.filter((other) => other !== song); drawSongs(); } });
-    const row = element("li", {}, [listen, element("span", { className: "track-name" }, [element("strong", { textContent: song.title }), element("small", { textContent: song.artist })]), element("span", { className: "fresh", textContent: song.new ? "New" : "" }), drop]);
+    const row = element("li", {}, [listen, cover(track), element("span", { className: "track-name" }, [element("strong", { textContent: song.title }), element("small", { textContent: song.artist })]), element("span", { className: "fresh", textContent: song.new ? "New" : "" }), drop]);
+    row.dataset.song = song.track ?? song.spotify_id;
     row.onpointerenter = () => point(song.near, true);
     row.onpointerleave = () => point(song.near, false);
     return row;
   }));
+  part("jump").hidden = !songs.length;
+  part("jump").textContent = `See the ${plural(songs.length, "song")}`;
   part("submit").disabled = !songs.length;
   part("submit").textContent = found.spotify.makes_playlists ? "Create in Spotify" : "Allow in Spotify, then create";
   part("songs").dataset.facts = `${plural(songs.length, "song")}, ${fresh} new to you, ${length(songs.reduce((sum, song) => sum + song.duration_s, 0))}`;

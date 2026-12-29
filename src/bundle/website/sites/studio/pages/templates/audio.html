@@ -6,10 +6,34 @@
 {% block title %}Music · TheBundle Studio{% endblock %}
 {% block main %}
   <main class="page" data-music>
-    <div class="page-head"><div><h1>Music</h1><p class="sub" data-summary></p></div></div>
+    <div class="page-head">
+      <div><h1>Music</h1><p class="sub" data-summary></p></div>
+      <div class="actions"><button type="button" data-prep hidden></button><button type="button" data-export hidden>Export to rekordbox</button><button type="button" data-spotify hidden></button></div>
+    </div>
     <p class="error" data-problem hidden></p>
 
-    <section class="card" aria-labelledby="spotify-title" data-spotify hidden>
+    <section class="block" aria-label="Tracks">
+      <div class="toolbar sticky">
+        <input type="search" class="big-search" data-search aria-label="Search tracks" placeholder="Title, artist, 128 or 8A" autocomplete="off">
+        <div class="segments" role="group" aria-label="Show" data-filter>
+          <button type="button" value="all" aria-pressed="true">All</button>
+          <button type="button" value="available" aria-pressed="false">On this computer</button>
+          <button type="button" value="bare" aria-pressed="false">No cues</button>
+          <button type="button" value="spotify" aria-pressed="false">Spotify</button>
+          <button type="button" value="edit" aria-pressed="false">My edits</button>
+        </div>
+        <label class="inline" data-playlist-field hidden>Spotify playlist <select data-playlist></select></label>
+        <label class="inline">Sort <select data-sort><option value="plays">Most played</option><option value="title">Title</option><option value="bpm">Tempo</option><option value="key">Key</option></select></label>
+        <div class="segments" role="group" aria-label="View" data-layout><button type="button" value="list" aria-pressed="true">List</button><button type="button" value="covers" aria-pressed="false">Covers</button></div>
+      </div>
+      <p class="status" data-playlist-status role="status"></p>
+      <ul class="track-list" data-tracks></ul>
+      <p class="hint well" data-empty hidden>No track matches.</p>
+      <div data-more aria-hidden="true"></div>
+    </section>
+
+    <dialog class="sheet" data-spotify-sheet closedby="any" aria-labelledby="spotify-title">
+      <form method="dialog"><button class="sheet-close" aria-label="Close">×</button></form>
       <h2 id="spotify-title" data-spotify-title></h2>
       <p class="hint" data-spotify-text></p>
       <form class="form" data-spotify-form hidden>
@@ -22,15 +46,18 @@
       </form>
       <div class="actions"><button type="button" class="primary" data-allow hidden>Allow playlists</button><button type="button" data-disconnect hidden>Disconnect Spotify</button></div>
       <p class="status" data-spotify-status role="status"></p>
-    </section>
+    </dialog>
 
-    <section class="card prep" aria-labelledby="prep-title" data-prep hidden>
-      <div class="stack"><h2 id="prep-title"></h2><p class="hint" data-prep-text></p></div>
+    <dialog class="sheet" data-prep-sheet closedby="any" aria-labelledby="prep-title">
+      <form method="dialog"><button class="sheet-close" aria-label="Close">×</button></form>
+      <h2 id="prep-title"></h2>
+      <p class="hint" data-prep-text></p>
       <div class="actions"><button type="button" data-prepare>Prepare cues</button></div>
       <p class="status" data-prep-status role="status"></p>
-    </section>
+    </dialog>
 
-    <section class="card" aria-labelledby="export-title" data-export hidden>
+    <dialog class="sheet" data-export-sheet closedby="any" aria-labelledby="export-title">
+      <form method="dialog"><button class="sheet-close" aria-label="Close">×</button></form>
       <h2 id="export-title">Export to rekordbox</h2>
       <p class="hint">Choose what goes into the file. Every song gets its cues, style and notes; songs without cues get suggested ones. Your own cues, genres and comments stay. Spotify's songs are left out: rekordbox takes files only.</p>
       <form class="stack" data-export-form>
@@ -42,25 +69,6 @@
         <p class="status" data-export-status role="status"></p>
       </form>
       <div class="made" data-written></div>
-    </section>
-
-    <section class="block" aria-label="Tracks">
-      <div class="toolbar">
-        <input type="search" data-search aria-label="Search tracks" placeholder="Title, artist, 128 or 8A" autocomplete="off">
-        <div class="segments" role="group" aria-label="Show" data-filter>
-          <button type="button" value="all" aria-pressed="true">All</button>
-          <button type="button" value="available" aria-pressed="false">On this computer</button>
-          <button type="button" value="bare" aria-pressed="false">No cues</button>
-          <button type="button" value="spotify" aria-pressed="false">Spotify</button>
-          <button type="button" value="edit" aria-pressed="false">My edits</button>
-        </div>
-        <label class="inline" data-playlist-field hidden>Spotify playlist <select data-playlist></select></label>
-        <label class="inline">Sort <select data-sort><option value="plays">Most played</option><option value="title">Title</option><option value="bpm">Tempo</option><option value="key">Key</option></select></label>
-      </div>
-      <p class="status" data-playlist-status role="status"></p>
-      <ul class="track-list" data-tracks></ul>
-      <p class="hint well" data-empty hidden>No track matches.</p>
-      <button type="button" data-more hidden>Show more</button>
-    </section>
+    </dialog>
   </main>
 {% endblock %}

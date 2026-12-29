@@ -38,6 +38,7 @@ from collections.abc import Iterable
 from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
+from urllib.parse import quote
 
 import httpx
 
@@ -292,7 +293,21 @@ class AudioService:
             "available": track.available,
             "drive": track.drive,  # where to look for a file not here
             "prepared": track.id in self._sheets,
+            "cover": self._cover_address(track),
         }
+
+    @staticmethod
+    def _cover_address(track: Track) -> str | None:
+        """Where a page finds the track's cover; Spotify's show only by its own address (`Spotify.cover`)."""
+        if track.cover_file is not None and track.cover_file.is_file():
+            return f"/api/audio/tracks/{quote(track.id, safe='')}/cover"
+        return f"/api/audio/covers/{track.spotify_id}" if track.spotify_id else None
+
+    def cover(self, track: Track, large: bool) -> Path:
+        if track.cover_file is None or not track.cover_file.is_file():
+            raise AudioNotFound("This track has no cover.")
+        small = track.cover_file.with_name(f"{track.cover_file.stem}_m{track.cover_file.suffix}")  # rekordbox keeps both
+        return track.cover_file if large or not small.is_file() else small
 
     async def overview(self) -> dict[str, Any]:
         problem = None

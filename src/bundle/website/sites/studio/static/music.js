@@ -4,11 +4,13 @@ import { lastFile, written } from "./exports.js";
 import { finder, title, trackRow } from "./tracks.js";
 import { api, element, plural, status } from "./ui.js";
 
-const PAGE = 100;
+const PAGE = 60;
+const AHEAD = 1200; // pixels below the screen kept filled
+const LAYOUT = "studio-music-layout";
 const page = document.querySelector("[data-music]");
 const part = (name) => page.querySelector(`[data-${name}]`);
 let tracks = [];
-let shown = PAGE;
+let list = []; // the songs that match, in order
 let filter = "all";
 let playlist = null; // the open Spotify playlist's tracks, in its order
 let waits = 0;
@@ -40,17 +42,34 @@ function draw() {
   const found = (playlist ?? tracks).filter(FILTERS[filter]).filter(finder(part("search").value));
   if (!playlist) found.sort(SORTS[part("sort").value]);
   part("sort").disabled = Boolean(playlist);
-  part("tracks").replaceChildren(...found.slice(0, shown).map((track) => trackRow(track, { note: note(track) })));
+  list = found;
+  part("tracks").replaceChildren();
   part("empty").hidden = found.length > 0;
-  part("more").hidden = found.length <= shown;
+  grow();
+}
+
+// The next rows, whenever the end of the list comes near.
+function grow() {
+  const from = part("tracks").children.length;
+  part("tracks").append(...list.slice(from, from + PAGE).map((track) => trackRow(track, { note: note(track), queue: () => list })));
+  if (part("tracks").children.length < list.length && part("more").getBoundingClientRect().top < innerHeight + AHEAD) requestAnimationFrame(grow);
+}
+new IntersectionObserver(([end]) => { if (end.isIntersecting) grow(); }, { rootMargin: `${AHEAD}px` }).observe(part("more"));
+
+function lay(layout) {
+  localStorage.setItem(LAYOUT, layout);
+  part("tracks").classList.toggle("covers", layout === "covers");
+  for (const button of part("layout").children) button.setAttribute("aria-pressed", String(button.value === layout));
+  grow();
 }
 
 function drawPrep({ to_prepare: waiting, prepared }) {
-  part("prep").hidden = !waiting && !prepared;
+  part("prep").hidden = !waiting;
+  part("prep").textContent = `Prepare ${plural(waiting, "track")}`;
   page.querySelector("#prep-title").textContent = waiting ? `${plural(waiting, "track")} without cues` : `${plural(prepared, "track")} ready for rekordbox`;
   part("prep-text").textContent = waiting
     ? "Studio can place them from rekordbox's own phrases: mix in, drop, break, second drop and mix out. Tracks that already have cues are left alone."
-    : "Export them below, then import the file in rekordbox. Your library changes only when you import.";
+    : "Export them, then import the file in rekordbox. Your library changes only when you import.";
   part("prepare").hidden = !waiting;
   part("prepare").classList.toggle("primary", waiting > 0);
 }
@@ -58,6 +77,8 @@ function drawPrep({ to_prepare: waiting, prepared }) {
 function drawSpotify({ connected, problem, client_id: clientId, reads_playlists: allowed, makes_playlists: makes, playlists = [] }) {
   const own = tracks.filter(FILTERS.spotify);
   part("spotify").hidden = !own.length && !connected;
+  part("spotify").textContent = problem ? "Spotify needs you" : connected ? "Spotify" : "Connect Spotify";
+  part("spotify").classList.toggle("attention", Boolean(problem));
   part("spotify-form").hidden = connected;
   if (clientId) part("spotify-form").elements.client_id.value = clientId;
   part("disconnect").hidden = !connected;
@@ -87,7 +108,6 @@ async function openPlaylist() {
     const ready = playlist?.filter((track) => track.bpm).length;
     status(part("playlist-status"), playlist ? `${ready} of ${plural(playlist.length, "track")} have their tempo and key from rekordbox. Load the others there once to get theirs.` : "");
   } catch (error) { status(part("playlist-status"), error.message, true); }
-  shown = PAGE;
   draw();
 }
 
@@ -110,15 +130,21 @@ async function run(button, work) {
   try { await work(); } catch (error) { status(part("prep-status"), error.message, true); } finally { button.disabled = false; }
 }
 
-part("search").addEventListener("input", () => { shown = PAGE; draw(); });
+part("search").addEventListener("input", draw);
 part("sort").addEventListener("change", draw);
 part("playlist").addEventListener("change", openPlaylist);
 part("copy").addEventListener("click", async () => { await navigator.clipboard.writeText(part("redirect").textContent); part("copy").textContent = "Copied"; });
-part("more").addEventListener("click", () => { shown += PAGE; draw(); });
+part("layout").addEventListener("click", ({ target }) => { if (target.value) lay(target.value); });
+lay(localStorage.getItem(LAYOUT) ?? "list");
+for (const name of ["spotify", "prep", "export"]) part(name).addEventListener("click", () => part(`${name}-sheet`).showModal());
+document.addEventListener("keydown", (event) => {
+  if (event.key !== "/" || event.target.closest("input, textarea, select, dialog")) return;
+  event.preventDefault();
+  part("search").focus();
+});
 part("filter").addEventListener("click", ({ target }) => {
   if (!target.value) return;
   filter = target.value;
-  shown = PAGE;
   for (const button of part("filter").children) button.setAttribute("aria-pressed", String(button === target));
   draw();
 });

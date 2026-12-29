@@ -1,4 +1,4 @@
-// Moving around in a drawing: drag to move, pinch or the buttons to zoom, and flying to a part of it.
+// Moving around in a drawing: drag to move, pinch (two fingers, or a trackpad) or the buttons to zoom, and flying to a part.
 
 const MOVE_MS = 450;
 const NEAREST = 160; // the smallest width shown, in the drawing's units
@@ -16,6 +16,7 @@ export class Viewport {
   whole = null; // the box around all of it
   onchange = () => {};
   #flight;
+  #touches = new Map(); // the fingers on it, by pointer: where each is
 
   constructor(svg) {
     this.svg = svg;
@@ -59,16 +60,32 @@ export class Viewport {
   }
 
   #drag(event) {
-    this.dragged = false;
-    const [startX, startY, from, scale] = [event.clientX, event.clientY, this.box, this.svg.getScreenCTM().a];
+    this.#touches.set(event.pointerId, event);
+    if (this.#touches.size === 1) this.dragged = false;
+    let [last, moved] = [event, 0];
     const move = (next) => {
-      const [dx, dy] = [next.clientX - startX, next.clientY - startY];
-      if (!this.dragged && Math.hypot(dx, dy) < 5) return;
-      this.dragged = true;
-      cancelAnimationFrame(this.#flight);
-      this.show({ ...from, x: from.x - dx / scale, y: from.y - dy / scale });
+      if (next.pointerId !== event.pointerId) return;
+      const other = [...this.#touches.values()].find((touch) => touch.pointerId !== event.pointerId);
+      moved += Math.hypot(next.clientX - last.clientX, next.clientY - last.clientY);
+      if (other) {
+        const apart = (touch) => Math.hypot(touch.clientX - other.clientX, touch.clientY - other.clientY) || 1;
+        this.dragged = true;
+        this.zoom(apart(last) / apart(next), (next.clientX + other.clientX) / 2, (next.clientY + other.clientY) / 2);
+      }
+      if (this.dragged || moved >= 5) {
+        const share = this.svg.getScreenCTM().a * this.#touches.size; // each of two fingers moves it half
+        this.dragged = true;
+        cancelAnimationFrame(this.#flight);
+        this.show({ ...this.box, x: this.box.x - (next.clientX - last.clientX) / share, y: this.box.y - (next.clientY - last.clientY) / share });
+      }
+      last = next;
+      this.#touches.set(event.pointerId, next);
     };
-    const end = () => { removeEventListener("pointermove", move); removeEventListener("pointerup", end); removeEventListener("pointercancel", end); };
+    const end = (next) => {
+      if (next.pointerId !== event.pointerId) return;
+      this.#touches.delete(event.pointerId);
+      removeEventListener("pointermove", move); removeEventListener("pointerup", end); removeEventListener("pointercancel", end);
+    };
     addEventListener("pointermove", move);
     addEventListener("pointerup", end);
     addEventListener("pointercancel", end);

@@ -43,27 +43,27 @@
   --icon-devices: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='3' y='5' width='18' height='14' rx='2'/%3E%3Cpath d='M8 9v6M12 9v6M16 9v6M6.800 13h2.400M10.800 11h2.400M14.800 14h2.400'/%3E%3C/svg%3E");
   --icon-analysis: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='11' cy='11' r='6.500'/%3E%3Cpath d='M16 16l4.500 4.500'/%3E%3C/svg%3E");
 }
-.nav a[href="/"] { --icon: var(--icon-home); }
-.nav a[href="/montage"] { --icon: var(--icon-video); }
-.nav a[href="/storyboards"] { --icon: var(--icon-storyboard); }
-.nav a[href="/workflows"] { --icon: var(--icon-workflow); }
-.nav a[href="/audio"] { --icon: var(--icon-audio); }
-.nav a[href="/audio/radio"] { --icon: var(--icon-radio); }
-.nav a[href="/audio/styles"] { --icon: var(--icon-tree); }
-.nav a[href="/audio/practice"] { --icon: var(--icon-disc); }
-.nav a[href="/audio/sets"] { --icon: var(--icon-sets); }
-.nav a[href="/devices"] { --icon: var(--icon-devices); }
-.nav a[href="/jobs"] { --icon: var(--icon-jobs); }
-.nav a[href="/models"] { --icon: var(--icon-models); }
-.nav a[href="/budget"] { --icon: var(--icon-budget); }
-.nav a[href="/comfy/"] { --icon: var(--icon-external); }
+:is(.nav, .tabs) a[href="/"] { --icon: var(--icon-home); }
+:is(.nav, .tabs) a[href="/montage"] { --icon: var(--icon-video); }
+:is(.nav, .tabs) a[href="/storyboards"] { --icon: var(--icon-storyboard); }
+:is(.nav, .tabs) a[href="/workflows"] { --icon: var(--icon-workflow); }
+:is(.nav, .tabs) a[href="/audio"] { --icon: var(--icon-audio); }
+:is(.nav, .tabs) a[href="/audio/radio"] { --icon: var(--icon-radio); }
+:is(.nav, .tabs) a[href="/audio/styles"] { --icon: var(--icon-tree); }
+:is(.nav, .tabs) a[href="/audio/practice"] { --icon: var(--icon-disc); }
+:is(.nav, .tabs) a[href="/audio/sets"] { --icon: var(--icon-sets); }
+:is(.nav, .tabs) a[href="/devices"] { --icon: var(--icon-devices); }
+:is(.nav, .tabs) a[href="/jobs"] { --icon: var(--icon-jobs); }
+:is(.nav, .tabs) a[href="/models"] { --icon: var(--icon-models); }
+:is(.nav, .tabs) a[href="/budget"] { --icon: var(--icon-budget); }
+:is(.nav, .tabs) a[href="/comfy/"] { --icon: var(--icon-external); }
 [data-icon="video"] { --icon: var(--icon-video); }
 [data-icon="image"] { --icon: var(--icon-image); }
 [data-icon="audio"] { --icon: var(--icon-audio); }
 [data-icon="workflow"] { --icon: var(--icon-workflow); }
 [data-icon="download"] { --icon: var(--icon-download); }
 [data-icon="analysis"] { --icon: var(--icon-analysis); }
-.nav a::before, .icon::before {
+.nav a::before, .tabs a::before, .icon::before {
   content: "";
   width: 1.2rem;
   height: 1.2rem;
@@ -103,6 +103,12 @@ small { font-size: .85rem; }
 .nav a[aria-current="page"]::before { background: var(--accent); }
 .nav .external { margin-top: 1.1rem; }
 .badge { margin-left: auto; min-width: 1.4rem; padding: 0 .4rem; border-radius: 1rem; background: var(--run); color: var(--bg); font-size: .8rem; font-weight: 700; text-align: center; font-variant-numeric: tabular-nums; }
+.tabs { display: none; }
+
+/* One page turns into the next; the rail stays where it is. */
+@view-transition { navigation: auto; }
+.rail { view-transition-name: rail; }
+::view-transition-group(*), ::view-transition-old(*), ::view-transition-new(*) { animation-duration: .18s; }
 
 .page { max-width: 84rem; margin: 0 auto; padding: 2rem clamp(1rem, 3vw, 2.5rem) 4rem; display: grid; grid-template-columns: minmax(0, 1fr); gap: 1.6rem; }
 .page.wide { max-width: 104rem; }
@@ -432,6 +438,18 @@ button.media-tile:hover .media-preview { outline: 2px solid var(--accent); outli
 .viewer::backdrop { background: rgb(0 0 0 / 75%); }
 .viewer .card-head { margin-bottom: .9rem; align-items: center; }
 
+/* Between a desktop and a phone the rail keeps its icons and gives the page the room */
+@media (min-width: 801px) and (max-width: 1200px) {
+  body { grid-template-columns: 5.4rem minmax(0, 1fr); }
+  .rail { padding-inline: .45rem; align-items: stretch; }
+  .brand { justify-content: center; padding: 0; font-size: 0; gap: 0; }
+  .mark { width: 1.3rem; height: 1.3rem; }
+  .nav p { height: 1px; margin: .55rem .8rem; padding: 0; background: var(--edge); font-size: 0; }
+  .nav a { position: relative; flex-direction: column; justify-content: center; gap: .2rem; min-height: 3.2rem; padding: .3rem .1rem; font-size: .7rem; line-height: 1.1; text-align: center; }
+  .nav .external { margin-top: .3rem; }
+  .badge { position: absolute; top: .2rem; right: .7rem; margin: 0; font-size: .68rem; }
+}
+
 @media (max-width: 1150px) {
   .maker, .with-aside, .with-aside.even { grid-template-columns: minmax(0, 1fr); }
   .choices { grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr)); }
@@ -451,6 +469,11 @@ button.media-tile:hover .media-preview { outline: 2px solid var(--accent); outli
   .nav p { margin-top: .6rem; }
   .nav .external { margin-top: .4rem; }
   .page { padding-top: 1.4rem; }
+  body:has(.tabs) .page { padding-bottom: 7rem; }
+  .tabs { position: fixed; inset: auto 0 0; z-index: 15; display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); padding: .3rem .4rem calc(.3rem + env(safe-area-inset-bottom)); border-top: 1px solid var(--edge); background: var(--bg); view-transition-name: tabs; }
+  .tabs a { display: grid; justify-items: center; align-content: center; gap: .15rem; min-height: 3.1rem; border-radius: var(--radius-small); color: var(--muted); font-size: .72rem; font-weight: 550; text-decoration: none; }
+  .tabs a[aria-current="page"] { color: var(--text); }
+  .tabs a[aria-current="page"]::before { background: var(--accent); }
   button, .button, input, select { min-height: 2.75rem; }
   input, select, textarea { font-size: 1rem; }
   .starts { grid-template-columns: minmax(0, 1fr); grid-template-rows: none; }
@@ -481,6 +504,7 @@ button.media-tile:hover .media-preview { outline: 2px solid var(--accent); outli
 }
 
 @media (prefers-reduced-motion: reduce) {
+  @view-transition { navigation: none; }
   .gauge .value, .job-bar > span { transition: none; }
   .job-bar.indeterminate > span { animation: none; width: 100%; opacity: .45; }
 }

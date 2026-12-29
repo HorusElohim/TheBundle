@@ -626,6 +626,10 @@ What it stands on:
 - **The style tree** (`styles.py`) places a song by the first that knows: the owner's choice, the folder it is kept in, its
   title, the releases it is on (Discogs), its sound, what its artist usually makes. A folder that names a family only is
   refined by the others. What is left gets the usual style of the owner's songs at its tempo, drawn as the guess it is.
+- **Listening** (`player.js`): one bar for all audio pages. The list a song was started from is its queue, and both follow
+  the owner from page to page, except to Practice, whose decks are music enough.
+- **Covers** are rekordbox's own copies, there even when the drive is not. Spotify's are loaded by the browser from Spotify,
+  whole, uncovered and never kept, as its terms ask. A song without one shows a record in the colour of its key.
 - **Names** (`names.py`): a file whose artist is only in its file name gets both back from YouTube, by the video id in the
   name, or from Deezer, when title, artist and length all agree. rekordbox and the files stay as they are.
 - **Discogs** (`discogs.py`) gives its database away each month (CC0, 11 GB). `python -m bundle.studio.audio.discogs`

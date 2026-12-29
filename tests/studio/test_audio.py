@@ -37,6 +37,7 @@ from pathlib import Path
 from threading import Thread
 from urllib.parse import parse_qs, urlsplit
 
+import httpx
 import numpy as np
 import pytest
 import uvicorn
@@ -134,7 +135,15 @@ def make_library(tmp_path: Path, unanalysed: bool = False) -> Path:
         session.add_all(
             [
                 content(
-                    "kicks", "Kicks & co", str(tmp_path / "kicks & co.wav"), 120, "Am", ArtistID="1", Rating=4, Commnt="mine"
+                    "kicks",
+                    "Kicks & co",
+                    str(tmp_path / "kicks & co.wav"),
+                    120,
+                    "Am",
+                    ArtistID="1",
+                    Rating=4,
+                    Commnt="mine",
+                    ImagePath="/Artwork/kicks/artwork.jpg",
                 ),
                 content("cued", "Cued", "/Volumes/DJ/cued.mp3", 124, "Em"),
                 content("bridge", "Between", "/Volumes/DJ/between.mp3", 129, "8A"),
@@ -932,3 +941,42 @@ def test_a_playlist_goes_to_spotify_whole_and_to_rekordbox_with_its_notes(radio,
     playlist = root.find(".//NODE[@Name='Night & day']")
     assert [track.get("Key") for track in playlist] == ["kicks"]  # rekordbox takes no notes for Spotify's songs
     assert root.find(".//TRACK[@TrackID='kicks']").get("Comments").startswith("Like Real name: also House")
+
+
+# Covers
+
+
+def test_a_cover_comes_from_rekordbox_in_two_sizes(tmp_path, library):
+    art = library / "share" / "Artwork" / "kicks"
+    with studio(tmp_path) as app:
+        before = {track["id"]: track["cover"] for track in app.get("/api/audio").json()["tracks"]}
+        art.mkdir(parents=True)
+        (art / "artwork.jpg").write_bytes(b"large")
+        only_large = app.get("/api/audio/tracks/kicks/cover").content
+        (art / "artwork_m.jpg").write_bytes(b"small")
+        address = next(track["cover"] for track in app.get("/api/audio").json()["tracks"] if track["id"] == "kicks")
+        sizes = [app.get(address, params={"large": large}).content for large in (False, True)]
+        missing = app.get("/api/audio/tracks/cued/cover").status_code
+    assert before["kicks"] is None and before["stream"] == f"/api/audio/covers/{SPOTIFY_ID}"
+    assert (only_large, sizes, missing) == (b"large", [b"small", b"large"], 404)
+
+
+@pytest.mark.parametrize(
+    ("address", "status"),
+    [
+        ("https://image-cdn-fa.spotifycdn.com/image/a", 307),
+        ("https://spotifycdn.com.evil.example/a", 404),
+        ("http://i.scdn.co/a", 404),
+        ("", 404),
+    ],
+)
+def test_a_spotify_cover_is_only_ever_shown_from_spotify(tmp_path, library, monkeypatch, address, status):
+    async def answer(self, url, **asked) -> httpx.Response:
+        return httpx.Response(200, json={"thumbnail_url": address}, request=httpx.Request("GET", url))
+
+    with studio(tmp_path) as app:
+        monkeypatch.setattr(httpx.AsyncClient, "get", answer)
+        found = app.get(f"/api/audio/covers/{SPOTIFY_ID}", follow_redirects=False)
+        wrong = app.get("/api/audio/covers/nope").status_code
+    assert (found.status_code, wrong) == (status, 422)
+    assert found.headers.get("location") == (address if status == 307 else None)

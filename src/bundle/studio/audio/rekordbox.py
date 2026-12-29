@@ -114,6 +114,7 @@ def _track(row: Any, cues: list[Cue], share: Path) -> Track:
         spotify_id=location.removeprefix(SPOTIFY) if spotify else None,
         path=None if spotify or not location else Path(location),
         analysis_file=share / row.AnalysisDataPath.lstrip("/") if row.AnalysisDataPath else None,
+        cover_file=share / row.ImagePath.lstrip("/") if row.ImagePath else None,
         details={} if spotify else _details(row),
     )
 

@@ -77,6 +77,7 @@ class Track(Data):
     # Kept on this host, never sent to a page:
     path: Path | None = Field(default=None, exclude=True)
     analysis_file: Path | None = Field(default=None, exclude=True)
+    cover_file: Path | None = Field(default=None, exclude=True)  # rekordbox's copy: here while the drive is not
     details: dict[str, str] = Field(default_factory=dict, exclude=True)  # rekordbox XML attributes to give back intact
 
     @property

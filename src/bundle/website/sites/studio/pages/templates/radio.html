@@ -5,7 +5,7 @@
 {% endblock %}
 {% block title %}Radio · TheBundle Studio{% endblock %}
 {% block main %}
-  <main class="page" data-radio>
+  <main class="page wide" data-radio>
     <div class="page-head"><div><h1>Radio</h1><p class="sub" data-summary>Reading your music…</p></div></div>
     <p class="error" data-problem hidden></p>
 
@@ -20,13 +20,14 @@
         <div class="map-tools">
           <input type="search" data-search list="artists" aria-label="Find an artist or song" placeholder="Find an artist or song" autocomplete="off">
           <datalist id="artists"></datalist>
-          <button type="button" data-zoom="0.6" aria-label="Zoom in">+</button><button type="button" data-zoom="1.6" aria-label="Zoom out">−</button><button type="button" data-whole>Whole map</button>
+          <button type="button" data-zoom="0.6" aria-label="Zoom in">+</button><button type="button" data-zoom="1.6" aria-label="Zoom out">−</button><button type="button" data-whole aria-label="Show the whole map">All</button>
         </div>
         <svg data-map role="group" aria-label="Your music. Each circle is an artist, each dot one of your songs."></svg>
         <div class="tree-tip" data-tip hidden></div>
         <figcaption class="hint"><span class="leaf-key"></span> Your artists, a dot for each song &nbsp; <span class="leaf-key ring"></span> Artists you could discover. In rows below: artists nobody has connected to the others yet. Drag to move, pinch to zoom.</figcaption>
       </figure>
 
+      <a class="button jump" href="#playlist" data-jump hidden></a>
       <aside class="mix">
         <div data-empty-mix>
           <h2>Start from an artist you like</h2>
@@ -45,7 +46,7 @@
             <button type="submit" class="primary" data-submit>Create in Spotify</button>
           </form>
           <p class="status" data-mix-status role="status"></p>
-          <ol class="mix-songs" data-songs aria-label="Songs of the playlist"></ol>
+          <ol class="mix-songs" id="playlist" data-songs aria-label="Songs of the playlist"></ol>
         </div>
       </aside>
     </div>

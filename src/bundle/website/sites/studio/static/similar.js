@@ -4,8 +4,8 @@
 import { layout } from "./cluster.js";
 import { lastFile, written } from "./exports.js";
 import { boxOf } from "./map.js";
-import { play, playable } from "./player.js";
-import { bpm, finder, keyChip, title } from "./tracks.js";
+import { mark, play, playable } from "./player.js";
+import { bpm, cover, finder, keyChip, title } from "./tracks.js";
 import { api, element, plural, status } from "./ui.js";
 import { Viewport, shape } from "./viewport.js";
 
@@ -43,6 +43,7 @@ export function know(tracks, tree) {
 
 function offer(track, where) {
   return element("li", {}, [element("button", { type: "button", onclick: () => add(asSeed(track)) }, [
+    cover(track),
     element("span", { className: "track-name" }, [element("strong", { textContent: title(track) }), element("small", { textContent: track.artist ?? "" })]),
     element("small", { textContent: where }),
   ])]);
@@ -139,6 +140,10 @@ function draw() {
     dot.dataset.song = keyOf(song);
     if (familyOf(song)) dot.dataset.family = familyOf(song);
     dot.classList.toggle("hub", Boolean(node.hub));
+    if (!node.hub) { // songs fly out from the one they are like
+      dot.style.setProperty("--from-x", `${hubs[node.at].x - node.x}px`);
+      dot.style.setProperty("--from-y", `${hubs[node.at].y - node.y}px`);
+    }
     dot.classList.toggle("new", !song.track);
     return dot;
   }));
@@ -195,11 +200,12 @@ function row(song) {
   const track = forPlayer(song);
   const button = (text, label, onclick) => element("button", { type: "button", className: "drop", textContent: text, ariaLabel: label, title: label, onclick });
   const item = element("li", {}, [
-    element("button", { type: "button", className: "track-play", ariaLabel: `Play ${song.title}`, disabled: !playable(track), onclick: () => play(track) }),
+    element("button", { type: "button", className: "track-play", ariaLabel: `Play ${song.title}`, disabled: !playable(track), onclick: () => play(track, playlist().map(forPlayer)) }),
+    cover(track),
     element("span", { className: "track-name" }, [element("strong", { textContent: song.title }), element("small", { textContent: song.artist }), element("small", { className: "why", textContent: picked ? "You picked this" : song.note.replace(/^Like /, seeds.length > 1 ? "Like " : "").replace(seeds.length > 1 ? "" : /^[^]*?: /, "") })]),
     element("span", { className: "facts" }, song.track ? [keyChip(song), element("small", { textContent: bpm(song.bpm) })] : [element("span", { className: "fresh", textContent: "New" })]),
-    picked ? element("span") : button("+", `Find songs like ${song.title} too`, () => add(song)),
-    button("×", `Leave out ${song.title}`, () => { if (picked) { remove(key); return; } songs = songs.filter((other) => other !== song); draw(); }),
+    element("span", { className: "tools" }, [...(picked ? [] : [button("+", `Find songs like ${song.title} too`, () => add(song))]),
+    button("×", `Leave out ${song.title}`, () => { if (picked) { remove(key); return; } songs = songs.filter((other) => other !== song); draw(); })]),
   ]);
   item.dataset.song = key;
   item.addEventListener("pointerenter", () => light(key));
@@ -211,8 +217,10 @@ function drawSongs() {
   const files = all.filter((song) => song.track && library.get(song.track)?.source !== "spotify").length;
   part("songs").replaceChildren(...all.map(row));
   part("songs").dataset.facts = `${plural(all.length, "song")}: ${songs.filter((song) => !song.track).length} new to you, ${files} of your files`;
+  part("jump").textContent = `See the ${plural(all.length, "song")}`;
   part("create").disabled = !all.length;
   if (lit) light(lit);
+  mark();
 }
 
 function result({ spotify, rekordbox, problem }, file) {

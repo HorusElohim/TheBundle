@@ -5,7 +5,7 @@
 {% endblock %}
 {% block title %}Style tree · TheBundle Studio{% endblock %}
 {% block main %}
-  <main class="page" data-styles>
+  <main class="page wide" data-styles>
     <div class="page-head"><div><h1>Style tree</h1><p class="sub" data-summary>Reading your library…</p></div></div>
     <p class="error" data-problem hidden></p>
 
@@ -18,7 +18,7 @@
     <section class="like" aria-labelledby="like-title">
       <h2 id="like-title">Find similar songs</h2>
       <form class="find" data-find-form>
-        <input type="search" data-find aria-label="Search a song" placeholder="Search any song, yours or on Spotify" autocomplete="off">
+        <input type="search" class="big-search" data-find aria-label="Search a song" placeholder="Search any song, yours or on Spotify" autocomplete="off">
         <ul class="results" data-results aria-label="Songs found" hidden></ul>
       </form>
       <ul class="seeds" data-picked aria-label="Picked songs"></ul>
@@ -28,6 +28,7 @@
           <svg data-cluster role="group" aria-label="Similar songs around the ones you picked. They are also listed beside."></svg>
           <figcaption class="hint"><span class="leaf-key"></span> Yours &nbsp; <span class="leaf-key ring"></span> New to you. The closer, the more alike. The colour is the style, grey where it is not known yet. Titles and artists of the songs you pick are sent to ListenBrainz, which knows who is played with whom.</figcaption>
         </figure>
+        <a class="button jump" href="#playlist" data-jump></a>
         <aside class="mix">
           <div class="mix-body">
             <label class="blend"><span>My music</span><input type="range" min="0" max="100" step="10" value="50" data-fresh aria-label="How much new music"><span>New music</span></label>
@@ -41,7 +42,7 @@
               <button type="submit" class="primary" data-create>Create playlist</button>
             </form>
             <div class="made" data-made role="status"></div>
-            <ol class="mix-songs like-songs" data-songs aria-label="Songs of the playlist"></ol>
+            <ol class="mix-songs like-songs" id="playlist" data-songs aria-label="Songs of the playlist"></ol>
           </div>
         </aside>
       </div>

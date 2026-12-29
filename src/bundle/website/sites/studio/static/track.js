@@ -1,7 +1,7 @@
 // One track: its waveform and phrases, its hot cues, an edit cut on its beats, and what mixes after it.
 
 import { play as playInDock, stop as closeDock } from "./player.js";
-import { RELATION, bpm, deckUrl, keyChip, signed, spotifyLink, time, title, trackRow, waveOf } from "./tracks.js";
+import { RELATION, bpm, cover, deckUrl, keyChip, signed, spotifyLink, time, title, trackRow, waveOf } from "./tracks.js";
 import { api, element, plural, status } from "./ui.js";
 import { Wave, cueColor } from "./wave.js";
 
@@ -89,13 +89,14 @@ function show(detail) {
   track = detail;
   document.title = `${title(track)} · TheBundle Studio`;
   part("title").textContent = title(track);
+  if (!part("art").firstChild) part("art").append(cover(track, true));
   part("facts").replaceChildren(keyChip(track), element("span", { textContent: `${bpm(track.bpm)} BPM` }), element("span", { textContent: time(track.duration_s) }), element("span", { textContent: track.artist ?? "" }), ...(track.source === "spotify" ? [spotifyLink(track)] : []));
   cues = track.cues;
   part("save").disabled = true;
   wave.load(wave.columns, track.analysis, cues);
   overview.load(wave.columns, track.analysis, cues);
   drawCues();
-  part("matches").replaceChildren(...track.matches.map((match) => trackRow(match.track, { note: `${RELATION[match.relation]}, ${signed(match.tempo_pct)}% tempo` })));
+  part("matches").replaceChildren(...track.matches.map((match) => trackRow(match.track, { queue: () => track.matches.map((other) => other.track), note: `${RELATION[match.relation]}, ${signed(match.tempo_pct)}% tempo` })));
   part("no-matches").hidden = track.matches.length > 0;
 }
 

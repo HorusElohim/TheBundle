@@ -37,7 +37,7 @@ import secrets
 import time
 from pathlib import Path
 from typing import Any, Literal
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 
 import httpx
 
@@ -58,6 +58,7 @@ LIKED = "liked"  # the id Studio gives Liked Songs among the playlists
 BATCH = 50  # the most the Web API gives in one answer
 MOST_TRACKS = 1000  # of one playlist
 TITLES_AT_ONCE = 6
+COVER_HOSTS = (".spotifycdn.com", ".scdn.co")
 SIGN_IN_S = 600.0
 ADD_AT_ONCE = 100  # songs, to a playlist
 SEARCH = 10  # the most a search gives a personal app
@@ -106,6 +107,8 @@ class Spotify:
         self._access, self._access_until = "", 0.0
         self._sign_ins: dict[str, tuple[str, str, float, Page]] = {}  # state: verifier, redirect address, deadline, page
         self._songs: dict[str, list[Song]] = {}  # by artist, from searches
+        self._covers: dict[str, str | None] = {}
+        self._asking = asyncio.Semaphore(TITLES_AT_ONCE)
         self.problem: str | None = None
 
     @property
@@ -231,6 +234,21 @@ class Spotify:
             for start in range(0, len(missing), TITLES_AT_ONCE):
                 found = await asyncio.gather(*map(title, missing[start : start + TITLES_AT_ONCE]))
                 self._save(names={**self.account.names, **{key: (name, "") for key, name in found if name}})
+
+    async def cover(self, track_id: str) -> str | None:
+        """The public address of a track's cover, from the service that gives public titles. Covers are shown from there,
+        never kept or changed: Spotify's terms ask for that."""
+        if track_id not in self._covers:
+            async with self._asking, httpx.AsyncClient(timeout=10) as client:
+                answer = await client.get(self._titles, params={"url": f"spotify:track:{track_id}"})
+            if answer.status_code not in (200, 400, 404):
+                answer.raise_for_status()
+                return None
+            address = str(answer.json().get("thumbnail_url") or "") if answer.status_code == 200 else ""
+            place = urlsplit(address)
+            known = place.scheme == "https" and (place.hostname or "").endswith(COVER_HOSTS)
+            self._covers[track_id] = address if known else None
+        return self._covers[track_id]
 
     def _name(self, tracks: dict[str, dict[str, Any]]) -> None:
         names = {
