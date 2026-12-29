@@ -129,6 +129,14 @@ input[type="range"] { min-height: 1.8rem; padding: 0; border: 0; background: non
 .strip-channel button { margin-top: .3rem; }
 .strip-channel [aria-pressed="true"] { border-color: var(--warn); color: var(--warn); }
 .crossfader { display: grid; gap: .2rem; text-align: center; }
+.effects { display: grid; gap: .7rem; padding-top: 1rem; border-top: 1px solid var(--edge); }
+.effects .segments button { padding: .3rem .7rem; }
+.fx-row { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem; }
+.fx-row output { min-width: 4.6rem; text-align: center; font-variant-numeric: tabular-nums; }
+.fx-row label { display: flex; flex: 1; align-items: center; gap: .6rem; min-width: 9rem; }
+.effects .fx-on { flex: 1; }
+.effects .fx-on[aria-pressed="true"] { border-color: var(--accent); background: var(--accent); color: var(--on-accent); }
+.effects [aria-pressed="true"]:not(.segments *, .fx-on) { border-color: var(--accent); color: var(--accent); }
 .advice { display: grid; gap: .5rem; padding-left: 1.1rem; list-style: disc; }
 [data-result] { display: grid; gap: .6rem; }
 [data-result] .figure strong { font-size: 2.6rem; }

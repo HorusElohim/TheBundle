@@ -94,7 +94,7 @@
     {"id": "fx_shorter", "label": "BEAT ◁", "short": "◁", "kind": "button", "x": 625.0, "y": 359.0, "w": 22, "h": 14, "help": "Makes the effect act on shorter beats.", "messages": [{"on": "94 4A", "role": "press"}, {"on": "94 66", "role": "shift"}]},
     {"id": "fx_longer", "label": "BEAT ▷", "short": "▷", "kind": "button", "x": 658.0, "y": 359.0, "w": 22, "h": 14, "help": "Makes the effect act on longer beats.", "messages": [{"on": "94 4B", "role": "press"}, {"on": "94 6B", "role": "shift"}]},
     {"id": "fx_depth", "label": "LEVEL / DEPTH", "kind": "knob", "x": 634.0, "y": 418.0, "w": 38, "h": 38, "help": "How strong the beat effect is.", "messages": [{"on": "B4 02", "role": "value", "fine": "B4 22"}]},
-    {"id": "fx_on", "label": "FX ON / OFF", "short": "FX ON/OFF", "kind": "button", "x": 636.0, "y": 487.0, "w": 34, "h": 34, "help": "Turns the beat effect on. Turn it off on a phrase, too.", "messages": [{"on": "94 47", "role": "press"}, {"on": "95 47", "role": "press"}, {"on": "94 43", "role": "shift"}, {"on": "95 43", "role": "shift"}]},
+    {"id": "fx_on", "label": "FX ON / OFF", "short": "FX ON/OFF", "kind": "button", "x": 636.0, "y": 487.0, "w": 34, "h": 34, "help": "Turns the beat effect on. Turn it off on a phrase, too.", "messages": [{"on": "94 47", "role": "press"}, {"on": "95 47", "role": "press"}, {"on": "94 43", "role": "shift"}, {"on": "95 43", "role": "shift"}], "light": "94 47"},
     {"id": "crossfader", "label": "CROSSFADER", "short": "", "kind": "slider", "x": 476.0, "y": 548.0, "w": 104, "h": 40, "help": "Moves the room from deck 1 (left) to deck 2 (right).", "messages": [{"on": "B6 1F", "role": "value", "fine": "B6 3F"}, {"on": "96 66", "role": "shift"}, {"on": "96 52", "role": "shift"}]}
   ]
 }

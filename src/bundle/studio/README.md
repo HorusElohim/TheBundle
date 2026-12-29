@@ -587,6 +587,7 @@ this computer or of an HTTPS site. FFmpeg decodes and writes sound.
 - **Sets** (`/audio/sets`): rekordbox's histories, each step judged on tempo (within 6%) and key, with a track of the
   library that would have joined two that did not fit. The mix itself is not recorded, so nothing is said about it.
 - **Practice** (`/audio/practice`): two decks in the browser, played from the screen or a controller, without sync.
+  Echo, reverb, roll, gate and flanger follow each deck's beat; the FLX4's BEAT FX, SMART CFX and PAD FX play them.
   *Check my mix* compares the beats for 10 seconds and says what to correct; every check is kept.
 - **Devices** (`/devices`): a controller drawn live from what it sends, its lights, and a training to find each control.
 

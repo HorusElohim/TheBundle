@@ -2,6 +2,7 @@
 // together. There is no sync: matching by hand is the exercise.
 
 import { Booth, compare } from "./deck.js";
+import { EFFECTS, PAD_EFFECTS, lengthName } from "./effects.js";
 import { allowed, connect } from "./midi.js";
 import { bpm, finder, keyChip, signed, time, title, trackRow } from "./tracks.js";
 import { api, element, plural, status } from "./ui.js";
@@ -13,7 +14,10 @@ const PADS = "ABCDEFGH";
 const JUMPS = [-1, 1, -2, 2, -4, 4, -8, 8]; // the BEAT JUMP pads, as in rekordbox
 const SILENT = "Click anywhere on this page once to turn the sound on.";
 const HOT_CUE = 0;
+const PAD_FX = [1, 5];
 const BEAT_JUMP = 2;
+const BEAT_LOOP = 6;
+const LOOPS = [1 / 4, 1 / 2, 1, 2, 4, 8, 16, 32]; // the BEAT LOOP pads
 const CHANNEL = [["trim", "Trim"], ["high", "High"], ["mid", "Mid"], ["low", "Low"], ["filter", "Filter"], ["volume", "Volume"]];
 
 const page = document.querySelector("[data-practice]");
@@ -113,6 +117,40 @@ part("mixer").replaceChildren(
   element("label", { className: "crossfader" }, ["Crossfader", range("crossfader", "Crossfader", 0.5, (value) => booth.fade(value))]),
   element("p", { className: "hint", textContent: booth.hasPhones ? "Headphones play through the controller." : "To hear a deck in the controller's headphones, choose it as this Mac's sound output, then reload." }),
 );
+const choices = (label, names, choose) => element("div", { className: "segments", role: "group", ariaLabel: label }, names.map((name) => element("button", { type: "button", value: name, textContent: name, onclick: () => choose(name) })));
+const CHANNELS = { "Deck 1": [1], "Deck 2": [2], Both: [1, 2] };
+const effects = {
+  names: choices("Effect", EFFECTS, (name) => effect(() => booth.setEffect({ name }))),
+  decks: choices("Effect on", Object.keys(CHANNELS), (name) => effect(() => booth.setEffect({ decks: new Set(CHANNELS[name]) }))),
+  length: element("output"),
+  on: element("button", { type: "button", className: "fx-on", textContent: "Effect on", onclick: () => effect(() => booth.setEffect({ on: !booth.effect.on })) }),
+  smart: element("button", { type: "button", textContent: "Smart CFX", title: "The Filter knobs open a reverb too", onclick: () => effect(() => booth.setSmart(!booth.smart)) }),
+};
+
+// Every change of the effects, from the screen or the controller, shows on both.
+function effect(change) {
+  change();
+  const { name, beats, on, decks } = booth.effect;
+  for (const button of effects.names.children) button.setAttribute("aria-pressed", String(button.value === name));
+  for (const button of effects.decks.children) button.setAttribute("aria-pressed", String(CHANNELS[button.value].join() === [...decks].sort().join()));
+  effects.length.textContent = `${lengthName(beats)} beat${beats > 1 ? "s" : ""}`;
+  effects.on.setAttribute("aria-pressed", String(on));
+  effects.smart.setAttribute("aria-pressed", String(booth.smart));
+  controller?.light("fx_on", on);
+  controller?.light("smart_cfx", booth.smart);
+}
+
+part("mixer").append(element("div", { className: "effects" }, [
+  element("div", { className: "block-head" }, [element("h2", { textContent: "Effects" }), effects.smart]),
+  effects.names,
+  element("div", { className: "fx-row" }, [
+    element("button", { type: "button", textContent: "◁", ariaLabel: "Shorter", onclick: () => effect(() => booth.nextLength(-1)) }), effects.length,
+    element("button", { type: "button", textContent: "▷", ariaLabel: "Longer", onclick: () => effect(() => booth.nextLength(1)) }),
+    element("label", {}, ["Depth", range("fx_depth", "Effect depth", 0.5, (depth) => booth.setEffect({ depth }))]),
+  ]),
+  element("div", { className: "fx-row" }, [effects.decks, effects.on]),
+]));
+effect(() => {});
 for (const deck of booth.decks) part("mixer").querySelectorAll(".strip-channel button")[deck.number - 1].dataset.phones = deck.number;
 inputs.set("phones_mix", { input: {}, onInput: (value) => booth.mixPhones(value) });
 
@@ -252,15 +290,41 @@ async function history() {
 
 // The controller
 
+// The BEAT FX section and SMART CFX. FX ON also tells which deck the switch is on: it is sent on that deck's channel.
+const fxSwitch = new Set(); // where the FX CHANNEL switch stands, once it has moved
+function beatEffect({ control: { id }, on, shift, position, bytes }) {
+  if (id === "fx_channel" && position) {
+    if (on) fxSwitch.add(Number(position.at(-1))); else fxSwitch.delete(Number(position.at(-1)));
+    if (fxSwitch.size) effect(() => booth.setEffect({ decks: new Set(fxSwitch) }));
+  }
+  if (!on) return;
+  if (id === "fx_select") effect(() => booth.nextEffect(shift ? -1 : 1));
+  if (id === "fx_shorter") effect(() => booth.nextLength(-1));
+  if (id === "fx_longer") effect(() => booth.nextLength(1));
+  if (id === "smart_cfx" && !shift) effect(() => booth.setSmart(!booth.smart));
+  if (id === "fx_on") {
+    const number = bytes.startsWith("95") ? 2 : 1;
+    const decks = fxSwitch.size ? new Set(fxSwitch) : new Set([number]);
+    effect(() => booth.setEffect({ decks, on: !shift && !booth.effect.on }));
+  }
+}
+
 function control({ detail }) {
-  const { control: { id, deck: number }, role, on, value, delta, shift, mode } = detail;
+  const { control: { id, label, deck: number }, role, on, value, delta, shift, mode } = detail;
   if (value != null) { turn(id, value); return; }
   if (id === "browse" && role === "step") { browse(delta); return; }
+  if (id.startsWith("fx_") || id === "smart_cfx") { beatEffect(detail); return; }
   const deck = booth.decks[number - 1];
-  if (!deck) return;
+  if (!deck) { if (on && !shift) say(`${label} is not used in Practice yet.`); return; }
   const action = id.slice(0, id.lastIndexOf("_"));
   if (action === "jog" && delta) { deck.jog(role === "search" ? delta * 8 : delta); return; }
   if (action === "cue" && !shift) { act(() => (on ? deck.cueDown() : deck.cueUp())); return; }
+  if (role === "pad" && PAD_FX.includes(mode)) {
+    const [name, beats, depth] = PAD_EFFECTS[Number(action.slice(3)) - 1];
+    deck.hold(on ? { name, beats, depth } : null);
+    controller.light(id, on, mode);
+    return;
+  }
   if (!on) return;
   if (action === "play" && !shift) press(deck);
   else if (action === "cue") deck.seek(0);
@@ -274,7 +338,8 @@ function control({ detail }) {
     const cue = deck.track?.cues.find((candidate) => candidate.hot === index);
     if (mode === HOT_CUE && cue) act(() => deck.jumpTo(cue));
     if (mode === BEAT_JUMP) deck.jumpBeats(JUMPS[index]);
-  }
+    if (mode === BEAT_LOOP) deck.toggleLoop(LOOPS[index]);
+  } else if (role === "press" && !action.startsWith("mode")) say(`${label} is not used in Practice yet.`);
   if (!booth.running) say(SILENT);
 }
 

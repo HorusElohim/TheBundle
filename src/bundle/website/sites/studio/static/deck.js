@@ -1,6 +1,7 @@
 // The practice booth's sound: two decks through a DJ mixer in Web Audio, on one clock, so where each deck is can be
 // compared to the millisecond. A deck's position is in seconds of its sound file; the grid is moved to where it is heard.
 
+import { EFFECTS, LENGTHS, Unit, hall } from "./effects.js";
 import { deckUrl, waveOf } from "./tracks.js";
 import { api } from "./ui.js";
 
@@ -35,6 +36,10 @@ export class Booth {
       }
       join.connect(output);
     } else this.master.connect(output);
+    this.room = hall(context);
+    this.room.connect(new GainNode(context, { gain: 3 })).connect(this.master);
+    this.effect = { name: EFFECTS[0], beats: 1 / 2, depth: 0.5, on: false, decks: new Set([1]) };
+    this.smart = false;
     this.decks = [new Deck(this, 1), new Deck(this, 2)];
     this.fade(0.5);
     this.mixPhones(0);
@@ -50,6 +55,20 @@ export class Booth {
     this.phonesMix = value;
     this.phonesMaster.gain.value = value;
     for (const deck of this.decks) deck.listen(deck.inPhones);
+  }
+
+  // The BEAT FX section: one effect, on the decks its switch chooses.
+  setEffect(changes) {
+    Object.assign(this.effect, changes);
+    for (const deck of this.decks) deck.refreshEffect();
+  }
+  nextEffect(step) { this.setEffect({ name: EFFECTS[(EFFECTS.indexOf(this.effect.name) + step + EFFECTS.length) % EFFECTS.length] }); }
+  nextLength(step) { this.setEffect({ beats: LENGTHS[Math.min(LENGTHS.length - 1, Math.max(0, LENGTHS.indexOf(this.effect.beats) + step))] }); }
+
+  // SMART CFX: the CFX knob opens the reverb as it closes the filter.
+  setSmart(on) {
+    this.smart = on;
+    for (const deck of this.decks) deck.filter(deck.values.filter);
   }
 
   get running() { return this.context.state === "running"; }
@@ -73,7 +92,9 @@ export class Deck {
     this.tap = new GainNode(context, { gain: 0 });
     this.meter = new AnalyserNode(context, { fftSize: 1024 });
     this.trimmer.connect(this.eq.low).connect(this.eq.mid).connect(this.eq.high).connect(this.color);
-    this.color.connect(this.fader).connect(this.cross).connect(booth.master);
+    this.unit = new Unit(this, booth.room, booth.master);
+    this.held = null; // the effect of the PAD FX pad under a finger
+    this.color.connect(this.fader).connect(this.cross).connect(this.unit.input);
     this.color.connect(this.tap).connect(booth.phones);
     this.fader.connect(this.meter);
     this.values = { trim: 0.5, low: 0.5, mid: 0.5, high: 0.5, filter: 0.5, volume: 1, tempo: 0.5 };
@@ -205,7 +226,11 @@ export class Deck {
   toggleLoop(count = 4) {
     const { beat } = this;
     if (this.loop) this.loop = null;
-    else if (beat && beat.index + count < this.beats.length) this.loop = { start: this.beats[beat.index] + this.offset, end: this.beats[beat.index + count] + this.offset };
+    else if (beat && beat.index + Math.ceil(count) < this.beats.length) {
+      const start = this.beats[beat.index];
+      const end = count < 1 ? start + count * (this.beats[beat.index + 1] - start) : this.beats[beat.index + count];
+      this.loop = { start: start + this.offset, end: end + this.offset };
+    }
     if (this.playing) this.seek(this.position);
   }
   applyLoop() {
@@ -259,8 +284,18 @@ export class Deck {
 
   filter(value) {
     const away = Math.abs(value - 0.5) * 2;
+    this.unit.glide(this.unit.wash.gain, this.booth.smart && away >= 0.06 ? 0.7 * away : 0);
     this.color.type = away < 0.06 ? "allpass" : value < 0.5 ? "lowpass" : "highpass";
     this.color.frequency.value = value < 0.5 ? 20000 * (150 / 20000) ** away : 20 * (6000 / 20) ** away;
+  }
+
+  hold(effect) {
+    this.held = effect;
+    this.refreshEffect();
+  }
+  refreshEffect() {
+    const { on, decks, ...effect } = this.booth.effect;
+    this.unit.play(this.held ?? (on && decks.has(this.number) ? effect : null));
   }
 
   listen(on) {
