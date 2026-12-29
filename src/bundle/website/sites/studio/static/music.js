@@ -65,7 +65,7 @@ function drawSpotify({ connected, problem, client_id: clientId, reads_playlists:
   part("allow").hidden = !connected || allowed !== false;
   part("spotify-title").textContent = connected ? "Spotify is connected" : "Connect your Spotify";
   const state = allowed === undefined ? "Studio was updated after it started. Restart it to see your playlists."
-    : allowed ? "Choose a playlist in the list below. The music itself plays in rekordbox: Spotify does not let other apps mix it."
+    : allowed ? "Choose a playlist in the list below. You can listen here; to mix these tracks, load them in rekordbox."
       : "Your tracks have their names. One more click lets Studio read your playlists and Liked Songs too.";
   part("spotify-text").textContent = connected ? state
     : `Bring in your playlists and Liked Songs, and the artists of the ${plural(own.length, "Spotify track")} you use in rekordbox. You do this once.`;

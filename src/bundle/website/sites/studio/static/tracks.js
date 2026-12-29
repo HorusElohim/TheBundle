@@ -1,5 +1,6 @@
 // The audio pages' shared words and rows: a track as a line, a key as a colour of the Camelot wheel, a time, a tempo change.
 
+import { play, playable } from "./player.js";
 import { DASH, element } from "./ui.js";
 
 export const time = (seconds) => {
@@ -30,7 +31,9 @@ export function trackRow(track, { note = "", action } = {}) {
   else if (track.id) name.href = `/audio/tracks/${encodeURIComponent(track.id)}`;
   const facts = element("span", { className: "track-note" }, [note]);
   if (track.source === "spotify") facts.append(" ", spotifyLink(track));
-  const row = element("li", { className: "track-row" }, [keyChip(track), name, facts, element("span", { className: "track-bpm", textContent: bpm(track.bpm) }), element("span", { className: "track-time", textContent: time(track.duration_s) })]);
+  const listen = element("button", { type: "button", className: "track-play", ariaLabel: `Play ${title(track)}`, disabled: !playable(track), onclick: () => play(track) });
+  const row = element("li", { className: "track-row" }, [...(action ? [] : [listen]), keyChip(track), name, facts, element("span", { className: "track-bpm", textContent: bpm(track.bpm) }), element("span", { className: "track-time", textContent: time(track.duration_s) })]);
+  row.classList.toggle("listed", !action);
   row.dataset.id = track.id;
   return row;
 }

@@ -28,6 +28,7 @@ from typing import Literal
 from bundle.core.data import Data, Field
 
 WAVE_RATE = 150  # waveform columns per second, each three bytes: the low, mid and high band's height
+SONG_S = 30  # shorter files are samples, not songs
 Source = Literal["file", "spotify", "edit"]
 
 
@@ -77,6 +78,11 @@ class Track(Data):
     path: Path | None = Field(default=None, exclude=True)
     analysis_file: Path | None = Field(default=None, exclude=True)
     details: dict[str, str] = Field(default_factory=dict, exclude=True)  # rekordbox XML attributes to give back intact
+
+    @property
+    def artists(self) -> list[str]:
+        """Each artist by name: Spotify and rekordbox write them one after the other."""
+        return [name for name in map(str.strip, (self.artist or "").split(",")) if name]
 
     @property
     def available(self) -> bool:

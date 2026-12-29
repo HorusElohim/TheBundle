@@ -1,0 +1,35 @@
+{% extends "layout.html" %}
+{% block scripts %}
+  <link rel="stylesheet" href="{{ url_for('static', path='audio.css') }}?v={{ asset_version }}">
+  <script type="module" src="{{ url_for('static', path='styles.js') }}?v={{ asset_version }}"></script>
+{% endblock %}
+{% block title %}Style tree · TheBundle Studio{% endblock %}
+{% block main %}
+  <main class="page" data-styles>
+    <div class="page-head"><div><h1>Style tree</h1><p class="sub" data-summary>Reading your library…</p></div></div>
+    <p class="error" data-problem hidden></p>
+
+    <section class="card" aria-labelledby="grow-title" data-invite hidden>
+      <h2 id="grow-title">Grow your tree</h2>
+      <p class="hint">Studio listens to the songs on this computer to hear their style, and looks up the artists of your other songs on MusicBrainz, the open music encyclopedia. It downloads a listening model once (18 MB). Your music stays here; only artists' names are sent.</p>
+      <div class="actions"><button type="button" class="primary" data-grow>Grow my tree</button></div>
+    </section>
+
+    <nav class="segments" aria-label="Branches" data-branches></nav>
+    <div class="tree-view" data-view>
+      <figure class="tree">
+        <svg data-tree role="img" aria-label="Your songs as leaves on a tree of styles. The branches are also listed as buttons above."></svg>
+        <div class="tree-tip" data-tip hidden></div>
+      </figure>
+      <aside class="branch" data-branch hidden></aside>
+    </div>
+    <p class="hint"><span class="leaf-key"></span> Heard in the sound, named in the title, or placed by you &nbsp; <span class="leaf-key ring"></span> From the artists' genres, less certain. Click a leaf or a branch; drag to move, pinch to zoom.</p>
+
+    <section class="block" aria-labelledby="unplaced-title" data-unplaced hidden>
+      <div class="block-head"><h2 id="unplaced-title"></h2></div>
+      <p class="hint">Nothing says what style these are, so Studio does not guess. Listen, then choose.</p>
+      <ul class="track-list" data-unplaced-tracks></ul>
+      <button type="button" data-more hidden>Show more</button>
+    </section>
+  </main>
+{% endblock %}

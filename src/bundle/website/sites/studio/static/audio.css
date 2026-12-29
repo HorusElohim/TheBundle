@@ -144,7 +144,68 @@ input[type="range"] { min-height: 1.8rem; padding: 0; border: 0; background: non
 .scores i { flex: 1; max-width: 1.1rem; border-radius: .2rem .2rem 0 0; background: var(--muted); }
 .scores .ear { background: var(--accent); }
 
+/* Listening to one song */
+.track-row.listed { grid-template-columns: 2.4rem auto minmax(0, 1.4fr) minmax(0, 1fr) 3.5rem 3.5rem; }
+.track-play { display: grid; place-items: center; width: 2.4rem; min-height: 2.4rem; padding: 0; border-radius: 50%; }
+.track-play::before { content: ""; margin-left: .15rem; border-block: .38rem solid transparent; border-left: .62rem solid currentColor; }
+.track-play:disabled { opacity: .25; }
+.dock { position: fixed; right: 1rem; bottom: 1rem; z-index: 20; display: grid; grid-template-columns: minmax(0, 11rem) minmax(0, 1fr) auto; gap: 1rem; align-items: center; width: min(46rem, calc(100vw - 2rem)); padding: .8rem 1rem; border: 1px solid var(--edge); border-radius: var(--radius); background: var(--raise); box-shadow: 0 1rem 3rem #000a; }
+.dock-name, .dock-player { display: grid; gap: .3rem; min-width: 0; }
+.dock-name > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dock-name small { color: var(--muted); }
+.dock audio, .dock iframe { width: 100%; }
+.dock iframe { height: 80px; border: 0; border-radius: 12px; }
+.dock .hint { font-size: .82rem; }
+
+/* The style tree. A family keeps its hue on its limb, its leaves and its button. */
+[data-family="techno"] { --family: #d2f24a; }
+[data-family="house"] { --family: #ffb454; }
+[data-family="trance"] { --family: #6cc6ff; }
+[data-family="hard-dance"] { --family: #ff6f61; }
+[data-family="eurodance"] { --family: #ff8fd0; }
+[data-family="bass-breaks"] { --family: #b69cff; }
+[data-family="downtempo"] { --family: #5fd9b8; }
+[data-family="beyond-electronic"] { --family: #b9beb4; }
+.tree-view { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1.4rem; align-items: start; }
+.tree-view.open { grid-template-columns: minmax(0, 1fr) minmax(0, 24rem); }
+.tree { position: relative; margin: 0; }
+.tree svg { display: block; width: 100%; height: min(78vh, 52rem); border-radius: var(--radius); background: radial-gradient(ellipse at 50% 60%, #1c1f1a, #0d0e0c 75%); cursor: grab; user-select: none; }
+.tree svg:active { cursor: grabbing; }
+.wood path { fill: none; stroke: #4a3f33; stroke-linecap: round; }
+.wood path[data-family] { stroke: color-mix(in srgb, var(--family) 22%, #453b30); cursor: pointer; }
+.wood path.bare { opacity: .45; }
+.names text { fill: var(--text); font-size: 21px; cursor: pointer; }
+.names tspan { fill: var(--muted); font-size: 17px; }
+.names text.family { fill: var(--family); font-size: 30px; font-weight: 700; paint-order: stroke; stroke: #0d0e0c; stroke-width: 7px; stroke-linejoin: round; }
+.names text.bare { fill: var(--muted); opacity: .6; }
+.names text:hover, .names text.lit { fill: var(--accent); opacity: 1; }
+.leaves circle { fill: var(--family); stroke: var(--family); stroke-width: 1.6; cursor: pointer; transition: transform .6s, opacity .2s; }
+.leaves circle.ring { fill: color-mix(in srgb, var(--family) 18%, #0d0e0c); }
+.leaves circle:hover, .leaves circle.lit { stroke: #fff; stroke-width: 2.4; }
+.focused [data-family]:not(.near) { opacity: .18; }
+.tree-tip { position: absolute; z-index: 5; display: grid; max-width: 18rem; padding: .5rem .7rem; border-radius: var(--radius-small); background: var(--raise); box-shadow: 0 .4rem 1.4rem #000a; pointer-events: none; }
+.tree-tip[hidden] { display: none; }
+.tree-tip span, .tree-tip small { color: var(--muted); }
+[data-branches] { justify-self: start; max-width: 100%; }
+[data-branches] small, .twigs small { margin-left: .45rem; color: var(--muted); font-variant-numeric: tabular-nums; }
+[data-branches] button[data-family]::before { content: ""; width: .6rem; height: .6rem; margin-right: .45rem; border-radius: 50%; background: var(--family); }
+.branch { display: grid; gap: .9rem; }
+.branch[hidden] { display: none; }
+.twigs { display: flex; flex-wrap: wrap; gap: .35rem; }
+.twigs button { min-height: 2.1rem; padding: 0 .75rem; }
+.twigs .bare { color: var(--muted); border-style: dashed; }
+.picked { display: grid; gap: .45rem; padding: .9rem; border-radius: var(--radius); background: var(--panel); }
+.share { display: grid; grid-template-columns: 9rem minmax(0, 1fr) 2.6rem; gap: .6rem; align-items: center; font-size: .9rem; }
+.share i { height: .45rem; border-radius: 1rem; background: linear-gradient(90deg, var(--family) calc(var(--share) * 100%), var(--edge) 0); }
+.share small { color: var(--muted); text-align: right; }
+.track-list.narrow { max-height: 30rem; overflow-y: auto; }
+.track-list.narrow .track-row { grid-template-columns: 2.4rem auto minmax(0, 1fr) 2.6rem; gap: .7rem; padding-inline: .4rem; }
+.track-list.narrow .track-note, .track-list.narrow .track-time { display: none; }
+.leaf-key { display: inline-block; width: .75rem; height: .75rem; border: 2px solid var(--muted); border-radius: 50%; background: var(--muted); vertical-align: -.05rem; }
+.leaf-key.ring { background: none; }
+
 @media (max-width: 1150px) {
+  .tree-view.open { grid-template-columns: minmax(0, 1fr); }
   .booth { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .mixer { grid-column: 1 / -1; grid-row: 2; }
 }
@@ -152,7 +213,12 @@ input[type="range"] { min-height: 1.8rem; padding: 0; border: 0; background: non
   .prep, .set-view { grid-template-columns: minmax(0, 1fr); }
   .set-list { grid-auto-flow: column; grid-auto-columns: 12rem; overflow-x: auto; }
   .track-row { grid-template-columns: auto minmax(0, 1fr) auto; }
+  .track-row.listed { grid-template-columns: 2.4rem auto minmax(0, 1fr) auto; }
   .track-row .track-note { grid-column: 2; grid-row: 2; }
+  .track-row.listed .track-note { grid-column: 3; }
+  .dock { grid-template-columns: minmax(0, 1fr) auto; }
+  .dock-player { grid-column: 1 / -1; grid-row: 2; }
+  .tree svg { height: 62vh; }
   .track-row .track-time { display: none; }
   .track-list.compact .track-row { grid-template-columns: auto minmax(0, 1fr) auto auto; }
   .pads { grid-template-columns: repeat(2, minmax(0, 1fr)); }

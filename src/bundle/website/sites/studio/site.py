@@ -92,6 +92,9 @@ def site_manifest(settings: StudioSettings | None = None) -> SiteManifest:
         static_path=Path(__file__).parent / "static",
         initialize_pages=initialize,
         lifespan=serve_jobs,
-        route_content_security_policies={f"{comfy.PREFIX}/": comfy.CONTENT_SECURITY_POLICY},
+        route_content_security_policies={
+            f"{comfy.PREFIX}/": comfy.CONTENT_SECURITY_POLICY,
+            audio.PREFIX: audio.CONTENT_SECURITY_POLICY,
+        },
         security_headers={**DEFAULT_SECURITY_HEADERS, "Cache-Control": "no-store"},
     )

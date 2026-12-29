@@ -60,10 +60,10 @@ class Block(Data):
     repeat: int = Field(default=1, ge=1, le=8)
 
 
-async def decode(source: Path, channels: int = CHANNELS, filters: str = "anull") -> np.ndarray:
+async def decode(source: Path, channels: int = CHANNELS, filters: str = "anull", rate: int = RATE) -> np.ndarray:
     """`source` as float samples, one row per moment and one column per channel."""
     argv = ["ffmpeg", "-nostdin", "-v", "error", "-i", str(source), "-map", "0:a:0", "-af", filters]
-    raw, _ = await run_tool([*argv, "-ac", str(channels), "-ar", str(RATE), "-f", "f32le", "-"], DECODE_TIMEOUT_S)
+    raw, _ = await run_tool([*argv, "-ac", str(channels), "-ar", str(rate), "-f", "f32le", "-"], DECODE_TIMEOUT_S)
     return np.frombuffer(raw, dtype="<f4").reshape(-1, channels)
 
 

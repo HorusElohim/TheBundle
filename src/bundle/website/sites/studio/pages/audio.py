@@ -34,10 +34,14 @@ from bundle.studio.audio import AudioError, AudioService, Cue
 from bundle.studio.audio.coach import Check
 from bundle.studio.audio.spotify import SpotifyError
 from bundle.studio.audio.waves import Block
+from bundle.website.core.security import SELF_ONLY_CSP
 from bundle.website.core.templating import PageModule, base_context
 
 from .origin import refuse_cross_site
 
+# Spotify's own player sits in the page as a frame; none of its code runs in Studio.
+PREFIX = "/audio"
+CONTENT_SECURITY_POLICY = SELF_ONLY_CSP.replace("frame-src 'self'", "frame-src 'self' https://open.spotify.com")
 page = PageModule(__file__, "Audio", slug="audio")
 guarded = [Depends(refuse_cross_site)]
 LOOPBACK = ("127.0.0.1", "localhost", "::1")
@@ -50,6 +54,10 @@ class CuesRequest(Data):
 class EditRequest(Data):
     blocks: list[Block] = Field(min_length=1, max_length=400)
     name: str = Field(default="", max_length=120)
+
+
+class StyleRequest(Data):
+    style: str | None = Field(max_length=40)  # None: what Studio found by itself
 
 
 class SpotifyRequest(Data):
@@ -80,6 +88,11 @@ async def sets_page(request: Request) -> HTMLResponse:
 @page.router.get("/audio/practice", response_class=HTMLResponse)
 async def practice_page(request: Request) -> HTMLResponse:
     return render(request, "practice.html", "practice")
+
+
+@page.router.get("/audio/styles", response_class=HTMLResponse)
+async def styles_page(request: Request) -> HTMLResponse:
+    return render(request, "styles.html", "styles")
 
 
 @page.router.get("/audio/tracks/{track_id}", response_class=HTMLResponse)
@@ -154,6 +167,25 @@ async def export(service: Service):
     return {"path": str(path), "tracks": sum(places.values()), "drives": drives}
 
 
+@page.router.get("/api/audio/styles", dependencies=guarded)
+async def styles(service: Service):
+    return await service.styles()
+
+
+@page.router.post("/api/audio/styles", dependencies=guarded)
+async def grow_styles(service: Service):
+    """Listen to the files on this computer and look up the artists of the rest. The owner asks for it: it fetches the
+    listening model and sends artists' names to MusicBrainz."""
+    await service.grow_styles()
+    return await service.styles()
+
+
+@page.router.put("/api/audio/tracks/{track_id}/style", dependencies=guarded)
+async def choose_style(service: Service, track_id: str, body: StyleRequest):
+    await service.choose_style(track_id, body.style)
+    return await service.styles()
+
+
 @page.router.get("/api/audio/sets", dependencies=guarded)
 async def recorded_sets(service: Service):
     return await service.sets()
@@ -219,5 +251,5 @@ async def spotify_playlist(service: Service, playlist_id: str):
 @page.router.delete("/api/audio/spotify", dependencies=guarded)
 async def disconnect_spotify(service: Service):
     """Forget the account and all it gave."""
-    service.spotify.disconnect()
+    service.disconnect_spotify()
     return {"connected": False}

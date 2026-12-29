@@ -1,5 +1,6 @@
 // One track: its waveform and phrases, its hot cues, an edit cut on its beats, and what mixes after it.
 
+import { play as playInDock, stop as closeDock } from "./player.js";
 import { RELATION, bpm, deckUrl, keyChip, signed, spotifyLink, time, title, trackRow, waveOf } from "./tracks.js";
 import { api, element, plural, status } from "./ui.js";
 import { Wave, cueColor } from "./wave.js";
@@ -105,11 +106,15 @@ async function open() {
   const practise = part("practise");
   practise.href = `/audio/practice?deck1=${encodeURIComponent(track.id)}`;
   practise.hidden = !track.available;
+  if (track.source === "spotify") {
+    part("play").disabled = false;
+    part("play").addEventListener("click", () => playInDock(track));
+    part("notice").textContent = "Play opens Spotify's own player. To mix this track, load it in rekordbox: Spotify does not let other apps mix its music.";
+    return;
+  }
   if (!track.available) {
     part("play").title = "This track cannot play here; the note above says why.";
-    part("notice").textContent = track.source === "spotify"
-      ? "Spotify tracks play in rekordbox only. Here you see rekordbox's analysis of it."
-      : `${track.drive ? `This file is on the drive ${track.drive}, which is not connected.` : "This file is no longer where rekordbox last saw it."} You can still set cues. To listen or make an edit, bring the file back.`;
+    part("notice").textContent = `${track.drive ? `This file is on the drive ${track.drive}, which is not connected.` : "This file is no longer where rekordbox last saw it."} You can still set cues. To listen or make an edit, bring the file back.`;
     return;
   }
   player.src = deckUrl(track, "sound");
@@ -139,14 +144,15 @@ scrub(part("wave"), false);
 scrub(part("overview"), true);
 wave.onresize = overview.onresize = draw;
 
+document.addEventListener("dock", () => player.pause());
 const toggle = () => (player.paused ? player.play().catch(() => {}) : player.pause()); // a refusal shows as the player's error
-part("play").addEventListener("click", toggle);
-player.addEventListener("play", () => { part("play").textContent = "Pause"; draw(); });
+part("play").addEventListener("click", () => { if (track.available) toggle(); });
+player.addEventListener("play", () => { closeDock(); part("play").textContent = "Pause"; draw(); });
 player.addEventListener("error", () => { status(part("notice"), "This browser could not play the file. Open Studio in Chrome.", true); });
 player.addEventListener("pause", () => { part("play").textContent = "Play"; });
 document.addEventListener("keydown", (event) => {
   if (event.target.closest("input, button, a, select, textarea") || event.metaKey || event.ctrlKey) return;
-  if (event.key === " " && !part("play").disabled) { event.preventDefault(); toggle(); }
+  if (event.key === " " && !part("play").disabled) { event.preventDefault(); part("play").click(); }
   const cue = cues.find((candidate) => candidate.hot === Number(event.key) - 1);
   if (cue) seek(cue.t);
 });

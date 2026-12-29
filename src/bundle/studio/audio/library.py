@@ -47,9 +47,11 @@ from bundle.core.data import Data, Field
 from ..analysis import AnalysisError
 from ..jobs import now
 from . import coach, grid, keys, waves
-from .model import Analysis, Collection, Cue, Track
+from .model import SONG_S, Analysis, Collection, Cue, Track
+from .placing import Placing
 from .rekordbox import RekordboxUnavailable, library_xml, read_analysis, read_collection, read_wave, stamp
 from .spotify import Spotify, SpotifyError
+from .styles import BY_ID
 
 if TYPE_CHECKING:
     from ..hub import StudioSettings
@@ -57,7 +59,6 @@ if TYPE_CHECKING:
 log = logger.get_logger(__name__)
 
 MAX_EDIT_S = 20 * 60
-SONG_S = 30  # shorter files are samples, not songs
 NOT_HERE = "The file is not on this computer right now. Plug in the drive that holds it and try again."
 
 
@@ -132,9 +133,9 @@ class Attempt(Data):
 
 
 class AudioStore:
-    """Cue sheets, edits, practice attempts and heard files: one SQLite table each, the typed record as JSON."""
+    """What the audio section keeps: one SQLite table each, the typed record as JSON."""
 
-    TABLES = ("sheets", "edits", "attempts", "heard")
+    TABLES = ("sheets", "edits", "attempts", "heard", "sounds", "artists", "choices")
 
     def __init__(self, path: Path) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -163,9 +164,10 @@ class AudioStore:
 
 
 class AudioService:
-    def __init__(self, rekordbox: Path, data: Path, music: Path, spotify: Spotify) -> None:
+    def __init__(self, rekordbox: Path, data: Path, music: Path, spotify: Spotify, artists_url: str) -> None:
         self.rekordbox, self.data, self.music, self.spotify = rekordbox, data, music, spotify
         self._store = AudioStore(data / "audio.sqlite3")
+        self.placing = Placing(self._store, data, artists_url)
         self._sheets = {sheet.track: sheet for sheet in map(CueSheet.model_validate_json, self._store.records("sheets"))}
         self._edits = {edit.id: edit for edit in map(Edit.model_validate_json, self._store.records("edits"))}
         self._heard = {heard.id: heard for heard in map(Heard.model_validate_json, self._store.records("heard"))}
@@ -182,11 +184,12 @@ class AudioService:
         data = settings.data_dir / "audio"
         urls = (settings.spotify_api_url, settings.spotify_accounts_url, settings.spotify_titles_url)
         spotify = Spotify(data / "spotify.json", *urls)
-        return cls(settings.rekordbox_dir, data, settings.music_dir, spotify)
+        return cls(settings.rekordbox_dir, data, settings.music_dir, spotify, settings.musicbrainz_url)
 
     def close(self) -> None:
         if self._listener is not None:
             self._listener.cancel()
+        self.placing.close()
         self._store.close()
 
     # The library
@@ -276,6 +279,30 @@ class AudioService:
 
         return [self.view(known.get(key) or named(key, seconds)) for key, seconds in entries]
 
+    def disconnect_spotify(self) -> None:
+        """Forget the account and all it gave, and what was looked up with it."""
+        self.spotify.disconnect()
+        self.placing.forget_artists()
+
+    # The style tree
+
+    async def styles(self) -> dict[str, Any]:
+        """The tree with the library on it. Once the owner has grown it, new songs join by themselves."""
+        tracks = list((await self.tracks()).values())
+        view = await asyncio.to_thread(self.placing.view, tracks)
+        if view["grown"] and not view["problem"] and any(view["waiting"].values()):
+            self.placing.grow(tracks)
+        return {**view, "growing": self.placing.growing}
+
+    async def grow_styles(self) -> None:
+        self.placing.grow(list((await self.tracks()).values()))
+
+    async def choose_style(self, track_id: str, style: str | None) -> None:
+        await self.track(track_id)
+        if style is not None and style not in BY_ID:
+            raise AudioError(f"The tree has no style {style}.")
+        self.placing.choose(track_id, style)
+
     # One track
 
     def analysis(self, track: Track) -> Analysis:
@@ -314,7 +341,7 @@ class AudioService:
 
     def file(self, track: Track) -> Path:
         if track.source == "spotify":
-            raise AudioConflict("Spotify tracks play in rekordbox only.")
+            raise AudioConflict("Spotify does not let other apps mix its music, so it cannot go on a deck here.")
         if track.path is None or not track.path.is_file():
             raise AudioConflict(NOT_HERE)
         return track.path

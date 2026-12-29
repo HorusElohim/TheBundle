@@ -20,12 +20,15 @@
 """The audio section through the shipped site: a genuine encrypted rekordbox library with its analysis files, sound decoded
 and cut by FFmpeg, and a stand-in Spotify on a loopback port."""
 
+import asyncio
 import base64
 import hashlib
+import json
 import shutil
 import socket
 import stat
 import struct
+import time
 import wave
 import xml.etree.ElementTree as ET
 from datetime import datetime, timedelta
@@ -42,6 +45,7 @@ from starlette.responses import JSONResponse
 from starlette.routing import Route
 
 from bundle.studio import StudioSettings
+from bundle.studio.audio import artists, listen, placing, styles
 from bundle.studio.audio.coach import Check, PhaseSample, grade
 from bundle.website.core.app import create_app
 from bundle.website.sites.studio import site_manifest
@@ -156,7 +160,8 @@ def library(tmp_path) -> Path:
 
 def studio(tmp_path: Path, **settings) -> TestClient:
     own = {"data_dir": tmp_path / "studio", "music_dir": tmp_path / "music", "rekordbox_dir": tmp_path / "rekordbox"}
-    settings = {"spotify_titles_url": "http://127.0.0.1:9", **settings}  # nothing answers there
+    nowhere = "http://127.0.0.1:9"  # nothing answers there
+    settings = {"spotify_titles_url": nowhere, "musicbrainz_url": nowhere, **settings}
     settings = StudioSettings(gpu_command=("true",), comfy_port=9, workflow_seeds=None, **own, **settings)
     return TestClient(create_app(site_manifest(settings)), base_url="http://127.0.0.1:8100")
 
@@ -336,7 +341,12 @@ class FakeSpotify:
         self.asked: list[str] = []
         routes = [Route("/api/token", self._token, methods=["POST"]), Route("/v1/tracks", self._tracks)]
         routes += [Route("/v1/me/playlists", self._playlists), Route("/v1/me/tracks", self._liked)]
-        routes += [Route("/v1/playlists/party/items", self._items), Route("/oembed", self._title)]
+        routes += [
+            Route("/v1/playlists/party/items", self._items),
+            Route("/oembed", self._title),
+            Route("/artist", self._artist),
+        ]
+        self.busy = True
         self.server = uvicorn.Server(uvicorn.Config(Starlette(routes=routes), log_level="warning"))
         listener = socket.socket()
         listener.bind(("127.0.0.1", 0))
@@ -379,6 +389,20 @@ class FakeSpotify:
         items = [{"item": {**whole, **track}} for track in self.PLAYLIST[first:last]]
         gone = {"item": None}  # a track Spotify took down
         return JSONResponse({"items": [*items, gone], "next": "more" if last < len(self.PLAYLIST) else None})
+
+    async def _artist(self, request) -> JSONResponse:
+        """MusicBrainz: too busy the first time."""
+        if self.busy:
+            self.busy = False
+            return JSONResponse({}, 503)
+        assert (
+            request.query_params["query"] == 'artist:"Ran-D" OR artist:"Nobody"'
+            and "TheBundle" in request.headers["user-agent"]
+        )
+        tags = [{"name": "hardstyle", "count": 1}, {"name": "wrong", "count": 0}]
+        return JSONResponse(
+            {"artists": [{"name": "Ran\u2010D", "tags": tags}, {"name": "Randy", "tags": [{"name": "rock", "count": 9}]}]}
+        )
 
     async def _title(self, request) -> JSONResponse:
         assert request.query_params["url"] == f"spotify:track:{SPOTIFY_ID}" and "authorization" not in request.headers
@@ -466,3 +490,97 @@ def test_a_song_rekordbox_has_not_analysed_gets_its_beat_from_studio(tmp_path):
     assert track.find("TEMPO") is None and track.get("AverageBpm") is None  # rekordbox makes its own grid
     with studio(tmp_path) as app:  # kept across a restart
         assert app.get("/api/audio").json()["listening"] == 0
+
+
+# The style tree
+
+
+def test_a_style_is_known_however_it_is_written_and_only_counts_at_its_tempo():
+    maddix = {"edm": 1, "big room house": 1, "hard techno": 1, "techno": 1}
+    assert [styles.named(name) for name in ("Drum n Bass", "drum-and-bass", "Psy-Trance", "polka")] == [
+        "drum-bass",
+        "drum-bass",
+        "psytrance",
+        None,
+    ]
+    assert styles.by_artists([maddix], 155).styles[0][0] == "hard-techno"
+    assert styles.by_artists([maddix], 128).styles[0][0] == "big-room"
+    assert styles.by_artists([{"house": 1}], 166) is None  # nobody plays house that fast
+
+
+def test_a_namesake_does_not_decide_the_style():
+    kronos = [{"death metal": 3}, {"hardstyle": 1}, {}]
+    assert styles.namesake(kronos) == {"hardstyle": 1}
+    assert styles.by_artists([{"rock": 9, "new wave": 2}], 117).styles == [("rock", 1.0)]
+    assert styles.by_artists([{}, {"rock": 5}], 122) is None  # only the second artist is known, and perhaps another one
+
+
+def test_the_sound_of_a_file_gives_its_styles_as_shares():
+    place = styles.by_sound(
+        {"Electronic/Dub Techno": 0.6, "Electronic/Techno": 0.3, "Funk / Soul/Disco": 0.3, "Pop/K-pop": 0.01}
+    )
+    assert place.styles == [("dub-techno", 0.5), ("techno", 0.25), ("soul-funk", 0.25)]
+
+
+@needs_ffmpeg
+def test_the_tree_grows_when_asked_from_sound_and_artists_and_the_owner_has_the_last_word(tmp_path, library, monkeypatch):
+    asked = []
+
+    async def genres(names, url):
+        asked.extend(names)
+        yield {name: {"house": 2} for name in names}
+
+    class Listener:
+        def __init__(self, folder):
+            pass
+
+        def hear(self, sound):
+            assert abs(len(sound) / listen.RATE - 129) < 2
+            return {"Electronic/Minimal Techno": 0.8, "Electronic/Techno": 0.4}
+
+    monkeypatch.setattr(placing.listen, "Listener", Listener)
+    monkeypatch.setattr(placing.artists, "genres", genres)
+
+    def grown(app) -> dict:
+        while (tree := app.get("/api/audio/styles").json())["growing"]:
+            time.sleep(0.05)
+        return tree
+
+    (tmp_path / "studio" / "audio").mkdir(parents=True)
+    account = {"names": {SPOTIFY_ID: ["Real name", "One, Two"]}}
+    (tmp_path / "studio" / "audio" / "spotify.json").write_text(json.dumps(account))
+    with studio(tmp_path) as app:
+        before = app.get("/api/audio/styles").json()
+        app.post("/api/audio/styles")
+        after = grown(app)
+        chosen = app.put("/api/audio/tracks/kicks/style", json={"style": "schranz"}).json()
+        unknown = app.put("/api/audio/tracks/kicks/style", json={"style": "polka"})
+    assert (before["places"], before["grown"], before["growing"], before["waiting"]["files"]) == ({}, False, False, 1)
+    assert after["places"]["kicks"]["styles"][0][0] == "minimal-techno" and after["places"]["kicks"]["basis"] == "sound"
+    assert after["places"]["stream"] == {"styles": [["house", 1.0]], "basis": "artists"}
+    assert after["away"] == {"DJ": 4} and asked == ["One", "Two"]
+    assert chosen["places"]["kicks"] == {"styles": [["schranz", 1.0]], "basis": "owner"} and unknown.status_code == 422
+    with studio(tmp_path) as app:  # kept across a restart, and nothing is asked twice
+        assert grown(app)["places"] == chosen["places"] and len(asked) == 2
+        back = app.put("/api/audio/tracks/kicks/style", json={"style": None}).json()
+        app.delete("/api/audio/spotify")
+        assert "stream" not in app.get("/api/audio/styles").json()["places"]
+    assert back["places"]["kicks"]["basis"] == "sound"
+
+
+def test_artists_are_looked_up_together_and_a_busy_encyclopedia_is_asked_again(spotify):
+    async def look_up() -> dict:
+        return {
+            name: given
+            async for found in artists.genres(["Ran-D", "Nobody"], spotify.url + "/artist", 0)
+            for name, given in found.items()
+        }
+
+    assert asyncio.run(look_up()) == {"Ran-D": {"hardstyle": 1}, "Nobody": {}}
+
+
+def test_only_the_audio_pages_may_show_spotifys_player(tmp_path, library):
+    with studio(tmp_path) as app:
+        policies = [app.get(path).headers["content-security-policy"] for path in ("/audio", "/audio/styles", "/devices")]
+    assert ["frame-src 'self' https://open.spotify.com;" in policy for policy in policies] == [True, True, False]
+    assert all("script-src 'self' 'report-sample'" in policy for policy in policies)

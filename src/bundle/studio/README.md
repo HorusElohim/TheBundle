@@ -608,6 +608,12 @@ What it stands on:
   (PKCE, no secret; the app's owner needs Premium) adds artists, playlists and Liked Songs, shown with rekordbox's tempo
   and key where it has the track. Spotify's terms allow neither mixing nor analysing its music: it plays in rekordbox.
   Disconnecting deletes the account and all it gave.
+- **The style tree** (`styles.py`) places a song by the owner's choice, its title, its sound or its artists' genres, in
+  that order, and leaves it off without any of them. `listen.py` hears the style with the Music Technology Group's
+  Discogs-EffNet model, downloaded when the owner grows the tree: its weights are for **non-commercial use only**
+  (CC BY-NC-SA 4.0). `artists.py` sends artists' names, nothing else, to MusicBrainz. Spotify's music is never analysed.
+- **Listening to one song** (`player.js`) uses the file, or Spotify's own player in a frame: the audio pages allow that
+  one address in their policy, and none of Spotify's code runs in Studio.
 - **A device is one file** in `bundle/studio/devices/`: controls with their place, MIDI messages, light and purpose. The
   pages and `midi.js` know no particular controller; adding one is adding its file.
 
