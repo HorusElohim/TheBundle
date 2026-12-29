@@ -25,7 +25,7 @@ A request names a track by its id in the library; the file it stands for is neve
 from typing import Annotated
 
 import httpx
-from fastapi import BackgroundTasks, Body, Depends, Request
+from fastapi import BackgroundTasks, Body, Depends, Query, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
 from starlette.requests import HTTPConnection
 
@@ -33,6 +33,7 @@ from bundle.core.data import Data, Field
 from bundle.studio.audio import AudioError, AudioService, Cue
 from bundle.studio.audio.coach import Check
 from bundle.studio.audio.discogs import Filed
+from bundle.studio.audio.library import Chosen, Seed
 from bundle.studio.audio.spotify import Page, SpotifyError
 from bundle.studio.audio.waves import Block
 from bundle.website.core.security import SELF_ONLY_CSP
@@ -71,6 +72,18 @@ class MixRequest(Data):
 class PlaylistRequest(Data):
     name: str = Field(min_length=1, max_length=100)
     tracks: list[Annotated[str, Field(pattern=r"^[0-9A-Za-z]{22}$")]] = Field(min_length=1, max_length=100)
+
+
+class SimilarRequest(Data):
+    songs: list[Seed] = Field(min_length=1, max_length=8)
+    count: int = Field(default=30, ge=5, le=60)
+    new: float = Field(default=0.5, ge=0, le=1)  # how much of it is music not in the library
+
+
+class CrateRequest(Data):
+    name: str = Field(min_length=1, max_length=100)
+    about: str = Field(default="", max_length=300)
+    songs: list[Chosen] = Field(min_length=1, max_length=100)
 
 
 class SpotifyRequest(Data):
@@ -207,6 +220,24 @@ async def mix(service: Service, body: MixRequest):
 async def make_playlist(service: Service, body: PlaylistRequest):
     """Make the playlist in the owner's Spotify account."""
     return {"url": await service.make_playlist(body.name, body.tracks)}
+
+
+@page.router.get("/api/audio/search", dependencies=guarded)
+async def find_songs(service: Service, words: Annotated[str, Query(min_length=2, max_length=100)]):
+    """Songs beyond the library, in Spotify's catalogue."""
+    return await service.find_songs(words)
+
+
+@page.router.post("/api/audio/similar", dependencies=guarded)
+async def similar(service: Service, body: SimilarRequest):
+    """Songs like the chosen ones. It sends their titles and artists to ListenBrainz."""
+    return await service.similar(body.songs, body.count, body.new)
+
+
+@page.router.post("/api/audio/crates", status_code=201, dependencies=guarded)
+async def make_crate(service: Service, body: CrateRequest):
+    """Make a playlist in the owner's Spotify account, and one of its files for rekordbox."""
+    return await service.make_crate(body.name, body.about, body.songs)
 
 
 @page.router.get("/api/audio/styles", dependencies=guarded)

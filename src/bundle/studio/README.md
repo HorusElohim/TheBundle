@@ -614,6 +614,12 @@ What it stands on:
   titles and artists' names are sent. A score counts by what it is to both artists, so superstars are not close to
   everybody. New songs are searches in the owner's Spotify, by artists close to the chosen ones. `map.js` places the
   artists: the same library always gives the same map.
+- **Similar songs** (`similar.py`), on the style tree's page, gather around the songs the owner picks, in the library or in
+  Spotify's catalogue. Library songs are compared by styles, tempo and artist; new ones are by the artists people play next
+  to the picked ones (ListenBrainz), searched in the owner's Spotify. Only the picked songs are looked up, and where nobody
+  knows their artist, the library songs most like them. A cluster becomes a playlist twice: whole in Spotify, which
+  rekordbox shows, and its files in `rekordbox.xml` with cues, genre and the reason as comment, since rekordbox takes no
+  notes for Spotify's songs.
 - **The style tree** (`styles.py`) places a song by the first that knows: the owner's choice, the folder it is kept in, its
   title, the releases it is on (Discogs), its sound, what its artist usually makes. A folder that names a family only is
   refined by the others. What is left gets the usual style of the owner's songs at its tempo, drawn as the guess it is.

@@ -268,7 +268,8 @@ class Spotify:
                 break
         return found
 
-    async def _search(self, words: str) -> list[Song]:
+    async def search(self, words: str) -> list[Song]:
+        """The catalogue's best songs for some words."""
         page = await self._get("/search", q=words, type="track", limit=SEARCH)
         return [
             Song(
@@ -282,7 +283,7 @@ class Spotify:
 
     async def find(self, title: str, artist: str) -> str | None:
         """The track's id in Spotify's catalogue, when both its title and its artist are right."""
-        for song in await self._search(f"track:{title} artist:{artist}"):
+        for song in await self.search(f"track:{title} artist:{artist}"):
             if plain(artist) in map(plain, song.artists) and plain(song.title).startswith(plain(title)):
                 return song.id
         return None
@@ -290,16 +291,16 @@ class Spotify:
     async def songs_by(self, artist: str) -> list[Song]:
         """Some songs by an artist, asked for once until a restart."""
         if artist not in self._songs:
-            found = await self._search(f'artist:"{artist}"')
+            found = await self.search(f'artist:"{artist}"')
             self._songs[artist] = [song for song in found if plain(artist) in map(plain, song.artists)]
         return self._songs[artist]
 
-    async def make_playlist(self, name: str, tracks: list[str]) -> str:
+    async def make_playlist(self, name: str, tracks: list[str], about: str) -> str:
         """A new playlist in the owner's account, not shown on their profile; returns its address."""
         if not self.makes_playlists:
             raise SpotifyError("Studio may not make playlists in your Spotify yet. Allow it first.")
-        about = {"name": name, "public": False, "description": "Made with the radio of TheBundle Studio."}
-        made = await self._ask("POST", "/me/playlists", json=about)
+        described = {"name": name, "public": False, "description": about}
+        made = await self._ask("POST", "/me/playlists", json=described)
         for start in range(0, len(tracks), ADD_AT_ONCE):
             uris = [f"spotify:track:{track}" for track in tracks[start : start + ADD_AT_ONCE]]
             try:

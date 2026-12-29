@@ -46,11 +46,11 @@ from bundle.core.data import Data, Field
 
 from ..analysis import AnalysisError
 from ..jobs import now
-from . import coach, grid, keys, waves
+from . import coach, grid, keys, similar, waves
 from .listenbrainz import ListenBrainz
 from .model import SONG_S, Analysis, Collection, Cue, Track
 from .placing import Placing
-from .radio import Mix, Radio, key_of
+from .radio import Map, Mix, Radio, key_of
 from .rekordbox import RekordboxUnavailable, library_xml, read_analysis, read_collection, read_wave, stamp
 from .spotify import Spotify, SpotifyError
 from .styles import BY_ID
@@ -61,6 +61,7 @@ if TYPE_CHECKING:
 log = logger.get_logger(__name__)
 
 MAX_EDIT_S = 20 * 60
+LIKE_IT = 4  # library songs that stand in for one whose artist nobody knows
 NOT_HERE = "The file is not on this computer right now. Plug in the drive that holds it and try again."
 
 
@@ -134,10 +135,46 @@ class Attempt(Data):
     grade: coach.Grade
 
 
+class Seed(Data):
+    """A song to find similar ones for: one of the library by its id, or one of Spotify's catalogue."""
+
+    track: str | None = Field(default=None, max_length=80)
+    spotify_id: str | None = Field(default=None, pattern=r"^[0-9A-Za-z]{22}$")
+    title: str = Field(default="", max_length=300)
+    artist: str = Field(default="", max_length=300)
+    duration_s: float = Field(default=0, ge=0)
+
+
+class Chosen(Seed):
+    note: str = Field(default="", max_length=300)  # why it is in the playlist, for rekordbox's comments
+
+
+class Crate(Data):
+    """A playlist made in Studio. Its files go to rekordbox with each export."""
+
+    id: str  # its name: making it again replaces it
+    songs: list[Chosen]
+    created_at: datetime = Field(default_factory=now)
+
+
 class AudioStore:
     """What the audio section keeps: one SQLite table each, the typed record as JSON."""
 
-    TABLES = ("sheets", "edits", "attempts", "heard", "sounds", "artists", "choices", "identities", "company", "names", "filed")
+    TABLES = (
+        "sheets",
+        "edits",
+        "attempts",
+        "heard",
+        "sounds",
+        "artists",
+        "choices",
+        "identities",
+        "company",
+        "names",
+        "filed",
+        "crates",
+        "started",
+    )
 
     def __init__(self, path: Path) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -182,6 +219,7 @@ class AudioService:
         self.radio = Radio(self._store, spotify, listenbrainz)
         self._sheets = {sheet.track: sheet for sheet in map(CueSheet.model_validate_json, self._store.records("sheets"))}
         self._edits = {edit.id: edit for edit in map(Edit.model_validate_json, self._store.records("edits"))}
+        self._crates = {crate.id: crate for crate in map(Crate.model_validate_json, self._store.records("crates"))}
         self._heard = {heard.id: heard for heard in map(Heard.model_validate_json, self._store.records("heard"))}
         self._unheard: set[str] = set()  # could not be decoded; not tried again until a restart
         self._hearing, self._listener = asyncio.Lock(), None
@@ -344,13 +382,127 @@ class AudioService:
 
     async def make_playlist(self, name: str, tracks: list[str]) -> str:
         try:
-            return await self.spotify.make_playlist(name, tracks)
+            return await self.spotify.make_playlist(name, tracks, "Made with the radio of TheBundle Studio.")
         except SpotifyError as error:
             raise AudioConflict(str(error)) from error
         except httpx.HTTPError as error:
             raise AudioConflict(
                 "Spotify did not answer. Look in Spotify whether the playlist is there, then try again."
             ) from error
+
+    # Similar songs, and playlists of them
+
+    async def find_songs(self, words: str) -> list[dict[str, Any]]:
+        """Songs in Spotify's catalogue, for a search that goes beyond the library."""
+        if not self.spotify.connected:
+            return []
+        try:
+            songs = await self.spotify.search(words)
+        except SpotifyError as error:
+            raise AudioConflict(str(error)) from error
+        except httpx.HTTPError as error:
+            raise AudioConflict("Spotify did not answer. Try again in a moment.") from error
+        return [
+            {"spotify_id": song.id, "title": song.title, "artist": ", ".join(song.artists), "duration_s": song.duration_s}
+            for song in songs
+        ]
+
+    def _seed(self, seed: Seed, library: dict[str, Track]) -> Track:
+        if seed.track is not None:
+            if seed.track not in library:
+                raise AudioNotFound(f"No track {seed.track} in the library.")
+            return library[seed.track]
+        if seed.spotify_id is None or not seed.title:
+            raise AudioError("Choose a song first.")
+        owned = (track for track in library.values() if track.spotify_id == seed.spotify_id)
+        named = {"title": seed.title, "artist": seed.artist, "duration_s": seed.duration_s}
+        return next(owned, None) or Track(id="", source="spotify", spotify_id=seed.spotify_id, **named)
+
+    async def similar(self, seeds: list[Seed], count: int, new: float) -> similar.Cluster:
+        """`count` songs like the seeds, about `new` (0 to 1) of them not in the library."""
+        music = [track for track in await self._all_music() if track.title and (track.duration_s >= SONG_S or not track.id)]
+        library = {key_of(track): track for track in music}
+        picked = list({key_of(track): track for track in (self._seed(seed, library) for seed in seeds)}.values())
+        problem = await self._meet(picked)
+        known = self.radio.map([*music, *(track for track in picked if key_of(track) not in library)])
+        places = self.placing.places(music)
+        for track in picked:
+            if key_of(track) not in places and (place := similar.borrowed(known, similar.people(known, track), places)):
+                places[key_of(track)] = place
+        profiles = {key_of(track): self.placing.profile(track, places.get(key_of(track))) for track in [*music, *picked]}
+        own = await asyncio.to_thread(similar.own_songs, picked, music, known, places, profiles, count)
+        found: list[similar.Near] = []
+        if wanted := round(count * new):
+            known, circles = await self._circles(picked, own, library)
+            try:
+                picks = await self.radio.around(known, [circle.close for circle in circles], wanted)
+                found = similar.new_songs(picks, picked, circles, known, places)
+            except SpotifyError as error:
+                problem = str(error)
+            except httpx.HTTPError:
+                problem = "Spotify did not answer, so this is only your own music. Try again in a moment."
+        head = [similar.near(track, places.get(key_of(track)), []) for track in picked]
+        return similar.Cluster(picked=head, songs=[*own[: count - len(found)], *found], problem=problem)
+
+    async def _meet(self, tracks: list[Track]) -> str | None:
+        """Learn who the artists are played next to; returns what went wrong."""
+        try:
+            await self.radio.meet(tracks)
+        except (httpx.HTTPError, KeyError, ValueError) as error:
+            log.warning("artists not learned: %s", type(error).__name__)
+            return "ListenBrainz did not answer, so new music may be missing. Try again in a moment."
+        return None
+
+    async def _circles(
+        self, picked: list[Track], own: list[similar.Near], library: dict[str, Track]
+    ) -> tuple[Map, list[similar.Circle]]:
+        """The artists to look for new songs by, for each picked song. Where nobody knows whom its artists are played next
+        to, those of the library songs most like it stand in."""
+        everything = list(({key_of(track): track for track in picked} | library).values())
+        known = self.radio.map(everything)
+        company = [
+            {other: known.names[artist] for artist in similar.people(known, track) for other in self.radio.company(artist)}
+            for track in picked
+        ]
+        stand_ins: list[list[Track]] = [[] for _ in picked]
+        for at, others in enumerate(company):
+            if not others:
+                closest = sorted((song for song in own if song.track), key=lambda song, at=at: -song.close[at])[:LIKE_IT]
+                stand_ins[at] = [library[song.track] for song in closest if song.track and library[song.track].artist]
+        if lookup := list(itertools.chain(*stand_ins)):
+            await self._meet(lookup)
+            known = self.radio.map(everything)
+        circles = [
+            similar.circle(known, similar.people(known, track), others, [similar.people(known, song)[0] for song in songs])
+            for track, others, songs in zip(picked, company, stand_ins, strict=True)
+        ]
+        return known, circles
+
+    async def make_crate(self, name: str, about: str, songs: list[Chosen]) -> dict[str, Any]:
+        """A playlist twice, because rekordbox takes notes and cues for files only: all songs in the owner's Spotify, which
+        rekordbox shows too, and the files with cues, style and notes in the library Studio writes for rekordbox."""
+        library = {key_of(track): track for track in await self._all_music()}
+        files = [song for song in songs if song.track in library and library[song.track].source != "spotify"]
+        answer: dict[str, Any] = {"spotify": None, "rekordbox": None, "problem": None}
+        if files:
+            self._crates[name] = Crate(id=name, songs=songs)
+            self._store.put("crates", [(name, self._crates[name])])
+            chosen = {song.track for song in files}
+            await self._prepare([track for track in self._unprepared(await self.tracks()) if track.id in chosen])
+            path, _ = await self.export()
+            drives = Counter(drive for song in files if song.track and (drive := library[song.track].drive))
+            answer["rekordbox"] = {"path": str(path), "songs": len(files), "drives": dict(drives)}
+        try:
+            known = [song for song in songs if song.spotify_id or song.track in library]
+            ids = [song.spotify_id or await self.radio.on_spotify(library[song.track or ""]) for song in known]
+            if found := list(dict.fromkeys(filter(None, ids))):
+                url = await self.spotify.make_playlist(name, found, about)
+                answer["spotify"] = {"url": url, "songs": len(found), "missing": len(songs) - len(found)}
+        except SpotifyError as error:
+            answer["problem"] = str(error)
+        except httpx.HTTPError:
+            answer["problem"] = "Spotify did not answer. Look there whether the playlist exists before trying again."
+        return answer
 
     # The style tree
 
@@ -510,7 +662,9 @@ class AudioService:
 
     async def prepare_all(self) -> int:
         """Suggested cues for every track that has none; a track with any cue is left as it is."""
-        waiting = self._unprepared(await self.tracks())
+        return await self._prepare(self._unprepared(await self.tracks()))
+
+    async def _prepare(self, waiting: list[Track]) -> int:
         suggested = await asyncio.to_thread(lambda: [(track, coach.suggest_cues(self.analysis(track))) for track in waiting])
         self._keep([CueSheet(track=track.id, cues=cues) for track, cues in suggested if cues and track.id not in self._sheets])
         self._phraseless |= {track.id for track, cues in suggested if not cues}
@@ -519,7 +673,18 @@ class AudioService:
     async def export(self) -> tuple[Path, dict[str, int]]:
         """Write the prepared tracks and the edits as the XML library the owner imports in rekordbox; the count
         of tracks by the drive that must be plugged in to play them, "" for none."""
-        chosen = [track for track in (await self.tracks()).values() if track.id in self._sheets or track.source == "edit"]
+        tracks = await self.tracks()
+        notes = {song.track: song.note for crate in self._crates.values() for song in crate.songs if song.track in tracks}
+        notes = {key: note for key, note in notes.items() if key and tracks[key].source != "spotify"}
+        chosen = [
+            self._described(track, notes[track.id]) if track.id in notes else track
+            for track in tracks.values()
+            if track.id in self._sheets or track.source == "edit" or track.id in notes
+        ]
+        playlists = {
+            crate.id: [song.track for song in crate.songs if song.track in notes and song.track is not None]
+            for crate in self._crates.values()
+        }
         if not chosen:
             raise AudioConflict("Nothing to export yet: prepare cues or make an edit first.")
 
@@ -532,11 +697,25 @@ class AudioService:
                 (track.model_copy(update={"bpm": None}), Analysis()) if track.estimated else (track, self.analysis(track))
                 for track in chosen
             )
-            partial.write_bytes(library_xml((track, track.cues, analysis) for track, analysis in grids))
+            partial.write_bytes(library_xml(((track, track.cues, analysis) for track, analysis in grids), playlists))
             os.replace(partial, target)
             return target
 
         return await asyncio.to_thread(write), dict(Counter(track.drive or "" for track in chosen))
+
+    def _described(self, track: Track, note: str) -> Track:
+        """The track with what Studio knows about it in rekordbox's own fields; the owner's genre and comments stay."""
+        details = {
+            **track.details,
+            **{field: name for field, name in (("Name", track.title), ("Artist", track.artist)) if name},
+        }
+        place = self.placing.place(track)
+        if place is not None and "Genre" not in details:
+            details["Genre"] = BY_ID[place.styles[0][0]].name
+        comments = details.get("Comments", "")
+        if note not in comments:
+            details["Comments"] = " / ".join(filter(None, (note, comments)))
+        return track.model_copy(update={"details": details})
 
     # Edits
 

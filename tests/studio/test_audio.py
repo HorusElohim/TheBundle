@@ -46,7 +46,7 @@ from starlette.responses import JSONResponse
 from starlette.routing import Route
 
 from bundle.studio import StudioSettings
-from bundle.studio.audio import artists, discogs, listen, names, placing, styles
+from bundle.studio.audio import artists, discogs, listen, names, placing, similar, styles
 from bundle.studio.audio.coach import Check, PhaseSample, grade
 from bundle.studio.audio.listenbrainz import Neighbour
 from bundle.studio.audio.model import Track
@@ -413,7 +413,7 @@ class FakeSpotify:
         if words.startswith("track:"):
             track = {"id": "f" * 22, "name": "Kicks & Co", "duration_ms": 128_000, "artists": [{"name": "The Artist"}]}
             return JSONResponse({"tracks": {"items": [track] if "Kicks" in words else []}})
-        artist = words.split('"')[1]
+        artist = words.split('"')[1] if '"' in words else "Friend"
         names = ["Real name (Extended Mix)", "Hit (Live)", *(f"Song {n}" for n in range(8))]
         ids = [f"{artist[:2]}{n:020d}" for n in range(10)]
         by = [{"name": artist}]
@@ -833,3 +833,62 @@ def test_without_spotifys_permission_no_playlist_is_made_and_the_sign_in_returns
         elsewhere = app.post("/api/audio/spotify", json={"page": "https://evil"})
     assert refused.status_code == 409 and "Allow it" in refused.json()["detail"] and not spotify.made
     assert back.headers["location"] == "/audio/radio" and elsewhere.status_code == 422
+
+
+# Similar songs
+
+
+def test_a_cluster_brings_close_songs_of_the_library_and_new_ones_with_the_reason(radio, spotify):
+    with radio() as app:
+        ask = {"songs": [{"track": "stream"}], "count": 6}
+        found = app.post("/api/audio/similar", json={**ask, "new": 0.5}).json()
+        own = app.post("/api/audio/similar", json={**ask, "new": 0}).json()
+        unknown = app.post("/api/audio/similar", json={"songs": [{"track": "nobody"}]})
+        cross = app.post("/api/audio/similar", json=ask, headers={"Origin": "http://evil"})
+        started = app.get("/api/audio/radio").json()["started"]
+        elsewhere = app.get("/api/audio/search", params={"words": "a hit"}).json()
+    new = [song for song in found["songs"] if song["track"] is None]
+    assert found["picked"][0]["track"] == "stream" and found["problem"] is None and len(new) == 3
+    assert "Real name (Extended Mix)" not in {song["title"] for song in new if song["artist"] in ("One", "Two")}
+    assert any(song["note"] == "Like Real name: same artist" for song in new)
+    assert own["songs"] and all(song["track"] and song["note"].startswith("Like Real name: ") for song in own["songs"])
+    assert (unknown.status_code, cross.status_code, started) == (404, 403, False)  # the rest of the library is not looked up
+    assert elsewhere[0]["artist"] == "Friend" and len(elsewhere[0]["spotify_id"]) == 22
+
+
+def test_similar_means_style_and_tempo_and_a_shared_artist():
+    def song(name: str, style: str, tempo: float) -> tuple:
+        place = styles.Place(styles=[(style, 1.0)], basis="release")
+        return Track(id=name, title=name, bpm=tempo, duration_s=200), similar.profile(place)
+
+    one = song("one", "techno", 135)
+    same, sibling, slow, other = (
+        similar.alike(one, song(style, style, tempo), 0)
+        for style, tempo in (("techno", 136), ("minimal-techno", 135), ("techno", 120), ("rock", 135))
+    )
+    assert same > sibling > other and same > slow > other
+    assert similar.alike(one, song("mate", "rock", 135), 1) > other
+
+
+def test_people_nobody_knows_are_replaced_by_those_of_the_most_similar_songs():
+    tracks = [Track(id=name, title=name, artist=name.upper(), duration_s=200) for name in ("lost", "a")]
+    company = {"a": Company(id="a", near=[Neighbour(id="b", name="B", score=60)])}
+    known = Map(tracks, {"a": Identity(id="a", song=("a", "A"), artists=["a"])}, company)
+    close = similar.circle(known, ["name:lost"], {}, ["a"]).close
+    assert close["name:lost"] == 1 and close["a"] == similar.STAND_IN and 0 < close["b"] <= similar.STAND_IN
+
+
+def test_a_playlist_goes_to_spotify_whole_and_to_rekordbox_with_its_notes(radio, spotify):
+    new = {"spotify_id": "n" * 22, "title": "New one", "artist": "Friend", "note": "Like Real name: same artist"}
+    songs = [{"track": "stream"}, {"track": "kicks", "note": "Like Real name: also House"}, new]
+    with radio() as app:
+        made = app.post("/api/audio/crates", json={"name": "Night & day", "about": "Songs like it", "songs": songs}).json()
+        cross = app.post("/api/audio/crates", json={"name": "x", "songs": songs}, headers={"Origin": "http://evil"})
+        app.post("/api/audio/export")  # a later export keeps the playlist
+    assert (made["spotify"]["songs"], made["spotify"]["missing"], made["rekordbox"]["songs"]) == (3, 0, 1)
+    assert spotify.made[1]["uris"] == [f"spotify:track:{track}" for track in (SPOTIFY_ID, "f" * 22, "n" * 22)]
+    assert made["problem"] is None and cross.status_code == 403
+    root = ET.parse(made["rekordbox"]["path"]).getroot()
+    playlist = root.find(".//NODE[@Name='Night & day']")
+    assert [track.get("Key") for track in playlist] == ["kicks"]  # rekordbox takes no notes for Spotify's songs
+    assert root.find(".//TRACK[@TrackID='kicks']").get("Comments").startswith("Like Real name: also House")

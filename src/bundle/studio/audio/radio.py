@@ -27,6 +27,7 @@ What was learned is kept.
 from __future__ import annotations
 
 import asyncio
+import itertools
 import math
 import random
 import re
@@ -84,6 +85,12 @@ class Company(Data):
 
     id: str
     near: list[Neighbour]
+
+
+class Started(Data):
+    """That the owner asked for the map: only then is the whole library looked up."""
+
+    id: str = "map"
 
 
 class Pick(Data):
@@ -285,6 +292,7 @@ class Radio:
         self._store, self._spotify, self._brainz = store, spotify, listenbrainz
         self._identities = {one.id: one for one in map(Identity.model_validate_json, store.records("identities"))}
         self._company = {one.id: one for one in map(Company.model_validate_json, store.records("company"))}
+        self._started = bool(store.records("started"))
         self._absent: set[str] = set()  # searched for on Spotify and not there; not asked again until a restart
         self._work: asyncio.Task[None] | None = None
         self.problem: str | None = None
@@ -296,7 +304,11 @@ class Radio:
     @property
     def started(self) -> bool:
         """Whether the owner has asked for the map before."""
-        return bool(self._identities)
+        return self._started
+
+    def company(self, artist: str) -> set[str]:
+        """Whom an artist is known to be played next to."""
+        return {other.id for other in self._company[artist].near} if artist in self._company else set()
 
     def close(self) -> None:
         if self._work is not None:
@@ -308,6 +320,8 @@ class Radio:
             for key in known:
                 self._store.drop(table, key)
             known.clear()
+        self._store.drop("started", Started().id)
+        self._started = False
 
     def map(self, tracks: list[Track]) -> Map:
         songs = [track for track in tracks if track.title and (track.duration_s >= SONG_S or not track.id)]
@@ -332,19 +346,28 @@ class Radio:
         """Find out who made the owner's songs and who they are played next to, in the background; some seconds."""
         if not self.learning:
             self.problem = None
+            self._started = True
+            self._store.put("started", [(Started().id, Started())])
             self._work = asyncio.create_task(self._learn(tracks))
 
     async def _learn(self, tracks: list[Track]) -> None:
         try:
-            await self._identify(self.map(tracks))
-            for _ in range(2):  # neighbours name artists whose own songs nobody filed; those have neighbours too
-                async for near in self._brainz.neighbours(self._alone(self.map(tracks))):
-                    found = {artist: Company(id=artist, near=others) for artist, others in near.items()}
-                    self._store.put("company", list(found.items()))
-                    self._company |= found
+            await self.meet(tracks)
+            await self._befriend(tracks)  # neighbours name artists whose own songs nobody filed; those have neighbours too
         except (httpx.HTTPError, KeyError, ValueError) as error:
             log.warning("radio not learned: %s", type(error).__name__)
             self.problem = "ListenBrainz did not answer, so the map may be incomplete. Try again in a moment."
+
+    async def meet(self, tracks: list[Track]) -> None:
+        """Find out who made these songs and who they are played next to. Raises httpx.HTTPError without an answer."""
+        await self._identify(self.map(tracks))
+        await self._befriend(tracks)
+
+    async def _befriend(self, tracks: list[Track]) -> None:
+        async for near in self._brainz.neighbours(self._alone(self.map(tracks))):
+            found = {artist: Company(id=artist, near=others) for artist, others in near.items()}
+            self._store.put("company", list(found.items()))
+            self._company |= found
 
     async def _identify(self, known: Map) -> None:
         keys = self._unidentified(known)
@@ -369,7 +392,7 @@ class Radio:
         found: list[Pick] = []
         problem = None
         try:
-            found = await self._discover(known, seeds, wanted) if wanted else []
+            found = await self.discover(known, seeds, wanted) if wanted else []
         except SpotifyError as error:
             problem = str(error)
         except httpx.HTTPError as error:
@@ -378,7 +401,7 @@ class Radio:
         mine, missing = await self._own(known, seeds, count - len(found), first)
         if found and len(mine) + len(found) < count:  # little of the owner's around these artists: more discoveries
             with suppress(SpotifyError, httpx.HTTPError):
-                found = await self._discover(known, seeds, count - len(mine))
+                found = await self.discover(known, seeds, count - len(mine))
         lead = [pick for pick in mine if first is not None and pick.track == first]
         rest = [pick for pick in [*mine, *found] if pick not in lead]
         random.shuffle(rest)
@@ -401,7 +424,7 @@ class Radio:
             if used[artist] >= (SEED_EACH if artist in seeds else EACH) or core(title) in titles:
                 continue
             try:
-                spotify_id = await self._on_spotify(key, track, searching)
+                spotify_id = await self.on_spotify(track, searching)
             except (SpotifyError, httpx.HTTPError):  # what is known already still makes a list
                 spotify_id, searching = None, False
             if spotify_id is None:
@@ -422,34 +445,53 @@ class Radio:
             )
         return picks, missing
 
-    async def _on_spotify(self, key: str, track: Track, searching: bool) -> str | None:
-        if track.spotify_id is not None:
-            return track.spotify_id
-        identity = self._identities.get(key)
-        if identity is None or identity.spotify_id is not None or key in self._absent or not searching:
-            return identity.spotify_id if identity else None
+    async def on_spotify(self, track: Track, searching: bool = True) -> str | None:
+        """Where a song is on Spotify; a file is searched for once."""
+        key, identity = key_of(track), self._identities.get(key_of(track))
+        if track.spotify_id is not None or (identity is not None and identity.spotify_id is not None):
+            return track.spotify_id or (identity.spotify_id if identity else None)
+        if key in self._absent or not searching or not self._spotify.connected:
+            return None
         title, artist = song_of(track)
         found = await self._spotify.find(_EXTRA.sub("", title) or title, _CREDIT.split(artist)[0])
         if found is None:
             self._absent.add(key)
-        else:
+        elif identity is not None:
             self._identities[key] = identity.model_copy(update={"spotify_id": found})
             self._store.put("identities", [(key, self._identities[key])])
         return found
 
-    async def _discover(self, known: Map, seeds: list[str], count: int) -> list[Pick]:
+    async def discover(self, known: Map, seeds: list[str], count: int) -> list[Pick]:
         """Songs the owner does not have, by the chosen artists and those near them, closest first."""
         if not self._spotify.connected:
             raise SpotifyError("Connect Spotify on the Music page to get new music too.")
         close = known.close_to(seeds)
         # A weighted draw, as for the owner's songs; the chosen artists are always asked for.
         drawn = sorted(close, key=lambda artist: (artist in seeds, random.random() ** (1 / close[artist] ** 2)), reverse=True)
+        return await self._gather(known, {artist: SEED_EACH if artist in seeds else EACH for artist in drawn}, count)
+
+    async def around(self, known: Map, circles: list[dict[str, float]], count: int) -> list[Pick]:
+        """New songs for a cluster: by the closest artists of each circle in turn, two by its own and one by the others."""
+        if not self._spotify.connected:
+            raise SpotifyError("Connect Spotify on the Music page to get new music too.")
+        # A little chance, so that asking again brings others who are about as close.
+        queues = [sorted(circle, key=lambda artist, c=circle: -c[artist] * random.uniform(0.85, 1)) for circle in circles]
+        each: dict[str, int] = {}
+        for turn in itertools.zip_longest(*queues):
+            for artist, circle in zip(turn, circles, strict=True):
+                if artist is not None:
+                    each.setdefault(artist, EACH if circle[artist] == 1 else 1)
+        return await self._gather(known, each, count)
+
+    async def _gather(self, known: Map, each: dict[str, int], count: int) -> list[Pick]:
+        """Songs the owner does not have, by these artists in order, so many by each."""
+        artists = list(each)
         owned = {(core(track.title or ""), plain(name)) for track in known.tracks.values() for name in known.credited(track)}
         picks: list[Pick] = []
-        for start in range(0, len(drawn), SEARCHES_AT_ONCE):
+        for start in range(0, len(artists), SEARCHES_AT_ONCE):
             if len(picks) >= count:
                 break
-            asked = drawn[start : start + SEARCHES_AT_ONCE]
+            asked = artists[start : start + SEARCHES_AT_ONCE]
             answers = await asyncio.gather(*(self._spotify.songs_by(known.names[artist]) for artist in asked))
             for artist, songs in zip(asked, answers, strict=True):
                 fresh = []
@@ -467,6 +509,6 @@ class Radio:
                         near=artist,
                         duration_s=song.duration_s,
                     )
-                    for song in fresh[: SEED_EACH if artist in seeds else EACH]
+                    for song in fresh[: each[artist]]
                 ]
         return picks[:count]

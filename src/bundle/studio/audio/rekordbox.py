@@ -31,7 +31,7 @@ import re
 import shutil
 import tempfile
 import xml.etree.ElementTree as ET
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
@@ -238,9 +238,10 @@ def _tempo_changes(analysis: Analysis) -> Iterable[tuple[float, float, int]]:
         expected = (bpm, number % 4 + 1)
 
 
-def library_xml(prepared: Iterable[tuple[Track, list[Cue], Analysis]]) -> bytes:
+def library_xml(prepared: Iterable[tuple[Track, list[Cue], Analysis]], playlists: Mapping[str, list[str]]) -> bytes:
     """A rekordbox XML library of `prepared` tracks with their cues and grid, in one playlist per place their files are:
-    rekordbox lists a track whose drive is unplugged like any other, and only fails when it is loaded."""
+    rekordbox lists a track whose drive is unplugged like any other, and only fails when it is loaded.
+    `playlists` are those the owner made in Studio, by name: the ids of their tracks in order."""
     root = ET.Element("DJ_PLAYLISTS", Version="1.0.0")
     ET.SubElement(root, "PRODUCT", Name="TheBundle Studio", Version="1", Company="TheBundle")
     collection = ET.SubElement(root, "COLLECTION")
@@ -269,8 +270,10 @@ def library_xml(prepared: Iterable[tuple[Track, list[Cue], Analysis]]) -> bytes:
                 mark |= {band: str(int(cue.color[i : i + 2], 16)) for band, i in (("Red", 1), ("Green", 3), ("Blue", 5))}
             ET.SubElement(node, "POSITION_MARK", mark)
     collection.set("Entries", str(sum(map(len, places.values()))))
-    top = ET.SubElement(ET.SubElement(root, "PLAYLISTS"), "NODE", Type="0", Name="ROOT", Count=str(len(places)))
-    for name, ids in sorted(places.items(), key=lambda place: place[0] != "Studio: on this computer"):
+    top = ET.SubElement(
+        ET.SubElement(root, "PLAYLISTS"), "NODE", Type="0", Name="ROOT", Count=str(len(playlists) + len(places))
+    )
+    for name, ids in [*playlists.items(), *sorted(places.items(), key=lambda place: place[0] != "Studio: on this computer")]:
         playlist = ET.SubElement(top, "NODE", Name=name, Type="1", KeyType="0", Entries=str(len(ids)))
         for track_id in ids:
             ET.SubElement(playlist, "TRACK", Key=track_id)

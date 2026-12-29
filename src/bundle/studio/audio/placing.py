@@ -37,9 +37,10 @@ from bundle.core import logger
 from bundle.core.data import Data
 
 from ..analysis import AnalysisError
-from . import artists, listen, names, waves
+from . import artists, listen, names, similar, waves
 from .discogs import Filed
 from .model import SONG_S, Track
+from .radio import key_of
 from .styles import BY_ID, TREE, Place, by_artists, by_discogs, by_folder, by_title, inside
 
 if TYPE_CHECKING:
@@ -225,11 +226,23 @@ class Placing:
             self._store.drop("artists", name)
         self._artists = {}
 
+    def places(self, songs: list[Track]) -> dict[str, Place]:
+        """Every song's place, by its key; the guesses too."""
+        places = {key_of(track): place for track in songs if (place := self.place(track)) is not None}
+        return places | guess([t for t in songs if key_of(t) not in places], [t for t in songs if key_of(t) in places], places)
+
+    def profile(self, track: Track, place: Place | None) -> similar.Profile:
+        """What is known about how a song sounds, to compare it with others."""
+        filed, sound = self._filed.get(track.id), self._sounds.get(track.id)
+        release = (
+            by_discogs(filed.styles, "release", track.bpm) if filed and filed.song == (track.title, track.artist) else None
+        )
+        return similar.profile(place, release, by_discogs(sound.styles, "sound") if sound else None)
+
     def view(self, tracks: list[Track]) -> dict[str, Any]:
         """The tree and its songs (blocking: it looks for their files)."""
         songs = [track for track in tracks if track.duration_s >= SONG_S]
-        places = {track.id: place for track in songs if (place := self.place(track)) is not None}
-        places |= guess([track for track in songs if track.id not in places], [t for t in songs if t.id in places], places)
+        places = self.places(songs)
         away = Counter(track.drive for track in songs if track.drive and track.id not in places)
         return {
             "styles": [style.model_dump(mode="json") for style in TREE],
@@ -258,9 +271,9 @@ def guess(lost: list[Track], placed: list[Track], places: dict[str, Place]) -> d
             if other.source == track.source and other.bpm and track.bpm and _apart(other.bpm, track.bpm) <= SAME_TEMPO
         ]
         for other in near:
-            votes.update({places[other.id].styles[0][0]: 1})
+            votes.update({places[key_of(other)].styles[0][0]: 1})
         if len(near) >= LIKE_IT:
-            found[track.id] = Place(styles=[(votes.most_common(1)[0][0], 1.0)], basis="guess")
+            found[key_of(track)] = Place(styles=[(votes.most_common(1)[0][0], 1.0)], basis="guess")
     return found
 
 

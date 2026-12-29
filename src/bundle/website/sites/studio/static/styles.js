@@ -1,5 +1,6 @@
 // The Style tree page: the tree, moving around in it, and the songs of the branch or leaf the owner chose.
 
+import { know, like } from "./similar.js";
 import { bpm, title, trackRow } from "./tracks.js";
 import { TRUNK, clusterRadius, layout, path } from "./tree.js";
 import { api, element, plural } from "./ui.js";
@@ -185,7 +186,7 @@ function drawBranch() {
     ...(picked ? [element("div", { className: "picked" }, [
       element("strong", { textContent: title(picked) }),
       ...found.places[song].styles.map(([id, share]) => { const bar = element("div", { className: "share" }, [element("span", { textContent: styleOf(id).name }), element("i"), element("small", { textContent: `${Math.round(share * 100)}%` })]); bar.style.setProperty("--share", share); bar.dataset.family = styleOf(id).family; return bar; }),
-      element("p", { className: "hint", textContent: `${BASIS[found.places[song].basis]}.` }), picker(picked),
+      element("p", { className: "hint", textContent: `${BASIS[found.places[song].basis]}.` }), element("div", { className: "actions" }, [element("button", { type: "button", className: "primary", textContent: "Find similar songs", onclick: () => { like(picked); page.scrollIntoView(); } }), picker(picked)]),
     ])] : []),
     ...(children.length && !picked ? [element("div", { className: "twigs" }, children.map((child) => element("button", { type: "button", className: child.count ? "" : "bare", onclick: () => choose(child.id) }, [child.name, element("small", { textContent: String(child.count) })])))] : []),
     songs.length ? element("ul", { className: "track-list narrow" }, songs.map((track) => { const row = trackRow(track); row.classList.toggle("chosen", track.id === song); return row; }))
@@ -227,6 +228,7 @@ const fail = (error) => { part("problem").hidden = false; part("problem").textCo
 
 async function load() {
   found = await api("/api/audio/styles");
+  know(library, found.styles);
   refresh();
   if (found.growing) setTimeout(() => load().catch(fail), 2500);
   else drawBranch();
