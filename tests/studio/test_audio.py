@@ -300,6 +300,14 @@ def test_a_check_is_graded_and_kept(tmp_path, library):
     assert kept["grade"]["phase_ms"] == -35 and kept["check"]["by_ear"] and "samples" not in kept["check"]
 
 
+def sign_in(app: TestClient, spotify) -> None:
+    """The owner agrees on Spotify's page and comes back."""
+    page = urlsplit(app.post("/api/audio/spotify", json={"client_id": CLIENT_ID}).json()["url"])
+    query = {key: values[0] for key, values in parse_qs(page.query).items()}
+    spotify.challenge = query["code_challenge"]
+    app.get("/audio/spotify/callback", params={"state": query["state"], "code": "granted"}, follow_redirects=False)
+
+
 class FakeSpotify:
     """Spotify's sign-in, Web API and public titles on a loopback port; the code is given for one PKCE challenge only."""
 
@@ -309,6 +317,7 @@ class FakeSpotify:
 
     def __init__(self) -> None:
         self.challenge = ""
+        self.scope = "playlist-read-private playlist-read-collaborative user-library-read"
         self.asked: list[str] = []
         routes = [Route("/api/token", self._token, methods=["POST"]), Route("/v1/tracks", self._tracks)]
         routes += [Route("/v1/me/playlists", self._playlists), Route("/v1/me/tracks", self._liked)]
@@ -331,7 +340,7 @@ class FakeSpotify:
         proof = base64.urlsafe_b64encode(hashlib.sha256(form.get("code_verifier", "").encode()).digest()).rstrip(b"=").decode()
         if form.get("code") != "granted" or proof != self.challenge or form["client_id"] != CLIENT_ID:
             return JSONResponse({"error": "invalid_grant"}, status_code=400)
-        return JSONResponse({"access_token": "access", "refresh_token": "refresh", "expires_in": 3600})
+        return JSONResponse({"access_token": "access", "refresh_token": "refresh", "expires_in": 3600, "scope": self.scope})
 
     async def _tracks(self, request) -> JSONResponse:
         if request.headers["authorization"] != "Bearer access":
@@ -406,3 +415,16 @@ def test_spotify_signs_in_with_pkce_gives_names_and_playlists_and_is_forgotten_o
         app.delete("/api/audio/spotify")
         assert app.get("/api/audio/tracks/stream").json()["title"] is None
     assert not account.exists()
+
+
+def test_a_sign_in_from_before_playlists_keeps_the_names_and_asks_to_allow_them(tmp_path, library, spotify):
+    urls = {"spotify_api_url": f"{spotify.url}/v1", "spotify_accounts_url": spotify.url}
+    allowed, spotify.scope = spotify.scope, ""
+    with studio(tmp_path, **urls) as app:
+        sign_in(app, spotify)
+        before = app.get("/api/audio").json()["spotify"]
+        spotify.scope = allowed
+        sign_in(app, spotify)
+        after = app.get("/api/audio").json()["spotify"]
+    assert (before["connected"], before["reads_playlists"], before["playlists"], before["problem"]) == (True, False, [], None)
+    assert after["reads_playlists"] and [playlist["name"] for playlist in after["playlists"]] == ["Liked Songs", "Party"]

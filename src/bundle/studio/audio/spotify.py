@@ -64,7 +64,7 @@ class SpotifyError(Exception):
 class Playlist(Data):
     id: str
     name: str
-    total: int
+    total: int | None = None  # Spotify does not count every followed playlist
 
 
 class Account(Data):
@@ -73,6 +73,7 @@ class Account(Data):
     names: dict[str, tuple[str, str]] = Field(
         default_factory=dict
     )  # track id: (title, artists; "" when only the title is public)
+    scope: str = ""  # what the owner allowed, as Spotify confirmed it
     playlists: list[Playlist] = Field(default_factory=list)
 
 
@@ -91,6 +92,11 @@ class Spotify:
     @property
     def connected(self) -> bool:
         return bool(self.account.refresh_token)
+
+    @property
+    def reads_playlists(self) -> bool:
+        """Whether the owner allowed it: a sign-in from before Studio asked for playlists did not."""
+        return self.connected and set(SCOPES.split()) <= set(self.account.scope.split())
 
     def _save(self, **changes: object) -> None:
         self.account = self.account.model_copy(update=changes)
@@ -139,6 +145,8 @@ class Spotify:
         self._access, self._access_until = body["access_token"], time.monotonic() + body.get("expires_in", 3600) - 60
         if body.get("refresh_token"):
             self._save(refresh_token=body["refresh_token"])
+        if "scope" in body and body["scope"] != self.account.scope:
+            self._save(scope=body["scope"])
 
     async def _get(self, path: str, **params: str | int) -> Any:
         """One answer of the Web API to the owner's account."""
@@ -162,6 +170,8 @@ class Spotify:
         async with self._learning:
             try:
                 await (self._learn_from_account(ids) if self.connected else self._learn_titles(ids))
+                if self.reads_playlists and not self.account.playlists:
+                    await self._read_playlists()
                 self.problem = None
             except SpotifyError as error:
                 self.problem = str(error)
@@ -198,15 +208,15 @@ class Spotify:
         }
         self._save(names={**self.account.names, **names})
 
-    async def read_playlists(self) -> None:
+    async def _read_playlists(self) -> None:
         """The owner's playlists, by name; their tracks are read when one is opened."""
         found = [Playlist(id=LIKED, name="Liked Songs", total=(await self._get("/me/tracks", limit=1))["total"])]
         offset, more = 0, True
         while more:
             page = await self._get("/me/playlists", limit=BATCH, offset=offset)
-            found += [
-                Playlist(id=item["id"], name=item["name"], total=item["items"]["total"]) for item in page["items"] if item
-            ]
+            for item in filter(None, page["items"]):
+                total = (item.get("items") or {}).get("total")
+                found.append(Playlist(id=item["id"], name=item["name"], total=total))
             offset, more = offset + BATCH, page["next"] is not None
         self._save(playlists=found)
 

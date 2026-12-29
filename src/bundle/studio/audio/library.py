@@ -220,6 +220,7 @@ class AudioService:
                 "connected": self.spotify.connected,
                 "problem": self.spotify.problem,
                 "client_id": self.spotify.account.client_id,
+                "reads_playlists": self.spotify.reads_playlists,
                 "playlists": [playlist.model_dump() for playlist in self.spotify.account.playlists],
             },
             "tracks": views,

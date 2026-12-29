@@ -55,23 +55,27 @@ function drawPrep({ to_prepare: waiting, prepared }) {
   part("export").classList.toggle("primary", !waiting);
 }
 
-function drawSpotify({ connected, problem, client_id: clientId, playlists }) {
+function drawSpotify({ connected, problem, client_id: clientId, reads_playlists: allowed, playlists = [] }) {
   const own = tracks.filter(FILTERS.spotify);
   part("spotify").hidden = !own.length && !connected;
   part("spotify-form").hidden = connected;
   if (clientId) part("spotify-form").elements.client_id.value = clientId;
   part("disconnect").hidden = !connected;
+  part("allow").hidden = !connected || allowed !== false;
   part("spotify-title").textContent = connected ? "Spotify is connected" : "Connect your Spotify";
-  part("spotify-text").textContent = connected
-    ? "Your playlists are in the list below. The music itself plays in rekordbox: Spotify does not let other apps mix it."
+  const state = allowed === undefined ? "Studio was updated after it started. Restart it to see your playlists."
+    : allowed ? "Choose a playlist in the list below. The music itself plays in rekordbox: Spotify does not let other apps mix it."
+      : "Your tracks have their names. One more click lets Studio read your playlists and Liked Songs too.";
+  part("spotify-text").textContent = connected ? state
     : `Bring in your playlists and Liked Songs, and the artists of the ${plural(own.length, "Spotify track")} you use in rekordbox. You do this once.`;
   status(part("spotify-status"), problem ?? "", Boolean(problem));
   part("playlist-field").hidden = !playlists.length;
   const chosen = part("playlist").value;
-  part("playlist").replaceChildren(element("option", { value: "", textContent: "All my music" }), ...playlists.map(({ id, name, total }) => element("option", { value: id, textContent: `${name} (${total})` })));
+  part("playlist").replaceChildren(element("option", { value: "", textContent: "All my music" }), ...playlists.map(({ id, name, total }) => element("option", { value: id, textContent: total == null ? name : `${name} (${total})` })));
   part("playlist").value = chosen;
-  // Names arrive while the page is open.
-  if (!problem && waits < 30 && own.some((track) => track.title == null)) { waits += 1; setTimeout(load, 2000); }
+  // Names and playlists arrive while the page is open.
+  const waiting = own.some((track) => track.title == null) || (allowed && !playlists.length);
+  if (!problem && waits < 30 && waiting) { waits += 1; setTimeout(load, 2000); }
 }
 
 async function openPlaylist() {
@@ -126,13 +130,14 @@ part("export").addEventListener("click", () => run(part("export"), async () => {
   part("xml").textContent = path;
   part("import-steps").hidden = false;
 }));
-part("spotify-form").addEventListener("submit", async (event) => {
-  event.preventDefault();
+async function signIn() {
   try {
-    const { url } = await api("/api/audio/spotify", { method: "POST", body: JSON.stringify({ client_id: event.target.elements.client_id.value }) });
+    const { url } = await api("/api/audio/spotify", { method: "POST", body: JSON.stringify({ client_id: part("spotify-form").elements.client_id.value }) });
     location.href = url;
   } catch (error) { status(part("spotify-status"), error.message, true); }
-});
+}
+part("spotify-form").addEventListener("submit", (event) => { event.preventDefault(); signIn(); });
+part("allow").addEventListener("click", signIn);
 part("disconnect").addEventListener("click", async () => { await api("/api/audio/spotify", { method: "DELETE" }); await load(); });
 
 load().catch((error) => { part("problem").hidden = false; part("problem").textContent = error.message; });

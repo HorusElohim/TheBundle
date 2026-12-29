@@ -200,7 +200,6 @@ async def spotify_callback(service: Service, state: str = "", code: str = "") ->
     try:
         await service.spotify.finish(state, code)
         await service.learn_names()
-        await service.spotify.read_playlists()
     except SpotifyError as error:
         service.spotify.problem = str(error)
     except httpx.HTTPError:
