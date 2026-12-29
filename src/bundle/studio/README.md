@@ -599,9 +599,11 @@ What it stands on:
 - **Heard time is not grid time.** rekordbox counts an MP3 from its first frame and a decoder from its first sound, up to
   some 25 ms apart, depending on the encoder. `waves.align` measures it per file from the attacks on the beats; decks and
   edits use the measured offset.
-- **Spotify** gives names only. rekordbox encrypts the names of streaming tracks, which stay unread; the owner connects
-  their own Spotify app (PKCE, no secret) and Studio asks for the names of the tracks already in the library. Spotify's
-  terms allow neither mixing nor analysing its music: it plays in rekordbox. Disconnecting deletes the account and names.
+- **Spotify** gives names only. rekordbox encrypts the names of streaming tracks, which stay unread. Their titles come from
+  Spotify's public oEmbed service, by track id and without an account. Signing in through the owner's own Spotify app
+  (PKCE, no secret; the app's owner needs Premium) adds artists, playlists and Liked Songs, shown with rekordbox's tempo
+  and key where it has the track. Spotify's terms allow neither mixing nor analysing its music: it plays in rekordbox.
+  Disconnecting deletes the account and all it gave.
 - **A device is one file** in `bundle/studio/devices/`: controls with their place, MIDI messages, light and purpose. The
   pages and `midi.js` know no particular controller; adding one is adding its file.
 

@@ -24,6 +24,7 @@ A request names a track by its id in the library; the file it stands for is neve
 
 from typing import Annotated
 
+import httpx
 from fastapi import BackgroundTasks, Depends, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
 from starlette.requests import HTTPConnection
@@ -89,7 +90,7 @@ async def track_page(request: Request, service: Service, track_id: str) -> HTMLR
 
 @page.router.get("/api/audio", dependencies=guarded)
 async def overview(service: Service, background: BackgroundTasks):
-    """The library with what is connected; names still missing are asked of Spotify once this is answered."""
+    """The library with what is connected; names still missing are asked of Spotify after this answer."""
     background.add_task(service.learn_names)
     return await service.overview()
 
@@ -199,13 +200,21 @@ async def spotify_callback(service: Service, state: str = "", code: str = "") ->
     try:
         await service.spotify.finish(state, code)
         await service.learn_names()
+        await service.spotify.read_playlists()
     except SpotifyError as error:
         service.spotify.problem = str(error)
+    except httpx.HTTPError:
+        service.spotify.problem = "Spotify did not answer. Connect again."
     return RedirectResponse("/audio", status_code=303)
+
+
+@page.router.get("/api/audio/spotify/playlists/{playlist_id}", dependencies=guarded)
+async def spotify_playlist(service: Service, playlist_id: str):
+    return await service.playlist(playlist_id)
 
 
 @page.router.delete("/api/audio/spotify", dependencies=guarded)
 async def disconnect_spotify(service: Service):
-    """Forget the account and every name it gave."""
+    """Forget the account and all it gave."""
     service.spotify.disconnect()
     return {"connected": False}

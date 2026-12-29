@@ -9,6 +9,21 @@
     <div class="page-head"><div><h1>Music</h1><p class="sub" data-summary></p></div></div>
     <p class="error" data-problem hidden></p>
 
+    <section class="card" aria-labelledby="spotify-title" data-spotify hidden>
+      <h2 id="spotify-title" data-spotify-title></h2>
+      <p class="hint" data-spotify-text></p>
+      <form class="form" data-spotify-form hidden>
+        <ol class="steps-list">
+          <li>Open <a href="https://developer.spotify.com/dashboard" target="_blank" rel="noopener">Spotify's developer page</a>, sign in with your Premium account and choose <strong>Create app</strong>. Any name and description will do.</li>
+          <li>As the redirect address, enter <code data-redirect>{{ spotify_address }}</code> <button type="button" class="link" data-copy>Copy</button> and tick <strong>Web API</strong>. Save.</li>
+          <li>Copy the app's <strong>Client ID</strong> and paste it here. Studio never asks for its secret.</li>
+        </ol>
+        <div class="actions"><input name="client_id" required maxlength="64" autocomplete="off" spellcheck="false" aria-label="Spotify Client ID" placeholder="Client ID"><button type="submit" class="primary">Connect Spotify</button></div>
+      </form>
+      <div class="actions"><button type="button" data-disconnect hidden>Disconnect Spotify</button></div>
+      <p class="status" data-spotify-status role="status"></p>
+    </section>
+
     <section class="card prep" aria-labelledby="prep-title" data-prep hidden>
       <div class="stack"><h2 id="prep-title"></h2><p class="hint" data-prep-text></p></div>
       <div class="actions"><button type="button" data-prepare>Prepare cues</button><button type="button" data-export>Export to rekordbox</button></div>
@@ -30,26 +45,13 @@
           <button type="button" value="spotify" aria-pressed="false">Spotify</button>
           <button type="button" value="edit" aria-pressed="false">My edits</button>
         </div>
+        <label class="inline" data-playlist-field hidden>Spotify playlist <select data-playlist></select></label>
         <label class="inline">Sort <select data-sort><option value="plays">Most played</option><option value="title">Title</option><option value="bpm">Tempo</option><option value="key">Key</option></select></label>
       </div>
+      <p class="status" data-playlist-status role="status"></p>
       <ul class="track-list" data-tracks></ul>
       <p class="hint well" data-empty hidden>No track matches.</p>
       <button type="button" data-more hidden>Show more</button>
-    </section>
-
-    <section class="card" aria-labelledby="spotify-title" data-spotify hidden>
-      <h2 id="spotify-title">Spotify</h2>
-      <p class="hint" data-spotify-text></p>
-      <form class="form" data-spotify-form hidden>
-        <ol class="steps-list">
-          <li>Open <a href="https://developer.spotify.com/dashboard" target="_blank" rel="noopener">Spotify's developer page</a> with your Premium account and create an app that uses the Web API.</li>
-          <li>As its redirect address, enter <code>{{ spotify_address }}</code></li>
-          <li>Paste the app's Client ID here. There is no password to copy.</li>
-        </ol>
-        <div class="actions"><input name="client_id" required maxlength="64" autocomplete="off" spellcheck="false" aria-label="Spotify Client ID" placeholder="Client ID"><button type="submit">Connect Spotify</button></div>
-      </form>
-      <div class="actions"><button type="button" data-disconnect hidden>Disconnect Spotify</button></div>
-      <p class="status" data-spotify-status role="status"></p>
     </section>
   </main>
 {% endblock %}

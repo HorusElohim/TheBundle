@@ -37,6 +37,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+import httpx
+
 from bundle.core import logger
 from bundle.core.data import Data, Field
 
@@ -45,7 +47,7 @@ from ..jobs import now
 from . import coach, keys, waves
 from .model import Analysis, Collection, Cue, Track
 from .rekordbox import RekordboxUnavailable, library_xml, read_analysis, read_collection, read_wave, stamp
-from .spotify import Spotify
+from .spotify import Spotify, SpotifyError
 
 if TYPE_CHECKING:
     from ..hub import StudioSettings
@@ -154,7 +156,8 @@ class AudioService:
     @classmethod
     def from_settings(cls, settings: StudioSettings) -> AudioService:
         data = settings.data_dir / "audio"
-        spotify = Spotify(data / "spotify.json", settings.spotify_api_url, settings.spotify_accounts_url)
+        urls = (settings.spotify_api_url, settings.spotify_accounts_url, settings.spotify_titles_url)
+        spotify = Spotify(data / "spotify.json", *urls)
         return cls(settings.rekordbox_dir, data, settings.music_dir, spotify)
 
     def close(self) -> None:
@@ -182,7 +185,7 @@ class AudioService:
     def _named(self, track: Track) -> Track:
         changes: dict[str, Any] = {}
         if track.spotify_id and (name := self.spotify.account.names.get(track.spotify_id)):
-            changes["title"], changes["artist"] = name
+            changes["title"], changes["artist"] = name[0], name[1] or None
         if (sheet := self._sheets.get(track.id)) is not None:
             changes["cues"] = sheet.cues
         return track.model_copy(update=changes) if changes else track
@@ -217,6 +220,7 @@ class AudioService:
                 "connected": self.spotify.connected,
                 "problem": self.spotify.problem,
                 "client_id": self.spotify.account.client_id,
+                "playlists": [playlist.model_dump() for playlist in self.spotify.account.playlists],
             },
             "tracks": views,
             "to_prepare": len(self._unprepared(tracks)),
@@ -226,6 +230,23 @@ class AudioService:
     async def learn_names(self) -> None:
         tracks = await self.tracks()
         await self.spotify.learn_names([track.spotify_id for track in tracks.values() if track.spotify_id])
+
+    async def playlist(self, playlist_id: str) -> list[dict[str, Any]]:
+        """A Spotify playlist in its order: with rekordbox's tempo and key where it has the track, by name where not."""
+        try:
+            entries = await self.spotify.playlist(playlist_id)
+        except SpotifyError as error:
+            raise AudioConflict(str(error)) from error
+        except httpx.HTTPError as error:
+            raise AudioConflict("Spotify did not answer. Try again in a moment.") from error
+        known = {track.spotify_id: track for track in (await self.tracks()).values() if track.spotify_id}
+
+        def named(spotify_id: str, seconds: float) -> Track:
+            """A track rekordbox has never loaded: it has a name, and no id, tempo or key here."""
+            title, artist = self.spotify.account.names[spotify_id]
+            return Track(id="", title=title, artist=artist, duration_s=seconds, source="spotify", spotify_id=spotify_id)
+
+        return [self.view(known.get(key) or named(key, seconds)) for key, seconds in entries]
 
     # One track
 

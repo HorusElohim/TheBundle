@@ -1,7 +1,7 @@
 // The Music page: the library, what still needs cues, the way back to rekordbox, and Spotify's names.
 
 import { finder, title, trackRow } from "./tracks.js";
-import { api, plural, status } from "./ui.js";
+import { api, element, plural, status } from "./ui.js";
 
 const PAGE = 100;
 const page = document.querySelector("[data-music]");
@@ -9,6 +9,8 @@ const part = (name) => page.querySelector(`[data-${name}]`);
 let tracks = [];
 let shown = PAGE;
 let filter = "all";
+let playlist = null; // the open Spotify playlist's tracks, in its order
+let waits = 0;
 
 const FILTERS = {
   all: () => true,
@@ -26,14 +28,16 @@ const SORTS = {
 };
 
 const note = (track) => {
-  if (track.source === "spotify") return "";
+  if (track.source === "spotify") return track.id ? "" : "Not in rekordbox yet ·";
   const cues = track.cues ? plural(track.cues, "cue") : "No cues";
   if (track.available) return cues;
   return `${cues} · ${track.drive ? `on ${track.drive}` : "file not found"}`;
 };
 
 function draw() {
-  const found = tracks.filter(FILTERS[filter]).filter(finder(part("search").value)).sort(SORTS[part("sort").value]);
+  const found = (playlist ?? tracks).filter(FILTERS[filter]).filter(finder(part("search").value));
+  if (!playlist) found.sort(SORTS[part("sort").value]);
+  part("sort").disabled = Boolean(playlist);
   part("tracks").replaceChildren(...found.slice(0, shown).map((track) => trackRow(track, { note: note(track) })));
   part("empty").hidden = found.length > 0;
   part("more").hidden = found.length <= shown;
@@ -51,17 +55,35 @@ function drawPrep({ to_prepare: waiting, prepared }) {
   part("export").classList.toggle("primary", !waiting);
 }
 
-function drawSpotify({ connected, problem, client_id: clientId }) {
+function drawSpotify({ connected, problem, client_id: clientId, playlists }) {
   const own = tracks.filter(FILTERS.spotify);
-  const nameless = own.filter((track) => track.title == null).length;
   part("spotify").hidden = !own.length && !connected;
   part("spotify-form").hidden = connected;
   if (clientId) part("spotify-form").elements.client_id.value = clientId;
   part("disconnect").hidden = !connected;
+  part("spotify-title").textContent = connected ? "Spotify is connected" : "Connect your Spotify";
   part("spotify-text").textContent = connected
-    ? `Connected. ${nameless ? `${plural(nameless, "name")} still to come.` : "Every Spotify track in your library has its name."}`
-    : `rekordbox keeps the names of your ${plural(own.length, "Spotify track")} encrypted. Connect your account and Spotify gives Studio the names. Spotify's music itself plays only in rekordbox.`;
+    ? "Your playlists are in the list below. The music itself plays in rekordbox: Spotify does not let other apps mix it."
+    : `Bring in your playlists and Liked Songs, and the artists of the ${plural(own.length, "Spotify track")} you use in rekordbox. You do this once.`;
   status(part("spotify-status"), problem ?? "", Boolean(problem));
+  part("playlist-field").hidden = !playlists.length;
+  const chosen = part("playlist").value;
+  part("playlist").replaceChildren(element("option", { value: "", textContent: "All my music" }), ...playlists.map(({ id, name, total }) => element("option", { value: id, textContent: `${name} (${total})` })));
+  part("playlist").value = chosen;
+  // Names arrive while the page is open.
+  if (!problem && waits < 30 && own.some((track) => track.title == null)) { waits += 1; setTimeout(load, 2000); }
+}
+
+async function openPlaylist() {
+  const { value } = part("playlist");
+  status(part("playlist-status"), value ? "Reading the playlist from Spotify…" : "");
+  try {
+    playlist = value ? await api(`/api/audio/spotify/playlists/${encodeURIComponent(value)}`) : null;
+    const ready = playlist?.filter((track) => track.bpm).length;
+    status(part("playlist-status"), playlist ? `${ready} of ${plural(playlist.length, "track")} have their tempo and key from rekordbox. Load the others there once to get theirs.` : "");
+  } catch (error) { status(part("playlist-status"), error.message, true); }
+  shown = PAGE;
+  draw();
 }
 
 async function load() {
@@ -82,6 +104,8 @@ async function run(button, work) {
 
 part("search").addEventListener("input", () => { shown = PAGE; draw(); });
 part("sort").addEventListener("change", draw);
+part("playlist").addEventListener("change", openPlaylist);
+part("copy").addEventListener("click", async () => { await navigator.clipboard.writeText(part("redirect").textContent); part("copy").textContent = "Copied"; });
 part("more").addEventListener("click", () => { shown += PAGE; draw(); });
 part("filter").addEventListener("click", ({ target }) => {
   if (!target.value) return;

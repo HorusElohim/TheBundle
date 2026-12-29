@@ -146,6 +146,7 @@ def library(tmp_path) -> Path:
 
 def studio(tmp_path: Path, **settings) -> TestClient:
     own = {"data_dir": tmp_path / "studio", "music_dir": tmp_path / "music", "rekordbox_dir": tmp_path / "rekordbox"}
+    settings = {"spotify_titles_url": "http://127.0.0.1:9", **settings}  # nothing answers there
     settings = StudioSettings(gpu_command=("true",), comfy_port=9, workflow_seeds=None, **own, **settings)
     return TestClient(create_app(site_manifest(settings)), base_url="http://127.0.0.1:8100")
 
@@ -300,12 +301,18 @@ def test_a_check_is_graded_and_kept(tmp_path, library):
 
 
 class FakeSpotify:
-    """Spotify's sign-in and Web API on a loopback port; the code is given for one PKCE challenge only."""
+    """Spotify's sign-in, Web API and public titles on a loopback port; the code is given for one PKCE challenge only."""
+
+    PLAYLIST = [{"id": SPOTIFY_ID, "name": "Real name"}, {"id": "new", "name": "Never loaded"}] + [
+        {"id": f"more{n}", "name": f"More {n}"} for n in range(58)
+    ]
 
     def __init__(self) -> None:
         self.challenge = ""
         self.asked: list[str] = []
         routes = [Route("/api/token", self._token, methods=["POST"]), Route("/v1/tracks", self._tracks)]
+        routes += [Route("/v1/me/playlists", self._playlists), Route("/v1/me/tracks", self._liked)]
+        routes += [Route("/v1/playlists/party/items", self._items), Route("/oembed", self._title)]
         self.server = uvicorn.Server(uvicorn.Config(Starlette(routes=routes), log_level="warning"))
         listener = socket.socket()
         listener.bind(("127.0.0.1", 0))
@@ -332,6 +339,27 @@ class FakeSpotify:
         self.asked.append(request.query_params["ids"])
         return JSONResponse({"tracks": [{"name": "Real name", "artists": [{"name": "One"}, {"name": "Two"}]}]})
 
+    async def _playlists(self, request) -> JSONResponse:
+        party = {"id": "party", "name": "Party", "items": {"total": len(self.PLAYLIST)}}
+        return JSONResponse({"items": [party, None], "next": None})
+
+    async def _liked(self, request) -> JSONResponse:
+        return JSONResponse({"items": [], "next": None, "total": 7})
+
+    async def _items(self, request) -> JSONResponse:
+        first, last = (
+            int(request.query_params["offset"]),
+            int(request.query_params["offset"]) + int(request.query_params["limit"]),
+        )
+        whole = {"type": "track", "duration_ms": 200_000, "artists": [{"name": "One"}, {"name": "Two"}]}
+        items = [{"item": {**whole, **track}} for track in self.PLAYLIST[first:last]]
+        gone = {"item": None}  # a track Spotify took down
+        return JSONResponse({"items": [*items, gone], "next": "more" if last < len(self.PLAYLIST) else None})
+
+    async def _title(self, request) -> JSONResponse:
+        assert request.query_params["url"] == f"spotify:track:{SPOTIFY_ID}" and "authorization" not in request.headers
+        return JSONResponse({"title": "Public title"})
+
 
 @pytest.fixture
 def spotify():
@@ -340,7 +368,14 @@ def spotify():
     fake.stop()
 
 
-def test_spotify_signs_in_with_pkce_gives_the_names_and_is_forgotten_on_request(tmp_path, library, spotify):
+def test_spotify_tracks_have_their_public_titles_without_an_account(tmp_path, library, spotify):
+    with studio(tmp_path, spotify_titles_url=f"{spotify.url}/oembed") as app:
+        app.get("/api/audio")  # the names are asked for after the answer
+        (stream,) = [track for track in app.get("/api/audio").json()["tracks"] if track["id"] == "stream"]
+    assert (stream["title"], stream["artist"], stream["bpm"]) == ("Public title", None, 60)
+
+
+def test_spotify_signs_in_with_pkce_gives_names_and_playlists_and_is_forgotten_on_request(tmp_path, library, spotify):
     urls = {"spotify_api_url": f"{spotify.url}/v1", "spotify_accounts_url": spotify.url}
     account = tmp_path / "studio" / "audio" / "spotify.json"
     with studio(tmp_path, **urls) as app:
@@ -349,14 +384,22 @@ def test_spotify_signs_in_with_pkce_gives_the_names_and_is_forgotten_on_request(
         query = {key: values[0] for key, values in parse_qs(sign_in.query).items()}
         spotify.challenge = query["code_challenge"]
         assert query["redirect_uri"] == "http://127.0.0.1:8100/audio/spotify/callback" and "client_secret" not in query
+        assert set(query["scope"].split()) == {"playlist-read-private", "playlist-read-collaborative", "user-library-read"}
 
         app.get("/audio/spotify/callback", params={"state": "forged", "code": "granted"}, follow_redirects=False)
         refused = app.get("/api/audio").json()["spotify"]
         back = app.get("/audio/spotify/callback", params={"state": query["state"], "code": "granted"}, follow_redirects=False)
         named = app.get("/api/audio/tracks/stream").json()
+        playlists = app.get("/api/audio").json()["spotify"]["playlists"]
+        party = app.get("/api/audio/spotify/playlists/party").json()
+        foreign = app.get("/api/audio/spotify/playlists/someone-elses")
     assert not refused["connected"] and "expired" in refused["problem"]
     assert back.status_code == 303 and back.headers["location"] == "/audio"
     assert (named["title"], named["artist"]) == ("Real name", "One, Two") and spotify.asked == [SPOTIFY_ID]
+    assert [(playlist["name"], playlist["total"]) for playlist in playlists] == [("Liked Songs", 7), ("Party", 60)]
+    assert len(party) == 60 and foreign.status_code == 409
+    assert (party[0]["id"], party[0]["bpm"], party[0]["camelot"]) == ("stream", 60, "8A")  # rekordbox knows this one
+    assert (party[1]["id"], party[1]["title"], party[1]["bpm"]) == ("", "Never loaded", None)
     assert stat.S_IMODE(account.stat().st_mode) == 0o600
     with studio(tmp_path, **urls) as app:
         assert app.get("/api/audio/tracks/stream").json()["title"] == "Real name"

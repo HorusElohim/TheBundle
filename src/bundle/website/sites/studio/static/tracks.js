@@ -11,7 +11,7 @@ export const signed = (value, digits = 1) => {
   const size = Math.abs(value).toFixed(digits);
   return Number(size) === 0 ? size : `${value > 0 ? "+" : "−"}${size}`;
 };
-export const title = (track) => track.title ?? (track.source === "spotify" ? "Spotify track" : "Untitled");
+export const title = (track) => track.title ?? (track.source === "spotify" ? "Name not known yet" : "Untitled");
 export const RELATION = { same: "same key", relative: "relative key", neighbour: "next key on the wheel", clash: "keys clash", unknown: "key unknown" };
 
 // Neighbours on the wheel get neighbouring hues, so tracks that blend look alike.
@@ -25,9 +25,9 @@ export function keyChip(track) {
 export const spotifyLink = (track) => element("a", { href: `https://open.spotify.com/track/${track.spotify_id}`, target: "_blank", rel: "noopener", textContent: "Open in Spotify" });
 
 export function trackRow(track, { note = "", action } = {}) {
-  const name = element(action ? "button" : "a", { className: "track-name" }, [element("strong", { textContent: title(track) }), element("small", { textContent: track.artist ?? "" })]);
+  const name = element(action ? "button" : track.id ? "a" : "span", { className: "track-name" }, [element("strong", { textContent: title(track) }), element("small", { textContent: track.artist ?? "" })]);
   if (action) Object.assign(name, { type: "button", onclick: () => action(track) });
-  else name.href = `/audio/tracks/${encodeURIComponent(track.id)}`;
+  else if (track.id) name.href = `/audio/tracks/${encodeURIComponent(track.id)}`;
   const facts = element("span", { className: "track-note" }, [note]);
   if (track.source === "spotify") facts.append(" ", spotifyLink(track));
   const row = element("li", { className: "track-row" }, [keyChip(track), name, facts, element("span", { className: "track-bpm", textContent: bpm(track.bpm) }), element("span", { className: "track-time", textContent: time(track.duration_s) })]);

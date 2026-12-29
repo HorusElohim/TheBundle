@@ -10,6 +10,7 @@
 .steps-list strong, .steps-list code { color: var(--text); }
 .prep { grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
 .prep .stack { gap: .3rem; }
+[data-spotify-form] { gap: 1.1rem; }
 [data-music] .segments { max-width: 100%; }
 .prep > .status, .prep > .steps-list { grid-column: 1 / -1; }
 
