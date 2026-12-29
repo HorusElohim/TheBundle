@@ -47,6 +47,9 @@ from starlette.routing import Route
 from bundle.studio import StudioSettings
 from bundle.studio.audio import artists, listen, placing, styles
 from bundle.studio.audio.coach import Check, PhaseSample, grade
+from bundle.studio.audio.listenbrainz import Neighbour
+from bundle.studio.audio.model import Track
+from bundle.studio.audio.radio import Company, Identity, Map
 from bundle.website.core.app import create_app
 from bundle.website.sites.studio import site_manifest
 
@@ -161,7 +164,7 @@ def library(tmp_path) -> Path:
 def studio(tmp_path: Path, **settings) -> TestClient:
     own = {"data_dir": tmp_path / "studio", "music_dir": tmp_path / "music", "rekordbox_dir": tmp_path / "rekordbox"}
     nowhere = "http://127.0.0.1:9"  # nothing answers there
-    settings = {"spotify_titles_url": nowhere, "musicbrainz_url": nowhere, **settings}
+    settings = {"spotify_titles_url": nowhere, "musicbrainz_url": nowhere, "listenbrainz_url": nowhere, **settings}
     settings = StudioSettings(gpu_command=("true",), comfy_port=9, workflow_seeds=None, **own, **settings)
     return TestClient(create_app(site_manifest(settings)), base_url="http://127.0.0.1:8100")
 
@@ -345,8 +348,14 @@ class FakeSpotify:
             Route("/v1/playlists/party/items", self._items),
             Route("/oembed", self._title),
             Route("/artist", self._artist),
+            Route("/v1/search", self._search),
+            Route("/v1/me/playlists", self._make, methods=["POST"]),
+            Route("/v1/playlists/made/items", self._fill, methods=["POST"]),
+            Route("/acr-lookup/json", self._who, methods=["POST"]),
+            Route("/similar-artists/json", self._near, methods=["POST"]),
         ]
-        self.busy = True
+        self.made: list[dict] = []
+        self.busy, self.renews = True, False
         self.server = uvicorn.Server(uvicorn.Config(Starlette(routes=routes), log_level="warning"))
         listener = socket.socket()
         listener.bind(("127.0.0.1", 0))
@@ -362,6 +371,8 @@ class FakeSpotify:
 
     async def _token(self, request) -> JSONResponse:
         form = {key: values[0] for key, values in parse_qs((await request.body()).decode()).items()}
+        if self.renews and form["grant_type"] == "refresh_token":
+            return JSONResponse({"access_token": "access", "expires_in": 3600, "scope": self.scope})
         proof = base64.urlsafe_b64encode(hashlib.sha256(form.get("code_verifier", "").encode()).digest()).rstrip(b"=").decode()
         if form.get("code") != "granted" or proof != self.challenge or form["client_id"] != CLIENT_ID:
             return JSONResponse({"error": "invalid_grant"}, status_code=400)
@@ -389,6 +400,41 @@ class FakeSpotify:
         items = [{"item": {**whole, **track}} for track in self.PLAYLIST[first:last]]
         gone = {"item": None}  # a track Spotify took down
         return JSONResponse({"items": [*items, gone], "next": "more" if last < len(self.PLAYLIST) else None})
+
+    async def _search(self, request) -> JSONResponse:
+        """Ten songs by any artist; the first is one the owner has, the second a live version."""
+        words = request.query_params["q"]
+        self.asked.append(words)
+        if words.startswith("track:"):
+            track = {"id": "f" * 22, "name": "Kicks & Co", "duration_ms": 128_000, "artists": [{"name": "The Artist"}]}
+            return JSONResponse({"tracks": {"items": [track] if "Kicks" in words else []}})
+        artist = words.split('"')[1]
+        names = ["Real name (Extended Mix)", "Hit (Live)", *(f"Song {n}" for n in range(8))]
+        ids = [f"{artist[:2]}{n:020d}" for n in range(10)]
+        by = [{"name": artist}]
+        found = [{"id": k, "name": n, "duration_ms": 200_000, "artists": by} for k, n in zip(ids, names, strict=True)]
+        return JSONResponse({"tracks": {"items": [*found, None]}})
+
+    async def _make(self, request) -> JSONResponse:
+        self.made.append(await request.json())
+        return JSONResponse({"id": "made"}, status_code=201)
+
+    async def _fill(self, request) -> JSONResponse:
+        self.made.append(await request.json())
+        return JSONResponse({"snapshot_id": "1"}, status_code=201)
+
+    async def _who(self, request) -> JSONResponse:
+        """ListenBrainz: it knows the Spotify song and its two artists."""
+        songs = await request.json()
+        known = [index for index, song in enumerate(songs) if song["recording_name"] == "Real name"]
+        return JSONResponse([{"index": index, "artist_mbids": ["one", "two"]} for index in known])
+
+    async def _near(self, request) -> JSONResponse:
+        ((asked,),) = [question["artist_mbids"] for question in await request.json()]
+        near = {"one": [("friend", "Friend", 90), ("star", "Star", 100)], "two": [("artist", "The Artist", 50)]}
+        near["artist"] = [("star", "Star", 10_000), ("friend", "Friend", 80)]
+        rows = [{"artist_mbid": key, "name": name, "score": score} for key, name, score in near.get(asked, [])]
+        return JSONResponse([{**row, "reference_mbid": asked} for row in rows])
 
     async def _artist(self, request) -> JSONResponse:
         """MusicBrainz: too busy the first time."""
@@ -432,7 +478,8 @@ def test_spotify_signs_in_with_pkce_gives_names_and_playlists_and_is_forgotten_o
         query = {key: values[0] for key, values in parse_qs(sign_in.query).items()}
         spotify.challenge = query["code_challenge"]
         assert query["redirect_uri"] == "http://127.0.0.1:8100/audio/spotify/callback" and "client_secret" not in query
-        assert set(query["scope"].split()) == {"playlist-read-private", "playlist-read-collaborative", "user-library-read"}
+        reads = {"playlist-read-private", "playlist-read-collaborative", "user-library-read"}
+        assert set(query["scope"].split()) == reads | {"playlist-modify-private"}
 
         app.get("/audio/spotify/callback", params={"state": "forged", "code": "granted"}, follow_redirects=False)
         refused = app.get("/api/audio").json()["spotify"]
@@ -584,3 +631,87 @@ def test_only_the_audio_pages_may_show_spotifys_player(tmp_path, library):
         policies = [app.get(path).headers["content-security-policy"] for path in ("/audio", "/audio/styles", "/devices")]
     assert ["frame-src 'self' https://open.spotify.com;" in policy for policy in policies] == [True, True, False]
     assert all("script-src 'self' 'report-sample'" in policy for policy in policies)
+
+
+# The radio
+
+
+def learned(app: TestClient) -> dict:
+    app.post("/api/audio/radio")
+    while (found := app.get("/api/audio/radio").json())["learning"]:
+        time.sleep(0.02)
+    return found
+
+
+@pytest.fixture
+def radio(tmp_path, library, spotify):
+    """Studio with a Spotify account that may read and make playlists."""
+    file = tmp_path / "studio" / "audio" / "spotify.json"
+    file.parent.mkdir(parents=True)
+    spotify.scope += " playlist-modify-private"
+    names = {SPOTIFY_ID: ["Real name", "One, Two"]}
+    file.write_text(json.dumps({"client_id": CLIENT_ID, "refresh_token": "refresh", "scope": spotify.scope, "names": names}))
+    spotify.renews = True
+    urls = {"spotify_api_url": f"{spotify.url}/v1", "spotify_accounts_url": spotify.url, "listenbrainz_url": spotify.url}
+    return lambda: studio(tmp_path, **urls)
+
+
+def test_the_map_ties_artists_people_play_together_and_is_drawn_only_when_asked(radio):
+    with radio() as app:
+        before = app.get("/api/audio/radio").json()
+        found = learned(app)
+    assert (before["started"], before["artists"]) == (False, [])
+    artists = {artist["id"]: artist for artist in found["artists"]}
+    # "Two" made a song with "One" and is played next to The Artist, whom only that list identifies.
+    assert artists["one"]["songs"] == ["stream"] and artists["artist"]["songs"] == ["kicks"]
+    assert artists["friend"] == {"id": "friend", "name": "Friend", "songs": []}
+    with radio() as app:  # kept across a restart
+        assert app.get("/api/audio/radio").json()["artists"] == found["artists"]
+
+
+def test_a_superstar_everybody_plays_is_not_close(library):
+    company = {
+        "a": Company(id="a", near=[Neighbour(id="star", name="Star", score=100), Neighbour(id="b", name="B", score=60)]),
+        "z": Company(id="z", near=[Neighbour(id="star", name="Star", score=9000)]),
+    }
+    tracks = [Track(id=name, title=name, artist=name.upper(), duration_s=200) for name in ("a", "b", "z")]
+    identities = {name: Identity(id=name, song=(name, name.upper()), artists=[name]) for name in ("a", "b", "z")}
+    close = Map(tracks, identities, company).close_to(["a"])
+    assert close["b"] > 3 * close["star"]
+
+
+def test_a_radio_mixes_own_and_new_songs_and_becomes_a_spotify_playlist(radio, spotify):
+    with radio() as app:
+        learned(app)
+        ask = {"artists": ["artist"], "count": 10, "first": "kicks"}
+        mix = app.post("/api/audio/radio/mix", json={**ask, "new": 0.8}).json()
+        own = app.post("/api/audio/radio/mix", json={**ask, "new": 0}).json()
+        tracks = [song["spotify_id"] for song in mix["songs"]]
+        made = app.post("/api/audio/radio/playlist", json={"name": "Night", "tracks": tracks})
+        forged = app.post("/api/audio/radio/playlist", json={"name": "Night", "tracks": ["../me"]})
+        cross = app.post("/api/audio/radio/playlist", json={"name": "x", "tracks": tracks}, headers={"Origin": "http://evil"})
+        listed = app.get("/api/audio").json()["spotify"]["playlists"]
+    lead, *rest = mix["songs"]
+    assert (lead["track"], lead["spotify_id"], lead["new"]) == ("kicks", "f" * 22, False)  # a file, found on Spotify
+    assert len(mix["songs"]) == 10 and len(set(tracks)) == 10 and sum(song["new"] for song in rest) >= 8
+    assert not any("Live" in song["title"] for song in rest)
+    assert ("Real name (Extended Mix)", "One") not in {(song["title"], song["artist"]) for song in rest}
+    assert {song["track"] for song in own["songs"]} == {"kicks", "stream"}
+    assert made.status_code == 201 and made.json() == {"url": "https://open.spotify.com/playlist/made"}
+    assert spotify.made[0]["name"] == "Night" and spotify.made[0]["public"] is False
+    assert spotify.made[1] == {"uris": [f"spotify:track:{track}" for track in tracks]}
+    assert (forged.status_code, cross.status_code, len(spotify.made)) == (422, 403, 2)
+    assert "Night" in {playlist["name"] for playlist in listed}
+
+
+def test_without_spotifys_permission_no_playlist_is_made_and_the_sign_in_returns_to_the_radio(radio, spotify, tmp_path):
+    file = tmp_path / "studio" / "audio" / "spotify.json"
+    file.write_text(json.dumps({**json.loads(file.read_text()), "scope": "user-library-read"}))
+    with radio() as app:
+        refused = app.post("/api/audio/radio/playlist", json={"name": "Night", "tracks": [SPOTIFY_ID]})
+        sign_in = app.post("/api/audio/spotify", json={"page": "/audio/radio"}).json()["url"]
+        state = parse_qs(urlsplit(sign_in).query)["state"][0]
+        back = app.get("/audio/spotify/callback", params={"state": state}, follow_redirects=False)
+        elsewhere = app.post("/api/audio/spotify", json={"page": "https://evil"})
+    assert refused.status_code == 409 and "Allow it" in refused.json()["detail"] and not spotify.made
+    assert back.headers["location"] == "/audio/radio" and elsewhere.status_code == 422

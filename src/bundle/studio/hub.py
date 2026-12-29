@@ -36,6 +36,7 @@ from bundle.core import logger
 from bundle.core.data import Data, Field
 
 from .audio.artists import URL as MUSICBRAINZ_URL
+from .audio.listenbrainz import URL as LISTENBRAINZ_URL
 from .audio.spotify import ACCOUNTS_URL as SPOTIFY_ACCOUNTS_URL
 from .audio.spotify import API_URL as SPOTIFY_API_URL
 from .audio.spotify import TITLES_URL as SPOTIFY_TITLES_URL
@@ -86,6 +87,7 @@ class StudioSettings(Data):
     spotify_accounts_url: str = SPOTIFY_ACCOUNTS_URL
     spotify_titles_url: str = SPOTIFY_TITLES_URL
     musicbrainz_url: str = MUSICBRAINZ_URL
+    listenbrainz_url: str = LISTENBRAINZ_URL
     # Optional download tokens, from the environment: each is sent only to its own host.
     hf_token: SecretStr | None = None
     civitai_token: SecretStr | None = None

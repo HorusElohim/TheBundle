@@ -607,7 +607,13 @@ What it stands on:
   Spotify's public oEmbed service, by track id and without an account. Signing in through the owner's own Spotify app
   (PKCE, no secret; the app's owner needs Premium) adds artists, playlists and Liked Songs, shown with rekordbox's tempo
   and key where it has the track. Spotify's terms allow neither mixing nor analysing its music: it plays in rekordbox.
+  An account connected before a permission existed keeps working; the pages offer to allow what is missing.
   Disconnecting deletes the account and all it gave.
+- **The radio** (`radio.py`) draws every song on a map of artists and makes Spotify playlists from it. `listenbrainz.py`
+  asks ListenBrainz who made a song and who an artist is played next to, once and kept; the owner starts it, and only
+  titles and artists' names are sent. A score counts by what it is to both artists, so superstars are not close to
+  everybody. New songs are searches in the owner's Spotify, by artists close to the chosen ones. `map.js` places the
+  artists: the same library always gives the same map.
 - **The style tree** (`styles.py`) places a song by the owner's choice, its title, its sound or its artists' genres, in
   that order, and leaves it off without any of them. `listen.py` hears the style with the Music Technology Group's
   Discogs-EffNet model, downloaded when the owner grows the tree: its weights are for **non-commercial use only**

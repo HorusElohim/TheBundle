@@ -56,17 +56,18 @@ function drawPrep({ to_prepare: waiting, prepared }) {
   part("export").classList.toggle("primary", !waiting);
 }
 
-function drawSpotify({ connected, problem, client_id: clientId, reads_playlists: allowed, playlists = [] }) {
+function drawSpotify({ connected, problem, client_id: clientId, reads_playlists: allowed, makes_playlists: makes, playlists = [] }) {
   const own = tracks.filter(FILTERS.spotify);
   part("spotify").hidden = !own.length && !connected;
   part("spotify-form").hidden = connected;
   if (clientId) part("spotify-form").elements.client_id.value = clientId;
   part("disconnect").hidden = !connected;
-  part("allow").hidden = !connected || allowed !== false;
+  part("allow").hidden = !connected || allowed === undefined || (allowed && makes);
+  part("allow").textContent = allowed ? "Allow new playlists" : "Allow playlists";
   part("spotify-title").textContent = connected ? "Spotify is connected" : "Connect your Spotify";
   const state = allowed === undefined ? "Studio was updated after it started. Restart it to see your playlists."
     : allowed ? "Choose a playlist in the list below. You can listen here; to mix these tracks, load them in rekordbox."
-      : "Your tracks have their names. One more click lets Studio read your playlists and Liked Songs too.";
+      : "Your tracks have their names. One more click lets Studio read your playlists and Liked Songs, and make new ones from the Radio page.";
   part("spotify-text").textContent = connected ? state
     : `Bring in your playlists and Liked Songs, and the artists of the ${plural(own.length, "Spotify track")} you use in rekordbox. You do this once.`;
   status(part("spotify-status"), problem ?? "", Boolean(problem));

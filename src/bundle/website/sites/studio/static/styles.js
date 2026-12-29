@@ -3,18 +3,13 @@
 import { bpm, title, trackRow } from "./tracks.js";
 import { TRUNK, clusterRadius, layout, path } from "./tree.js";
 import { api, element, plural } from "./ui.js";
+import { Viewport, shape } from "./viewport.js";
 
 const PAGE = 60;
-const MOVE_MS = 450;
 const page = document.querySelector("[data-styles]");
 const part = (name) => page.querySelector(`[data-${name}]`);
 const svg = part("tree");
-const shape = (tag, attributes = {}, children = []) => {
-  const node = document.createElementNS("http://www.w3.org/2000/svg", tag);
-  for (const [name, value] of Object.entries(attributes)) node.setAttribute(name, value);
-  node.append(...children);
-  return node;
-};
+const view = new Viewport(svg);
 const [wood, bark, foliage] = [shape("g", { class: "wood" }), shape("g", { class: "names" }), shape("g", { class: "leaves" })];
 svg.append(wood, foliage, bark);
 
@@ -22,7 +17,6 @@ let library = new Map();
 let found; // the server's answer
 let tree; // its geometry
 let whole; // the box around all of it
-let box;
 let chosen = null; // a style's id
 let song = null; // a song's id
 let shown = PAGE;
@@ -107,22 +101,6 @@ function mark() {
 // Moving around
 
 const padded = ({ x, y, width, height }, by) => ({ x: x - by, y: y - by, width: width + 2 * by, height: height + 2 * by });
-const show = (next) => { box = next; svg.setAttribute("viewBox", `${box.x} ${box.y} ${box.width} ${box.height}`); };
-
-let flight;
-function fly(to) {
-  cancelAnimationFrame(flight);
-  const from = box;
-  if (!from || matchMedia("(prefers-reduced-motion: reduce)").matches) { show(to); return; }
-  const began = performance.now();
-  const step = (time) => {
-    const done = Math.min(1, Math.max(0, (time - began) / MOVE_MS));
-    const eased = 1 - (1 - done) ** 3;
-    show(Object.fromEntries(Object.keys(to).map((key) => [key, from[key] + (to[key] - from[key]) * eased])));
-    if (done < 1) flight = requestAnimationFrame(step);
-  };
-  flight = requestAnimationFrame(step);
-}
 
 // Names reach past their styles by about this much, whichever way they are turned.
 const NAME = 175;
@@ -139,37 +117,8 @@ function boxOf(family) {
   return padded({ x, y, width: Math.max(...xs) - x, height: Math.max(...ys) - y }, 30);
 }
 
-function zoom(factor, clientX, clientY) {
-  const width = Math.min(whole.width * 1.2, Math.max(160, box.width * factor));
-  const scale = width / box.width;
-  const point = new DOMPoint(clientX, clientY).matrixTransform(svg.getScreenCTM().inverse());
-  show({ x: point.x - (point.x - box.x) * scale, y: point.y - (point.y - box.y) * scale, width, height: box.height * scale });
-}
-svg.addEventListener("wheel", (event) => {
-  if (!event.ctrlKey) return; // a pinch; a plain scroll moves the page
-  event.preventDefault();
-  zoom(Math.exp(event.deltaY * 0.01), event.clientX, event.clientY);
-}, { passive: false });
-
-let dragged = false;
-svg.addEventListener("pointerdown", (event) => {
-  dragged = false;
-  const [startX, startY, from, scale] = [event.clientX, event.clientY, box, svg.getScreenCTM().a];
-  const move = (next) => {
-    const [dx, dy] = [next.clientX - startX, next.clientY - startY];
-    if (!dragged && Math.hypot(dx, dy) < 5) return;
-    dragged = true;
-    cancelAnimationFrame(flight);
-    show({ ...from, x: from.x - dx / scale, y: from.y - dy / scale });
-  };
-  const end = () => { removeEventListener("pointermove", move); removeEventListener("pointerup", end); removeEventListener("pointercancel", end); };
-  addEventListener("pointermove", move);
-  addEventListener("pointerup", end);
-  addEventListener("pointercancel", end);
-});
-
 svg.addEventListener("click", ({ target }) => {
-  if (dragged) return;
+  if (view.dragged) return;
   const { song: id, style, family } = target.closest("[data-song], [data-style], [data-family]")?.dataset ?? {};
   if (id) choose(found.places[id].styles[0][0], id);
   else if (style ?? family) choose(style ?? family);
@@ -197,7 +146,7 @@ function choose(style, id = null) {
   [chosen, song] = [style, id];
   mark();
   drawBranch();
-  if (family !== before) fly(family ? boxOf(family) : whole);
+  if (family !== before) view.fly(family ? boxOf(family) : whole);
 }
 
 function picker(track) {
@@ -262,8 +211,9 @@ function refresh() {
   draw();
   const first = !whole;
   whole = boxOf(null);
-  if (first) show(whole);
-  else if (!chosen && !dragged) fly(whole);
+  view.whole = whole;
+  if (first) view.show(whole);
+  else if (!chosen && !view.dragged) view.fly(whole);
   part("invite").hidden = found.grown || found.growing;
   part("problem").hidden = !found.problem;
   part("problem").textContent = found.problem ?? "";

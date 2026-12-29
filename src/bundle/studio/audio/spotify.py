@@ -20,9 +20,9 @@
 """The Spotify connector: names for the Spotify tracks in rekordbox, and the owner's playlists.
 
 Titles come from Spotify's public oEmbed service, without an account. The owner's own account (Authorization Code with
-PKCE, so there is a client id and no secret) adds artists, playlists and Liked Songs. Only names are read: Spotify allows
-neither mixing its music nor analysing it, so its tracks are never played, cut or measured here. Disconnecting deletes
-all the account gave.
+PKCE, so there is a client id and no secret) adds artists, playlists and Liked Songs, and takes the playlists the owner
+makes here. Only names are read: Spotify allows neither mixing its music nor analysing it, so its tracks are never cut or
+measured here. Disconnecting deletes all the account gave.
 """
 
 from __future__ import annotations
@@ -36,7 +36,7 @@ import re
 import secrets
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import urlencode
 
 import httpx
@@ -44,17 +44,25 @@ import httpx
 from bundle.core import logger
 from bundle.core.data import Data, Field
 
+from .artists import plain
+
 log = logger.get_logger(__name__)
 
 API_URL = "https://api.spotify.com/v1"
 ACCOUNTS_URL = "https://accounts.spotify.com"
 TITLES_URL = "https://open.spotify.com/oembed"
-SCOPES = "playlist-read-private playlist-read-collaborative user-library-read"
+READS = "playlist-read-private playlist-read-collaborative user-library-read"
+MAKES = "playlist-modify-private"
+SCOPES = f"{READS} {MAKES}"
 LIKED = "liked"  # the id Studio gives Liked Songs among the playlists
 BATCH = 50  # the most the Web API gives in one answer
 MOST_TRACKS = 1000  # of one playlist
 TITLES_AT_ONCE = 6
 SIGN_IN_S = 600.0
+ADD_AT_ONCE = 100  # songs, to a playlist
+SEARCH = 10  # the most a search gives a personal app
+
+Page = Literal["/audio", "/audio/radio"]  # where the owner started to sign in, and returns to
 
 
 class SpotifyError(Exception):
@@ -67,6 +75,15 @@ class Playlist(Data):
     total: int | None = None  # Spotify does not count every followed playlist
 
 
+class Song(Data):
+    """A song in Spotify's catalogue."""
+
+    id: str
+    title: str
+    artists: list[str]
+    duration_s: float
+
+
 class Account(Data):
     client_id: str = ""
     refresh_token: str = ""
@@ -75,6 +92,7 @@ class Account(Data):
     )  # track id: (title, artists; "" when only the title is public)
     scope: str = ""  # what the owner allowed, as Spotify confirmed it
     playlists: list[Playlist] = Field(default_factory=list)
+    liked: list[tuple[str, float]] = Field(default_factory=list)  # Liked Songs: (track id, seconds)
 
 
 class Spotify:
@@ -86,7 +104,8 @@ class Spotify:
         self._unnamed: set[str] = set()  # Spotify has no public title for these; not asked again until a restart
         self.account = Account.model_validate_json(file.read_bytes()) if file.is_file() else Account()
         self._access, self._access_until = "", 0.0
-        self._sign_ins: dict[str, tuple[str, str, float]] = {}  # state: verifier, redirect address, deadline
+        self._sign_ins: dict[str, tuple[str, str, float, Page]] = {}  # state: verifier, redirect address, deadline, page
+        self._songs: dict[str, list[Song]] = {}  # by artist, from searches
         self.problem: str | None = None
 
     @property
@@ -96,7 +115,11 @@ class Spotify:
     @property
     def reads_playlists(self) -> bool:
         """Whether the owner allowed it: a sign-in from before Studio asked for playlists did not."""
-        return self.connected and set(SCOPES.split()) <= set(self.account.scope.split())
+        return self.connected and set(READS.split()) <= set(self.account.scope.split())
+
+    @property
+    def makes_playlists(self) -> bool:
+        return self.connected and MAKES in self.account.scope.split()
 
     def _save(self, **changes: object) -> None:
         self.account = self.account.model_copy(update=changes)
@@ -106,26 +129,30 @@ class Spotify:
             json.dump(self.account.model_dump(mode="json"), file)
         os.replace(partial, self._file)
 
-    def sign_in(self, client_id: str, redirect: str) -> str:
+    def sign_in(self, client_id: str, redirect: str, page: Page = "/audio") -> str:
         """Spotify's page where the owner agrees; it answers at `redirect`."""
         client_id = client_id.strip()
         if not re.fullmatch(r"[0-9a-f]{32}", client_id):
             raise SpotifyError("A Spotify client ID has 32 letters and digits. Copy it from your app's page.")
         if client_id != self.account.client_id:
-            self._save(client_id=client_id, refresh_token="", playlists=[])
+            self._save(client_id=client_id, refresh_token="", playlists=[], liked=[])
         state, verifier = secrets.token_urlsafe(24), secrets.token_urlsafe(64)
         now = time.monotonic()
         self._sign_ins = {key: value for key, value in self._sign_ins.items() if value[2] > now}
-        self._sign_ins[state] = (verifier, redirect, now + SIGN_IN_S)
+        self._sign_ins[state] = (verifier, redirect, now + SIGN_IN_S, page)
         challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
         query = {"client_id": client_id, "response_type": "code", "redirect_uri": redirect, "state": state, "scope": SCOPES}
         return f"{self._accounts}/authorize?" + urlencode(
             {**query, "code_challenge_method": "S256", "code_challenge": challenge}
         )
 
+    def page_of(self, state: str) -> Page:
+        """The page a sign-in started from."""
+        return self._sign_ins[state][3] if state in self._sign_ins else "/audio"
+
     async def finish(self, state: str, code: str) -> None:
         """Take the owner back from Spotify's page. An answer to a sign-in Studio did not start is refused."""
-        verifier, redirect, deadline = self._sign_ins.pop(state, ("", "", 0.0))
+        verifier, redirect, deadline, _ = self._sign_ins.pop(state, ("", "", 0.0, "/audio"))
         if not verifier or deadline < time.monotonic():
             raise SpotifyError("This sign-in has expired. Connect again.")
         if not code:
@@ -149,17 +176,20 @@ class Spotify:
             self._save(scope=body["scope"])
 
     async def _get(self, path: str, **params: str | int) -> Any:
+        return await self._ask("GET", path, params=params)
+
+    async def _ask(self, method: str, path: str, **request: Any) -> Any:
         """One answer of the Web API to the owner's account."""
         if time.monotonic() >= self._access_until:
             await self._token({"grant_type": "refresh_token", "refresh_token": self.account.refresh_token})
         async with httpx.AsyncClient(timeout=20, headers={"Authorization": f"Bearer {self._access}"}) as client:
-            answer = await client.get(f"{self._api}{path}", params=params)
+            answer = await client.request(method, f"{self._api}{path}", **request)
         if answer.status_code == 403:
             raise SpotifyError("Spotify refused: the app's owner needs Premium, and your account must be on its user list.")
         if answer.status_code == 404:
             raise SpotifyError("Spotify does not share this playlist.")
         if answer.status_code == 429:
-            raise SpotifyError("Spotify asks to wait before reading more. Try again later.")
+            raise SpotifyError("Spotify asks to wait. Try again later.")
         answer.raise_for_status()
         return answer.json()
 
@@ -219,6 +249,7 @@ class Spotify:
                 found.append(Playlist(id=item["id"], name=item["name"], total=total))
             offset, more = offset + BATCH, page["next"] is not None
         self._save(playlists=found)
+        self._save(liked=await self.playlist(LIKED))
 
     async def playlist(self, playlist_id: str) -> list[tuple[str, float]]:
         """The playlist's tracks in order, (id, seconds) each; their names join `names`."""
@@ -237,7 +268,51 @@ class Spotify:
                 break
         return found
 
+    async def _search(self, words: str) -> list[Song]:
+        page = await self._get("/search", q=words, type="track", limit=SEARCH)
+        return [
+            Song(
+                id=track["id"],
+                title=track["name"],
+                artists=[artist["name"] for artist in track["artists"]],
+                duration_s=track["duration_ms"] / 1000,
+            )
+            for track in filter(None, page["tracks"]["items"])
+        ]
+
+    async def find(self, title: str, artist: str) -> str | None:
+        """The track's id in Spotify's catalogue, when both its title and its artist are right."""
+        for song in await self._search(f"track:{title} artist:{artist}"):
+            if plain(artist) in map(plain, song.artists) and plain(song.title).startswith(plain(title)):
+                return song.id
+        return None
+
+    async def songs_by(self, artist: str) -> list[Song]:
+        """Some songs by an artist, asked for once until a restart."""
+        if artist not in self._songs:
+            found = await self._search(f'artist:"{artist}"')
+            self._songs[artist] = [song for song in found if plain(artist) in map(plain, song.artists)]
+        return self._songs[artist]
+
+    async def make_playlist(self, name: str, tracks: list[str]) -> str:
+        """A new playlist in the owner's account, not shown on their profile; returns its address."""
+        if not self.makes_playlists:
+            raise SpotifyError("Studio may not make playlists in your Spotify yet. Allow it first.")
+        about = {"name": name, "public": False, "description": "Made with the radio of TheBundle Studio."}
+        made = await self._ask("POST", "/me/playlists", json=about)
+        for start in range(0, len(tracks), ADD_AT_ONCE):
+            uris = [f"spotify:track:{track}" for track in tracks[start : start + ADD_AT_ONCE]]
+            try:
+                await self._ask("POST", f"/playlists/{made['id']}/items", json={"uris": uris})
+            except (SpotifyError, httpx.HTTPError) as error:
+                raise SpotifyError(
+                    f"Spotify made “{name}” but did not take all its songs. Delete it there and try again."
+                ) from error
+        self._save(playlists=[*self.account.playlists, Playlist(id=made["id"], name=name, total=len(tracks))])
+        return f"https://open.spotify.com/playlist/{made['id']}"
+
     def disconnect(self) -> None:
         self._access, self._access_until, self.problem = "", 0.0, None
+        self._songs = {}
         self._file.unlink(missing_ok=True)
         self.account = Account()

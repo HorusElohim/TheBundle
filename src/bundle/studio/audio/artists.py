@@ -36,7 +36,8 @@ PAUSE_S = 1.1  # MusicBrainz allows one request a second
 TRIES = 25  # it refuses many while it is busy, and asks to try again a second later
 
 
-def _plain(name: str) -> str:
+def plain(name: str) -> str:
+    """A name without case, accents and punctuation, to compare it."""
     return "".join(letter for letter in unicodedata.normalize("NFKD", name).casefold() if letter.isalnum())
 
 
@@ -59,6 +60,6 @@ async def genres(names: list[str], url: str = URL, pause_s: float = PAUSE_S) -> 
             found: dict[str, list[Mapping[str, int]]] = {}
             for artist in answer.json()["artists"]:
                 given = {tag["name"]: tag["count"] for tag in artist.get("tags", []) if tag["count"] > 0}
-                for name in {_plain(artist["name"]), *(_plain(alias["name"]) for alias in artist.get("aliases", []))}:
+                for name in {plain(artist["name"]), *(plain(alias["name"]) for alias in artist.get("aliases", []))}:
                     found.setdefault(name, []).append(given)
-            yield {name: dict(namesake(found.get(_plain(name), []))) for name in wanted}
+            yield {name: dict(namesake(found.get(plain(name), []))) for name in wanted}

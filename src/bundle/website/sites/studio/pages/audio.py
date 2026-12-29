@@ -32,7 +32,7 @@ from starlette.requests import HTTPConnection
 from bundle.core.data import Data, Field
 from bundle.studio.audio import AudioError, AudioService, Cue
 from bundle.studio.audio.coach import Check
-from bundle.studio.audio.spotify import SpotifyError
+from bundle.studio.audio.spotify import Page, SpotifyError
 from bundle.studio.audio.waves import Block
 from bundle.website.core.security import SELF_ONLY_CSP
 from bundle.website.core.templating import PageModule, base_context
@@ -60,8 +60,21 @@ class StyleRequest(Data):
     style: str | None = Field(max_length=40)  # None: what Studio found by itself
 
 
+class MixRequest(Data):
+    artists: list[str] = Field(min_length=1, max_length=8)
+    new: float = Field(default=0.5, ge=0, le=1)  # how much of it is music not in the library
+    count: int = Field(default=30, ge=5, le=100)
+    first: str | None = Field(default=None, max_length=80)  # the song it starts with
+
+
+class PlaylistRequest(Data):
+    name: str = Field(min_length=1, max_length=100)
+    tracks: list[Annotated[str, Field(pattern=r"^[0-9A-Za-z]{22}$")]] = Field(min_length=1, max_length=100)
+
+
 class SpotifyRequest(Data):
-    client_id: str = Field(max_length=64)
+    client_id: str = Field(default="", max_length=64)  # empty: the one already known
+    page: Page = "/audio"
 
 
 def audio(connection: HTTPConnection) -> AudioService:
@@ -88,6 +101,11 @@ async def sets_page(request: Request) -> HTMLResponse:
 @page.router.get("/audio/practice", response_class=HTMLResponse)
 async def practice_page(request: Request) -> HTMLResponse:
     return render(request, "practice.html", "practice")
+
+
+@page.router.get("/audio/radio", response_class=HTMLResponse)
+async def radio_page(request: Request) -> HTMLResponse:
+    return render(request, "radio.html", "radio")
 
 
 @page.router.get("/audio/styles", response_class=HTMLResponse)
@@ -167,6 +185,29 @@ async def export(service: Service):
     return {"path": str(path), "tracks": sum(places.values()), "drives": drives}
 
 
+@page.router.get("/api/audio/radio", dependencies=guarded)
+async def radio_map(service: Service):
+    return await service.radio_map()
+
+
+@page.router.post("/api/audio/radio", dependencies=guarded)
+async def learn_radio(service: Service):
+    """Draw the map. The owner asks for it: it sends the songs' titles and artists to ListenBrainz."""
+    await service.learn_radio()
+    return await service.radio_map()
+
+
+@page.router.post("/api/audio/radio/mix", dependencies=guarded)
+async def mix(service: Service, body: MixRequest):
+    return await service.mix(body.artists, body.new, body.count, body.first)
+
+
+@page.router.post("/api/audio/radio/playlist", status_code=201, dependencies=guarded)
+async def make_playlist(service: Service, body: PlaylistRequest):
+    """Make the playlist in the owner's Spotify account."""
+    return {"url": await service.make_playlist(body.name, body.tracks)}
+
+
 @page.router.get("/api/audio/styles", dependencies=guarded)
 async def styles(service: Service):
     return await service.styles()
@@ -225,14 +266,19 @@ async def connect_spotify(request: Request, service: Service, body: SpotifyReque
     if request.url.hostname not in LOOPBACK:
         raise AudioError("Spotify only signs in on the computer Studio runs on. Open Studio there.")
     try:
-        return {"url": service.spotify.sign_in(body.client_id, callback_address(request))}
+        return {
+            "url": service.spotify.sign_in(
+                body.client_id or service.spotify.account.client_id, callback_address(request), body.page
+            )
+        }
     except SpotifyError as error:
         raise AudioError(str(error)) from error
 
 
 @page.router.get("/audio/spotify/callback")
 async def spotify_callback(service: Service, state: str = "", code: str = "") -> RedirectResponse:
-    """Spotify's answer. `state` proves this browser asked; the problem, if any, shows on the Music page."""
+    """Spotify's answer. `state` proves this browser asked; the problem, if any, shows on the page they return to."""
+    back = service.spotify.page_of(state)
     try:
         await service.spotify.finish(state, code)
         await service.learn_names()
@@ -240,7 +286,7 @@ async def spotify_callback(service: Service, state: str = "", code: str = "") ->
         service.spotify.problem = str(error)
     except httpx.HTTPError:
         service.spotify.problem = "Spotify did not answer. Connect again."
-    return RedirectResponse("/audio", status_code=303)
+    return RedirectResponse(back, status_code=303)
 
 
 @page.router.get("/api/audio/spotify/playlists/{playlist_id}", dependencies=guarded)

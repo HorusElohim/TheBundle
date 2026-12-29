@@ -47,8 +47,10 @@ from bundle.core.data import Data, Field
 from ..analysis import AnalysisError
 from ..jobs import now
 from . import coach, grid, keys, waves
+from .listenbrainz import ListenBrainz
 from .model import SONG_S, Analysis, Collection, Cue, Track
 from .placing import Placing
+from .radio import Mix, Radio, key_of
 from .rekordbox import RekordboxUnavailable, library_xml, read_analysis, read_collection, read_wave, stamp
 from .spotify import Spotify, SpotifyError
 from .styles import BY_ID
@@ -135,7 +137,7 @@ class Attempt(Data):
 class AudioStore:
     """What the audio section keeps: one SQLite table each, the typed record as JSON."""
 
-    TABLES = ("sheets", "edits", "attempts", "heard", "sounds", "artists", "choices")
+    TABLES = ("sheets", "edits", "attempts", "heard", "sounds", "artists", "choices", "identities", "company")
 
     def __init__(self, path: Path) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -164,10 +166,13 @@ class AudioStore:
 
 
 class AudioService:
-    def __init__(self, rekordbox: Path, data: Path, music: Path, spotify: Spotify, artists_url: str) -> None:
+    def __init__(
+        self, rekordbox: Path, data: Path, music: Path, spotify: Spotify, artists_url: str, listenbrainz: ListenBrainz
+    ) -> None:
         self.rekordbox, self.data, self.music, self.spotify = rekordbox, data, music, spotify
         self._store = AudioStore(data / "audio.sqlite3")
         self.placing = Placing(self._store, data, artists_url)
+        self.radio = Radio(self._store, spotify, listenbrainz)
         self._sheets = {sheet.track: sheet for sheet in map(CueSheet.model_validate_json, self._store.records("sheets"))}
         self._edits = {edit.id: edit for edit in map(Edit.model_validate_json, self._store.records("edits"))}
         self._heard = {heard.id: heard for heard in map(Heard.model_validate_json, self._store.records("heard"))}
@@ -184,12 +189,20 @@ class AudioService:
         data = settings.data_dir / "audio"
         urls = (settings.spotify_api_url, settings.spotify_accounts_url, settings.spotify_titles_url)
         spotify = Spotify(data / "spotify.json", *urls)
-        return cls(settings.rekordbox_dir, data, settings.music_dir, spotify, settings.musicbrainz_url)
+        return cls(
+            settings.rekordbox_dir,
+            data,
+            settings.music_dir,
+            spotify,
+            settings.musicbrainz_url,
+            ListenBrainz(settings.listenbrainz_url),
+        )
 
     def close(self) -> None:
         if self._listener is not None:
             self._listener.cancel()
         self.placing.close()
+        self.radio.close()
         self._store.close()
 
     # The library
@@ -250,6 +263,7 @@ class AudioService:
                 "problem": self.spotify.problem,
                 "client_id": self.spotify.account.client_id,
                 "reads_playlists": self.spotify.reads_playlists,
+                "makes_playlists": self.spotify.makes_playlists,
                 "playlists": [playlist.model_dump() for playlist in self.spotify.account.playlists],
             },
             "tracks": views,
@@ -283,6 +297,52 @@ class AudioService:
         """Forget the account and all it gave, and what was looked up with it."""
         self.spotify.disconnect()
         self.placing.forget_artists()
+        self.radio.forget()
+
+    # The radio
+
+    async def _all_music(self) -> list[Track]:
+        """The library and the Liked Songs rekordbox never loaded, each song once."""
+        tracks = list((await self.tracks()).values())
+        known = {track.spotify_id for track in tracks}
+        names = self.spotify.account.names
+        liked = [
+            Track(id="", title=names[key][0], artist=names[key][1], duration_s=seconds, source="spotify", spotify_id=key)
+            for key, seconds in self.spotify.account.liked
+            if key not in known and key in names
+        ]
+        return [track for track in tracks if track.source != "edit"] + liked
+
+    async def radio_map(self) -> dict[str, Any]:
+        """The map. Once the owner has asked for it, new songs join by themselves."""
+        tracks = await self._all_music()
+        view = self.radio.view(tracks)
+        if view["started"] and not view["problem"] and view["waiting"]:
+            self.radio.learn(tracks)
+        songs = await asyncio.to_thread(lambda: {key_of(track): self.view(track) for track in tracks})
+        account = {"makes_playlists": self.spotify.makes_playlists, "problem": self.spotify.problem}
+        return {**view, "learning": self.radio.learning, "songs": songs, "spotify": account}
+
+    async def learn_radio(self) -> None:
+        self.radio.learn(await self._all_music())
+
+    async def mix(self, seeds: list[str], new: float, count: int, first: str | None) -> Mix:
+        try:
+            return await self.radio.mix(await self._all_music(), seeds, new, count, first)
+        except SpotifyError as error:
+            raise AudioConflict(str(error)) from error
+        except httpx.HTTPError as error:
+            raise AudioConflict("The radio got no answer. Try again in a moment.") from error
+
+    async def make_playlist(self, name: str, tracks: list[str]) -> str:
+        try:
+            return await self.spotify.make_playlist(name, tracks)
+        except SpotifyError as error:
+            raise AudioConflict(str(error)) from error
+        except httpx.HTTPError as error:
+            raise AudioConflict(
+                "Spotify did not answer. Look in Spotify whether the playlist is there, then try again."
+            ) from error
 
     # The style tree
 
