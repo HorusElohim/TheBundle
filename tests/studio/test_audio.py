@@ -92,8 +92,7 @@ def write_kicks(file: Path, late_s: float) -> None:
         out.writeframes((sound * 32000).astype("<i2").tobytes())
 
 
-@pytest.fixture
-def library(tmp_path) -> Path:
+def make_library(tmp_path: Path, unanalysed: bool = False) -> Path:
     """A rekordbox folder: `kicks` (a file with phrases), `cued` (with the owner's cue), `gone` (deleted), and a Spotify
     track whose name rekordbox encrypted; one recorded set."""
     from pyrekordbox.masterdb import models as m
@@ -111,6 +110,10 @@ def library(tmp_path) -> Path:
             column.nullable = not column.primary_key
     m.Base.metadata.create_all(engine)
     start = datetime(2026, 12, 27, 22, 0)
+
+    # A song imported in rekordbox and not analysed there: no tempo, no key, no analysis files.
+    write_kicks(tmp_path / "new.wav", late_s=0.13)
+    new = m.DjmdContent(ID="new", Title="New", FolderPath=str(tmp_path / "new.wav"), BPM=0, Length=128)
 
     def content(key: str, title: str, path: str, bpm: float, scale: str, **more) -> m.DjmdContent:
         write_analysis(folder / "share" / "ANLZ" / key / "ANLZ0000.DAT", PHRASES)
@@ -133,6 +136,8 @@ def library(tmp_path) -> Path:
                 content("stream", ENCRYPTED, f"spotify:track:{SPOTIFY_ID}", 60, "8A"),
             ]
         )
+        if unanalysed:
+            session.add(new)
         session.add(m.DjmdCue(ID="1", ContentID="cued", InMsec=1000, OutMsec=-1, Kind=5, Comment="Mine"))
         session.add(m.DjmdCue(ID="2", ContentID="kicks", InMsec=9000, OutMsec=-1, Kind=1, rb_local_deleted=1))
         session.add(m.DjmdHistory(ID="h", Name="HISTORY 2026-12-27", Attribute=0))
@@ -142,6 +147,11 @@ def library(tmp_path) -> Path:
         session.commit()
     engine.dispose()
     return folder
+
+
+@pytest.fixture
+def library(tmp_path) -> Path:
+    return make_library(tmp_path)
 
 
 def studio(tmp_path: Path, **settings) -> TestClient:
@@ -433,3 +443,26 @@ def test_a_sign_in_from_before_playlists_keeps_the_names_and_asks_to_allow_them(
         after = app.get("/api/audio").json()["spotify"]
     assert (before["connected"], before["reads_playlists"], before["playlists"], before["problem"]) == (True, False, [], None)
     assert after["reads_playlists"] and [playlist["name"] for playlist in after["playlists"]] == ["Liked Songs", "Party"]
+
+
+@needs_ffmpeg
+def test_a_song_rekordbox_has_not_analysed_gets_its_beat_from_studio(tmp_path):
+    make_library(tmp_path, unanalysed=True)
+    with studio(tmp_path) as app:
+        first = app.get("/api/audio").json()
+        song = app.get("/api/audio/tracks/new").json()  # a deck loads it: heard now, whatever waits before it
+        sound = app.get("/api/audio/tracks/new/sound")
+        drawn = app.get("/api/audio/tracks/new/wave").content
+        after = app.get("/api/audio").json()
+        app.put("/api/audio/tracks/new/cues", json={"cues": [{"t": 16.0, "hot": 0}]})
+        exported = ET.parse(app.post("/api/audio/export").json()["path"]).getroot()
+    assert first["listening"] == 1 and after["listening"] == 0
+    assert (song["bpm"], song["estimated"], song["available"], sound.status_code) == (BPM, True, True, 200)
+    beats = np.array(song["analysis"]["beats"])
+    kicks = np.arange(1, 250) * 60 / BPM + 0.13
+    assert np.abs(beats[None] - kicks[:, None]).min(axis=1).max() < 0.015  # on the kicks, all the way through
+    assert len(drawn) == 3 * 150 * round((BEATS * 60 / BPM + 1) * 2) // 2
+    track = exported.find(".//TRACK[@TrackID='new']")
+    assert track.find("TEMPO") is None and track.get("AverageBpm") is None  # rekordbox makes its own grid
+    with studio(tmp_path) as app:  # kept across a restart
+        assert app.get("/api/audio").json()["listening"] == 0

@@ -92,6 +92,7 @@ async def track_page(request: Request, service: Service, track_id: str) -> HTMLR
 async def overview(service: Service, background: BackgroundTasks):
     """The library with what is connected; names still missing are asked of Spotify after this answer."""
     background.add_task(service.learn_names)
+    service.start_hearing()
     return await service.overview()
 
 
@@ -103,7 +104,9 @@ async def track(service: Service, track_id: str):
 @page.router.get("/api/audio/tracks/{track_id}/wave", dependencies=guarded)
 async def wave(service: Service, track_id: str) -> Response:
     """The waveform: 150 columns a second, three bytes each (low, mid and high band)."""
-    return Response(service.wave(await service.track(track_id)), media_type="application/octet-stream")
+    track = await service.track(track_id)
+    await service.hear(track)
+    return Response(service.wave(track), media_type="application/octet-stream")
 
 
 @page.router.get("/api/audio/tracks/{track_id}/sound", dependencies=guarded)

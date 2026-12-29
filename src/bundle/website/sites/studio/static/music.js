@@ -11,6 +11,7 @@ let shown = PAGE;
 let filter = "all";
 let playlist = null; // the open Spotify playlist's tracks, in its order
 let waits = 0;
+let listening;
 
 const FILTERS = {
   all: () => true,
@@ -30,7 +31,7 @@ const SORTS = {
 const note = (track) => {
   if (track.source === "spotify") return track.id ? "" : "Not in rekordbox yet ·";
   const cues = track.cues ? plural(track.cues, "cue") : "No cues";
-  if (track.available) return cues;
+  if (track.available) return track.estimated && track.bpm ? `${cues} · tempo found by Studio` : cues;
   return `${cues} · ${track.drive ? `on ${track.drive}` : "file not found"}`;
 };
 
@@ -95,7 +96,9 @@ async function load() {
   tracks = library.tracks;
   part("problem").hidden = library.rekordbox.connected;
   part("problem").textContent = library.rekordbox.connected ? "" : `${library.rekordbox.problem} Open Studio on the computer where you use rekordbox.`;
-  part("summary").textContent = tracks.length ? `${plural(tracks.length, "track")}, ${tracks.filter((track) => track.available).length} on this computer now` : "";
+  part("summary").textContent = tracks.length ? `${plural(tracks.length, "track")}, ${tracks.filter((track) => track.available).length} on this computer now${library.listening ? `. Finding the beat of ${plural(library.listening, "song")}…` : ""}` : "";
+  clearTimeout(listening);
+  if (library.listening) listening = setTimeout(load, 5000);
   drawPrep(library);
   drawSpotify(library.spotify);
   draw();

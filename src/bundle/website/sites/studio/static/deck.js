@@ -320,5 +320,7 @@ export function compare(booth) {
   const gap = b.part - a.part;
   const wrapped = gap - Math.round(gap);
   const steps = b.number - a.number + (Math.round(gap) === 1 ? 1 : Math.round(gap) === -1 ? -1 : 0);
-  return { lead, incoming, phaseMs: wrapped * a.ms, beatOffset: ((steps % 4) + 4) % 4, tempoPct: (incoming.bpm / lead.bpm - 1) * 100 };
+  // Studio only guesses where a bar starts, so bars are not compared for a grid it made itself.
+  const barKnown = !one.track.estimated && !two.track.estimated;
+  return { lead, incoming, phaseMs: wrapped * a.ms, barKnown, beatOffset: barKnown ? ((steps % 4) + 4) % 4 : 0, tempoPct: (incoming.bpm / lead.bpm - 1) * 100 };
 }

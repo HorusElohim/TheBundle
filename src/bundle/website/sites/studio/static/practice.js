@@ -13,6 +13,7 @@ const CHECK_S = 10;
 const PADS = "ABCDEFGH";
 const JUMPS = [-1, 1, -2, 2, -4, 4, -8, 8]; // the BEAT JUMP pads, as in rekordbox
 const SILENT = "Click anywhere on this page once to turn the sound on.";
+const SONG_S = 30; // shorter files are samples
 const HOT_CUE = 0;
 const PAD_FX = [1, 5];
 const BEAT_JUMP = 2;
@@ -159,7 +160,7 @@ inputs.set("phones_mix", { input: {}, onInput: (value) => booth.mixPhones(value)
 async function load(deck, track) {
   if (deck.playing) { say(`Deck ${deck.number} is playing. Pause it before loading another track.`, true); return; }
   const panel = panels[deck.number - 1];
-  say(`Loading ${title(track)} on deck ${deck.number}…`);
+  say(track.bpm ? `Loading ${title(track)} on deck ${deck.number}…` : `Finding the beat of ${title(track)}. The first time takes a few seconds…`);
   try {
     await deck.load(track);
     panel.name.textContent = title(track);
@@ -168,13 +169,13 @@ async function load(deck, track) {
     panel.wave.load(deck.columns, deck.track.analysis, deck.track.cues);
     drawPads(panel);
     const [slowest, fastest] = deck.wander;
-    if (!deck.beats.length) say("rekordbox has no beat grid for this track, so it cannot be compared.");
+    if (!deck.beats.length) say("No steady beat was found in this track, so it plays but cannot be compared.");
     else say(fastest - slowest > 1 ? `${title(track)} moves between ${bpm(slowest)} and ${bpm(fastest)} BPM. To learn, pick one with a steady tempo.` : "");
   } catch (error) { say(error.message, true); }
 }
 
 function drawCrate() {
-  crate = library.filter((track) => track.available && track.bpm).filter(finder(part("search").value));
+  crate = library.filter((track) => track.available && track.duration_s >= SONG_S).filter(finder(part("search").value));
   chosen = Math.min(chosen, Math.max(0, crate.length - 1));
   part("crate-empty").hidden = crate.length > 0;
   part("crate").replaceChildren(...crate.slice(0, 200).map((track, index) => {
@@ -221,10 +222,10 @@ function draw() {
   part("check").disabled = !state || Boolean(checking);
   part("phase").classList.toggle("on", Boolean(state));
   if (state) {
-    const { phaseMs, beatOffset, tempoPct, incoming } = state;
+    const { phaseMs, barKnown, beatOffset, tempoPct, incoming } = state;
     part("needle").style.left = `${50 + Math.max(-50, Math.min(50, (phaseMs / incoming.beat.ms) * 100))}%`;
     part("phase").dataset.state = Math.abs(phaseMs) < 10 ? "tight" : Math.abs(phaseMs) < 30 ? "near" : "off";
-    part("phase-text").textContent = `Deck ${incoming.number}: ${Math.abs(phaseMs) < 10 ? "on the beat" : `${Math.abs(phaseMs).toFixed(0)} ms ${phaseMs > 0 ? "ahead" : "behind"}`}, tempo ${signed(tempoPct, 2)}%, ${beatOffset ? `bar off by ${plural(beatOffset, "beat")}` : "bars together"}`;
+    part("phase-text").textContent = `Deck ${incoming.number}: ${Math.abs(phaseMs) < 10 ? "on the beat" : `${Math.abs(phaseMs).toFixed(0)} ms ${phaseMs > 0 ? "ahead" : "behind"}`}, tempo ${signed(tempoPct, 2)}%, ${!barKnown ? "count the bars by ear" : beatOffset ? `bar off by ${plural(beatOffset, "beat")}` : "bars together"}`;
   } else part("phase-text").textContent = "Play both decks to compare them";
   requestAnimationFrame(draw);
 }
@@ -370,8 +371,14 @@ part("help").addEventListener("click", ({ target }) => {
 document.addEventListener("pointerdown", () => booth.wake().then(() => { if (part("notice").textContent === SILENT) say(""); }).catch(() => {}), { once: true });
 window.addEventListener("pagehide", () => controller?.dark());
 
-library = (await api("/api/audio")).tracks;
-drawCrate();
+// Tempos that Studio is still finding arrive while the page is open.
+async function readLibrary() {
+  const { tracks, listening: waiting } = await api("/api/audio");
+  library = tracks;
+  drawCrate();
+  if (waiting) setTimeout(() => readLibrary().catch(() => {}), 5000);
+}
+await readLibrary();
 draw();
 history();
 if (await allowed()) look();

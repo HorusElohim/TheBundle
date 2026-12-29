@@ -597,6 +597,9 @@ What it stands on:
   `pyrekordbox`, and the copy is deleted. Grids, phrases and waveforms come from rekordbox's analysis files on this
   computer, so a track can be prepared while the drive with its music is unplugged. The one way back is the XML the owner
   imports; it carries the track's own details, cues and tempo so an import does not blank them.
+- **A song rekordbox has not analysed** still plays. `grid.py` finds its tempo, beats and waveform, one song after the
+  other in the background, or at once when a deck loads it. It is an estimate without key or phrases, its bars are not
+  compared in Practice, and it never goes back to rekordbox, whose own analysis takes over as soon as there is one.
 - **Heard time is not grid time.** rekordbox counts an MP3 from its first frame and a decoder from its first sound, up to
   some 25 ms apart, depending on the encoder. `waves.align` measures it per file from the attacks on the beats; decks and
   edits use the measured offset.

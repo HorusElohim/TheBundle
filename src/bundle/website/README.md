@@ -139,9 +139,7 @@ In page module (for example `sites/thebundle/pages/playground/page.py`):
 ```python
 from bundle.website.core import components
 
-COMPONENTS = (
-    components.WebSocketECCComponent(),
-)
+COMPONENTS = (components.WebSocketECCComponent(),)
 
 components.attach_routes(router, *COMPONENTS)
 ```

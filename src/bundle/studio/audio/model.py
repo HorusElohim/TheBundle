@@ -65,6 +65,7 @@ class Track(Data):
     title: str | None  # None: rekordbox keeps this name encrypted (a streaming track)
     artist: str | None = None
     bpm: float | None = None
+    estimated: bool = False  # Studio found the tempo itself: rekordbox has not analysed the file
     key: str | None = None  # as rekordbox writes it
     camelot: str | None = None
     duration_s: float = 0

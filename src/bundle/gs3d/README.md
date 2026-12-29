@@ -61,6 +61,7 @@ from pathlib import Path
 from bundle.gs3d.generators import SphereGenerator, create_generator
 from bundle.gs3d.ply import write_ply, read_ply_header
 
+
 async def main():
     # Instantiate via class
     cloud = await SphereGenerator(count=10_000, radius=1.5, seed=42).generate()
@@ -73,6 +74,7 @@ async def main():
 
     head = await read_ply_header(Path("/tmp/out.ply"))
     print(head)  # GaussianCloud(path=…, num_gaussians=…, sh_degree=…)
+
 
 asyncio.run(main())
 ```

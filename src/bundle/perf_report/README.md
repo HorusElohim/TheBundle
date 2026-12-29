@@ -93,8 +93,8 @@ storage = ProfileStorage.from_directory(
 )
 
 # Discover stored data
-versions = storage.list_versions()            # ["1.5.0", "1.5.1"]
-platforms = storage.list_platforms("1.5.0")   # ["linux-x86_64-CPython3.12.8"]
+versions = storage.list_versions()  # ["1.5.0", "1.5.1"]
+platforms = storage.list_platforms("1.5.0")  # ["linux-x86_64-CPython3.12.8"]
 
 # Read back
 meta = storage.load_meta("1.5.0", "linux-x86_64-CPython3.12.8")

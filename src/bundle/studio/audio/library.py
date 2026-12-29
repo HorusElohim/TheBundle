@@ -31,6 +31,7 @@ import os
 import random
 import re
 import sqlite3
+import statistics
 import uuid
 from collections import Counter
 from collections.abc import Iterable
@@ -45,7 +46,7 @@ from bundle.core.data import Data, Field
 
 from ..analysis import AnalysisError
 from ..jobs import now
-from . import coach, keys, waves
+from . import coach, grid, keys, waves
 from .model import Analysis, Collection, Cue, Track
 from .rekordbox import RekordboxUnavailable, library_xml, read_analysis, read_collection, read_wave, stamp
 from .spotify import Spotify, SpotifyError
@@ -56,6 +57,7 @@ if TYPE_CHECKING:
 log = logger.get_logger(__name__)
 
 MAX_EDIT_S = 20 * 60
+SONG_S = 30  # shorter files are samples, not songs
 NOT_HERE = "The file is not on this computer right now. Plug in the drive that holds it and try again."
 
 
@@ -71,6 +73,11 @@ class AudioNotFound(AudioError):
 
 class AudioConflict(AudioError):
     status = 409
+
+
+def _analysed(track: Track) -> bool:
+    """Whether rekordbox has analysed it."""
+    return track.analysis_file is not None and track.analysis_file.is_file()
 
 
 class CueSheet(Data):
@@ -104,6 +111,19 @@ class Edit(Data):
         return Track(**shared, cues=self.cues, source="edit", details=details)
 
 
+class Heard(Data):
+    """Studio's own analysis of a file rekordbox has not analysed; its waveform is the file `<id>.wave` beside the store."""
+
+    id: str
+    path: Path
+    modified_ns: int
+    analysis: Analysis
+
+    @property
+    def bpm(self) -> float | None:
+        return round(statistics.median(self.analysis.tempos), 2) if self.analysis.tempos else None
+
+
 class Attempt(Data):
     id: str
     at: datetime
@@ -112,9 +132,9 @@ class Attempt(Data):
 
 
 class AudioStore:
-    """Cue sheets, edits and practice attempts: one SQLite table each, the typed record as JSON."""
+    """Cue sheets, edits, practice attempts and heard files: one SQLite table each, the typed record as JSON."""
 
-    TABLES = ("sheets", "edits", "attempts")
+    TABLES = ("sheets", "edits", "attempts", "heard")
 
     def __init__(self, path: Path) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -148,6 +168,9 @@ class AudioService:
         self._store = AudioStore(data / "audio.sqlite3")
         self._sheets = {sheet.track: sheet for sheet in map(CueSheet.model_validate_json, self._store.records("sheets"))}
         self._edits = {edit.id: edit for edit in map(Edit.model_validate_json, self._store.records("edits"))}
+        self._heard = {heard.id: heard for heard in map(Heard.model_validate_json, self._store.records("heard"))}
+        self._unheard: set[str] = set()  # could not be decoded; not tried again until a restart
+        self._hearing, self._listener = asyncio.Lock(), None
         self._collection, self._stamp = Collection(), None
         self._phraseless: set[str] = set()  # tried by prepare_all, with nothing to suggest
         self._analyses: dict[tuple[Path, int], Analysis] = {}
@@ -162,6 +185,8 @@ class AudioService:
         return cls(settings.rekordbox_dir, data, settings.music_dir, spotify)
 
     def close(self) -> None:
+        if self._listener is not None:
+            self._listener.cancel()
         self._store.close()
 
     # The library
@@ -189,6 +214,8 @@ class AudioService:
             changes["title"], changes["artist"] = name[0], name[1] or None
         if (sheet := self._sheets.get(track.id)) is not None:
             changes["cues"] = sheet.cues
+        if track.bpm is None and (heard := self._heard.get(track.id)) is not None and heard.path == track.path:
+            changes["bpm"], changes["estimated"] = heard.bpm, True
         return track.model_copy(update=changes) if changes else track
 
     async def track(self, track_id: str) -> Track:
@@ -223,6 +250,7 @@ class AudioService:
                 "playlists": [playlist.model_dump() for playlist in self.spotify.account.playlists],
             },
             "tracks": views,
+            "listening": len(self._to_hear(tracks)),
             "to_prepare": len(self._unprepared(tracks)),
             "prepared": sum(view["prepared"] or view["source"] == "edit" for view in views),
         }
@@ -255,20 +283,21 @@ class AudioService:
         if (edit := self._edits.get(track.id)) is not None:
             return edit.analysis
         if track.analysis_file is None or not track.analysis_file.is_file():
-            return Analysis()
+            return heard.analysis if (heard := self._heard.get(track.id)) is not None else Analysis()
         key = (track.analysis_file, track.analysis_file.stat().st_mtime_ns)
         if key not in self._analyses:
             self._analyses[key] = read_analysis(track)
         return self._analyses[key]
 
     def wave(self, track: Track) -> bytes:
-        if track.id in self._edits:
+        if track.id in self._edits or (track.id in self._heard and not _analysed(track)):
             file = self.data / f"{track.id}.wave"
             return file.read_bytes() if file.is_file() else b""
         return read_wave(track)
 
     async def detail(self, track_id: str) -> dict[str, Any]:
         """Everything a track's page and a practice deck draw, but the waveform and the sound."""
+        await self.hear(await self.track(track_id))
         tracks = await self.tracks()
         track = await self.track(track_id)
         analysis = await asyncio.to_thread(self.analysis, track)
@@ -293,6 +322,7 @@ class AudioService:
     async def alignment(self, track: Track) -> waves.Alignment:
         """How far the heard beats sit from the grid, measured once per file."""
         file = self.file(track)
+        await self.hear(track)
         key = (file, file.stat().st_mtime_ns)
         if key not in self._alignments:
             beats = (await asyncio.to_thread(self.analysis, track)).beats
@@ -303,6 +333,48 @@ class AudioService:
                     log.warning("track %s not decoded: %s", track.id, error)
                     raise AudioError("This file cannot be decoded. It may be damaged.") from error
         return self._alignments[key]
+
+    # Files rekordbox has not analysed
+
+    def _to_hear(self, tracks: dict[str, Track]) -> list[Track]:
+        return [track for track in tracks.values() if self._needs_hearing(track)]
+
+    def _needs_hearing(self, track: Track) -> bool:
+        if track.source != "file" or track.duration_s < SONG_S or track.id in self._unheard or _analysed(track):
+            return False
+        if track.path is None or not track.path.is_file():
+            return False
+        heard = self._heard.get(track.id)
+        return heard is None or (heard.path, heard.modified_ns) != (track.path, track.path.stat().st_mtime_ns)
+
+    async def hear(self, track: Track) -> None:
+        """Find the beats and waveform of a file rekordbox has not analysed, once; some seconds."""
+        if not self._needs_hearing(track):
+            return
+        async with self._hearing:
+            if track.path is None or not self._needs_hearing(track):  # heard while this waited
+                return
+            modified = track.path.stat().st_mtime_ns
+            try:
+                pcm = await grid.listen(track.path)
+            except AnalysisError as error:
+                log.warning("track %s not decoded: %s", track.id, error)
+                self._unheard.add(track.id)
+                return
+            analysis, wave = await asyncio.to_thread(lambda: (grid.beat_grid(pcm), grid.waveform(pcm)))
+            (self.data / f"{track.id}.wave").write_bytes(wave)
+            heard = Heard(id=track.id, path=track.path, modified_ns=modified, analysis=analysis)
+            self._store.put("heard", [(heard.id, heard)])
+            self._heard[heard.id] = heard
+
+    def start_hearing(self) -> None:
+        """Hear every file that waits for it, one after the other, while the owner goes on."""
+        if self._listener is None or self._listener.done():
+            self._listener = asyncio.create_task(self._hear_all())
+
+    async def _hear_all(self) -> None:
+        for track in await asyncio.to_thread(self._to_hear, await self.tracks()):
+            await self.hear(track)
 
     # Preparing
 
@@ -357,7 +429,12 @@ class AudioService:
             self.music.mkdir(parents=True, exist_ok=True)
             target = self.music / "rekordbox.xml"
             partial = target.with_suffix(".partial")
-            partial.write_bytes(library_xml((track, track.cues, self.analysis(track)) for track in chosen))
+            # Studio's own grid stays here: rekordbox counts time its own way and will make its own.
+            grids = (
+                (track.model_copy(update={"bpm": None}), Analysis()) if track.estimated else (track, self.analysis(track))
+                for track in chosen
+            )
+            partial.write_bytes(library_xml((track, track.cues, analysis) for track, analysis in grids))
             os.replace(partial, target)
             return target
 

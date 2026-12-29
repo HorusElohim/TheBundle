@@ -53,26 +53,31 @@ Achieve deep, maintainable observability and error resilience across your codeba
 ```python
 from bundle.core import tracer
 
+
 # Synchronous tracing
 @tracer.Sync.decorator.call_raise
 def compute(x: int, y: int) -> int:
     return x + y
+
 
 # Asynchronous tracing (can switch paradigm by changing decorator)
 @tracer.Async.decorator.call_raise
 async def fetch_data(url: str) -> dict:
     return await some_async_op(url)
 
+
 # Paradigm switching example
 # The same function can be traced as sync or async by changing the decorator,
 # and type hints are preserved.
 
-# now must be invoke with await 
+
+# now must be invoke with await
 @tracer.Async.decorator.call_raise
 def compute(x: int, y: int) -> int:
     return x + y
 
-# now must be invoke without await 
+
+# now must be invoke without await
 @tracer.Sync.decorator.call_raise
 async def fetch_data(url: str) -> dict:
     return await some_async_op(url)
@@ -96,9 +101,11 @@ Eliminate data inconsistencies, streamline API development, and ensure data inte
 ```python
 from bundle.core import data
 
+
 class User(data.Data):
     name: str
     age: int
+
 
 user = User(name="Alice", age=30)
 print(user.json())
@@ -122,9 +129,11 @@ Enable precise tracking, auditing, and management of domain entities in large-sc
 ```python
 from bundle.core import entity
 
+
 class Product(entity.Entity):
     name: str
     price: float
+
 
 p = Product(name="Laptop", price=999.99)
 print(f"ID: {p.id}, Age: {p.age} ns")
@@ -147,6 +156,7 @@ Automate, monitor, and debug system commands with reliability and transparency, 
 **Usage:**
 ```python
 from bundle.core import process
+
 
 async def run():
     proc = process.Process()
