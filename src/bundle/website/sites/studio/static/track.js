@@ -106,6 +106,7 @@ async function open() {
   practise.href = `/audio/practice?deck1=${encodeURIComponent(track.id)}`;
   practise.hidden = !track.available;
   if (!track.available) {
+    part("play").title = "This track cannot play here; the note above says why.";
     part("notice").textContent = track.source === "spotify"
       ? "Spotify tracks play in rekordbox only. Here you see rekordbox's analysis of it."
       : `${track.drive ? `This file is on the drive ${track.drive}, which is not connected.` : "This file is no longer where rekordbox last saw it."} You can still set cues. To listen or make an edit, bring the file back.`;
@@ -138,9 +139,10 @@ scrub(part("wave"), false);
 scrub(part("overview"), true);
 wave.onresize = overview.onresize = draw;
 
-const toggle = () => (player.paused ? player.play() : player.pause());
+const toggle = () => (player.paused ? player.play().catch(() => {}) : player.pause()); // a refusal shows as the player's error
 part("play").addEventListener("click", toggle);
 player.addEventListener("play", () => { part("play").textContent = "Pause"; draw(); });
+player.addEventListener("error", () => { status(part("notice"), "This browser could not play the file. Open Studio in Chrome.", true); });
 player.addEventListener("pause", () => { part("play").textContent = "Play"; });
 document.addEventListener("keydown", (event) => {
   if (event.target.closest("input, button, a, select, textarea") || event.metaKey || event.ctrlKey) return;

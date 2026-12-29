@@ -74,7 +74,7 @@ export async function connect(devices, onChange) {
   if (!window.isSecureContext) throw new Error("A browser only opens devices on this computer's own address. Open Studio at http://127.0.0.1 on the computer the controller is plugged into.");
   if (!navigator.requestMIDIAccess) throw new Error("This browser cannot talk to controllers. Open Studio in Chrome or Edge.");
   let access;
-  try { access = await navigator.requestMIDIAccess(); } catch { throw new Error("The browser was not allowed to use MIDI. Allow it from the icon beside the address, then connect again."); }
+  try { access = await navigator.requestMIDIAccess(); } catch { throw new Error(`This browser refused MIDI. In Chrome, allow it from the icon beside the address and connect again. A browser inside another app, such as VS Code, cannot allow it: open ${location.origin} in Chrome.`); }
   const controllers = new Map(devices.map((device) => [device.id, new Controller(device)]));
   const look = () => {
     for (const controller of controllers.values()) {

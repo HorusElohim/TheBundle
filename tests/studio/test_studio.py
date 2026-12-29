@@ -38,6 +38,7 @@ from starlette.responses import JSONResponse, Response
 from starlette.routing import Route, WebSocketRoute
 from starlette.websockets import WebSocket, WebSocketDisconnect
 
+from bundle.core import logger, tracer
 from bundle.studio import StudioSettings
 from bundle.studio.telemetry import GPU_FIELDS, parse_gpu_line
 from bundle.website import cli as website_cli
@@ -120,6 +121,15 @@ def test_failing_gpu_command_is_reported_unavailable_without_values():
     with client(gpu_command=failing) as app, app.websocket_connect("/ws/telemetry") as socket:
         snapshot = receive_until(socket, lambda s: s["worker"]["status"] == "unavailable")
     assert snapshot["worker"]["gpus"] == []
+
+
+def test_a_computer_without_an_nvidia_gpu_is_told_once_and_quietly(caplog, monkeypatch):
+    monkeypatch.setattr(tracer, "DEFAULT_LOG_EXC_LEVEL", logger.Level.ERROR)  # as shipped; the tests' own setup hides it
+    with client(gpu_command=("no-such-nvidia-smi",)) as app, app.websocket_connect("/ws/telemetry") as socket:
+        receive_until(socket, lambda s: s["worker"]["status"] == "unavailable")
+        app.portal.call(asyncio.sleep, 2.5)  # past the first retry
+    told = [record for record in caplog.records if "no-such-nvidia-smi" in record.getMessage()]
+    assert [record.levelname for record in told] == ["WARNING"]
 
 
 def test_websocket_refuses_other_origins():

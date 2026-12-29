@@ -24,6 +24,7 @@ from __future__ import annotations
 import asyncio
 import http.client
 import json
+import shutil
 import subprocess
 from collections import deque
 from collections.abc import Callable
@@ -66,6 +67,8 @@ class GPUStream(ProcessStream):
 
 async def _stream_once(command: Command, publish: Publish, on_online: Callable[[], None]) -> str:
     """Run one nvidia-smi stream until it ends and return why it ended."""
+    if shutil.which(command[0]) is None:  # a computer without an NVIDIA GPU, such as a Mac: normal, not an error
+        return f"{command[0]} is not installed"
     gpus: dict[int, GPUSample] = {}
 
     def on_sample(sample: GPUSample) -> None:

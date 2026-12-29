@@ -11,6 +11,7 @@ const VIEW_S = 8;
 const CHECK_S = 10;
 const PADS = "ABCDEFGH";
 const JUMPS = [-1, 1, -2, 2, -4, 4, -8, 8]; // the BEAT JUMP pads, as in rekordbox
+const SILENT = "Click anywhere on this page once to turn the sound on.";
 const HOT_CUE = 0;
 const BEAT_JUMP = 2;
 const CHANNEL = [["trim", "Trim"], ["high", "High"], ["mid", "Mid"], ["low", "Low"], ["filter", "Filter"], ["volume", "Volume"]];
@@ -56,7 +57,7 @@ const panels = booth.decks.map((deck) => {
   const mark = element("span", { className: "platter-mark" });
   const platter = element("div", { className: "platter", ariaHidden: "true" }, [mark, element("span", { className: "platter-hub", textContent: deck.number })]);
   const cue = element("button", { type: "button", className: "round cue", textContent: "Cue" });
-  const play = element("button", { type: "button", className: "round play", textContent: "Play", onclick: () => act(() => deck.toggle()) });
+  const play = element("button", { type: "button", className: "round play", textContent: "Play", onclick: () => press(deck) });
   cue.addEventListener("pointerdown", () => act(() => deck.cueDown()));
   for (const end of ["pointerup", "pointerleave"]) cue.addEventListener(end, () => deck.cueUp());
   cue.addEventListener("keydown", (event) => { if ((event.key === " " || event.key === "Enter") && !event.repeat) act(() => deck.cueDown()); });
@@ -77,6 +78,12 @@ const panels = booth.decks.map((deck) => {
 function act(work) {
   booth.wake().catch(() => {});
   work();
+}
+
+// PLAY on an empty deck says what is missing.
+function press(deck) {
+  if (deck.buffer) act(() => deck.toggle());
+  else say(crate.length ? `Deck ${deck.number} is empty. Load a track on it from the list below.` : "No track is on this computer right now. Plug in the drive that holds your music and reload.", true);
 }
 
 function drawPads({ deck, pads }) {
@@ -255,7 +262,7 @@ function control({ detail }) {
   if (action === "jog" && delta) { deck.jog(role === "search" ? delta * 8 : delta); return; }
   if (action === "cue" && !shift) { act(() => (on ? deck.cueDown() : deck.cueUp())); return; }
   if (!on) return;
-  if (action === "play" && !shift) act(() => deck.toggle());
+  if (action === "play" && !shift) press(deck);
   else if (action === "cue") deck.seek(0);
   else if (action === "loop_4") deck.toggleLoop();
   else if (action === "phones" && !shift) phones(deck);
@@ -268,7 +275,7 @@ function control({ detail }) {
     if (mode === HOT_CUE && cue) act(() => deck.jumpTo(cue));
     if (mode === BEAT_JUMP) deck.jumpBeats(JUMPS[index]);
   }
-  if (!booth.running) say("Click anywhere on this page once to turn the sound on.");
+  if (!booth.running) say(SILENT);
 }
 
 const listening = new Set();
@@ -295,7 +302,7 @@ part("help").addEventListener("click", ({ target }) => {
   page.classList.toggle("ears", target.value === "ears");
   for (const button of part("help").children) button.setAttribute("aria-pressed", String(button === target));
 });
-document.addEventListener("pointerdown", () => booth.wake().then(() => say("")).catch(() => {}), { once: true });
+document.addEventListener("pointerdown", () => booth.wake().then(() => { if (part("notice").textContent === SILENT) say(""); }).catch(() => {}), { once: true });
 window.addEventListener("pagehide", () => controller?.dark());
 
 library = (await api("/api/audio")).tracks;
