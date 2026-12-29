@@ -22,7 +22,8 @@ let song = null; // a song's id
 let shown = PAGE;
 const drawn = new Map(); // song id: its leaf
 
-const BASIS = { owner: "You placed it", title: "Its title says so", sound: "Studio heard it", artists: "From its artists' genres on MusicBrainz" };
+const BASIS = { owner: "You placed it", folder: "From the folder you keep it in", title: "Its title says so", release: "Its releases are filed so on Discogs", sound: "Studio heard it", artists: "What its artist usually makes", guess: "A guess: most of your songs at this tempo are" };
+const UNSURE = new Set(["artists", "guess"]);
 const styleOf = (id) => tree.nodes.get(id);
 const within = (id) => (leaf) => leaf.style === id || styleOf(leaf.style).family === id;
 const songsOf = (id) => tree.leaves.filter(within(id)).map((leaf) => library.get(leaf.id)).filter(Boolean);
@@ -54,7 +55,8 @@ function draw() {
     const leaf = drawn.get(id);
     leaf.dataset.song = id;
     leaf.dataset.family = styleOf(style).family;
-    leaf.classList.toggle("ring", place.basis === "artists");
+    leaf.classList.toggle("ring", UNSURE.has(place.basis));
+    leaf.classList.toggle("guess", place.basis === "guess");
     leaf.style.transform = `translate(${x}px, ${y}px)`;
   }
   mark();
@@ -192,7 +194,7 @@ function drawBranch() {
 }
 
 function drawUnplaced() {
-  const songs = found.songs.filter((id) => !found.places[id]).map((id) => library.get(id)).filter((track) => track && !track.drive).sort((a, b) => b.plays - a.plays);
+  const songs = found.songs.filter((id) => !found.places[id]).map((id) => library.get(id)).filter(Boolean).sort((a, b) => b.plays - a.plays);
   part("unplaced").hidden = !songs.length || found.growing || !found.grown;
   page.querySelector("#unplaced-title").textContent = `${plural(songs.length, "song")} without a place`;
   part("unplaced-tracks").replaceChildren(...songs.slice(0, shown).map((track) => { const row = trackRow(track); row.querySelector(".track-note").replaceChildren(picker(track)); return row; }));
@@ -200,10 +202,10 @@ function drawUnplaced() {
 }
 
 function summary() {
-  const { files, artists } = found.waiting;
+  const { names, files, artists } = found.waiting;
   const parts = [`${tree.leaves.length} of ${plural(found.songs.length, "song")} on the tree`];
-  if (found.growing) parts.push([files && `listening to ${plural(files, "more song")}`, artists && `looking up ${plural(artists, "artist")}`].filter(Boolean).join(", ") || "finishing");
-  for (const [drive, count] of Object.entries(found.away)) parts.push(`${count} wait for the drive ${drive}`);
+  if (found.growing) parts.push([names && `finding the names of ${plural(names, "file")}`, files && `listening to ${plural(files, "more song")}`, artists && `looking up ${plural(artists, "artist")}`].filter(Boolean).join(", ") || "finishing");
+  for (const [drive, count] of Object.entries(found.away)) parts.push(`${count} more to hear once the drive ${drive} is plugged in`);
   part("summary").textContent = parts.join(" · ");
 }
 

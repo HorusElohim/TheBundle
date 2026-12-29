@@ -614,10 +614,17 @@ What it stands on:
   titles and artists' names are sent. A score counts by what it is to both artists, so superstars are not close to
   everybody. New songs are searches in the owner's Spotify, by artists close to the chosen ones. `map.js` places the
   artists: the same library always gives the same map.
-- **The style tree** (`styles.py`) places a song by the owner's choice, its title, its sound or its artists' genres, in
-  that order, and leaves it off without any of them. `listen.py` hears the style with the Music Technology Group's
-  Discogs-EffNet model, downloaded when the owner grows the tree: its weights are for **non-commercial use only**
-  (CC BY-NC-SA 4.0). `artists.py` sends artists' names, nothing else, to MusicBrainz. Spotify's music is never analysed.
+- **The style tree** (`styles.py`) places a song by the first that knows: the owner's choice, the folder it is kept in, its
+  title, the releases it is on (Discogs), its sound, what its artist usually makes. A folder that names a family only is
+  refined by the others. What is left gets the usual style of the owner's songs at its tempo, drawn as the guess it is.
+- **Names** (`names.py`): a file whose artist is only in its file name gets both back from YouTube, by the video id in the
+  name, or from Deezer, when title, artist and length all agree. rekordbox and the files stay as they are.
+- **Discogs** (`discogs.py`) gives its database away each month (CC0, 11 GB). `python -m bundle.studio.audio.discogs`
+  reads it while it downloads, stores nothing, and hands a running Studio the styles of its songs. Run it again after
+  adding music; until then new songs are placed by the rest.
+- **Listening for style** (`listen.py`) uses the Music Technology Group's Discogs-EffNet model, downloaded when the owner
+  grows the tree: its weights are for **non-commercial use only** (CC BY-NC-SA 4.0). `artists.py` sends artists' names,
+  nothing else, to MusicBrainz. Spotify's music is never analysed.
 - **Listening to one song** (`player.js`) uses the file, or Spotify's own player in a frame: the audio pages allow that
   one address in their policy, and none of Spotify's code runs in Studio.
 - **A device is one file** in `bundle/studio/devices/`: controls with their place, MIDI messages, light and purpose. The

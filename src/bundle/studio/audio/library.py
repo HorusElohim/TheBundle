@@ -137,7 +137,7 @@ class Attempt(Data):
 class AudioStore:
     """What the audio section keeps: one SQLite table each, the typed record as JSON."""
 
-    TABLES = ("sheets", "edits", "attempts", "heard", "sounds", "artists", "choices", "identities", "company")
+    TABLES = ("sheets", "edits", "attempts", "heard", "sounds", "artists", "choices", "identities", "company", "names", "filed")
 
     def __init__(self, path: Path) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -167,11 +167,18 @@ class AudioStore:
 
 class AudioService:
     def __init__(
-        self, rekordbox: Path, data: Path, music: Path, spotify: Spotify, artists_url: str, listenbrainz: ListenBrainz
+        self,
+        rekordbox: Path,
+        data: Path,
+        music: Path,
+        spotify: Spotify,
+        artists_url: str,
+        listenbrainz: ListenBrainz,
+        name_urls: tuple[str, str],
     ) -> None:
         self.rekordbox, self.data, self.music, self.spotify = rekordbox, data, music, spotify
         self._store = AudioStore(data / "audio.sqlite3")
-        self.placing = Placing(self._store, data, artists_url)
+        self.placing = Placing(self._store, data, artists_url, *name_urls)
         self.radio = Radio(self._store, spotify, listenbrainz)
         self._sheets = {sheet.track: sheet for sheet in map(CueSheet.model_validate_json, self._store.records("sheets"))}
         self._edits = {edit.id: edit for edit in map(Edit.model_validate_json, self._store.records("edits"))}
@@ -196,6 +203,7 @@ class AudioService:
             spotify,
             settings.musicbrainz_url,
             ListenBrainz(settings.listenbrainz_url),
+            (settings.youtube_url, settings.deezer_url),
         )
 
     def close(self) -> None:
@@ -225,7 +233,7 @@ class AudioService:
         return {track.id: self._named(track) for track in [*read.values(), *(edit.track() for edit in self._edits.values())]}
 
     def _named(self, track: Track) -> Track:
-        changes: dict[str, Any] = {}
+        changes: dict[str, Any] = dict(self.placing.named(track))
         if track.spotify_id and (name := self.spotify.account.names.get(track.spotify_id)):
             changes["title"], changes["artist"] = name[0], name[1] or None
         if (sheet := self._sheets.get(track.id)) is not None:
@@ -351,11 +359,14 @@ class AudioService:
         tracks = list((await self.tracks()).values())
         view = await asyncio.to_thread(self.placing.view, tracks)
         if view["grown"] and not view["problem"] and any(view["waiting"].values()):
-            self.placing.grow(tracks)
+            self.placing.grow(self._library)
         return {**view, "growing": self.placing.growing}
 
     async def grow_styles(self) -> None:
-        self.placing.grow(list((await self.tracks()).values()))
+        self.placing.grow(self._library)
+
+    async def _library(self) -> list[Track]:
+        return list((await self.tracks()).values())
 
     async def choose_style(self, track_id: str, style: str | None) -> None:
         await self.track(track_id)

@@ -19,9 +19,11 @@
 
 """The tree of electronic music, and where a track sits on it.
 
-A track sits where the first of these puts it: the owner, its title ("Techno Mix"), how its file sounds (`listen`), or the
-genres people gave its artists on MusicBrainz (`artists`). Artists play more than one style, so theirs count only at a
-tempo the style is played at. A track without any of them is left off the tree: Studio does not guess.
+A track sits where the first of these puts it: the owner; the folder the owner keeps it in; its title ("Techno Mix"); the
+styles its releases are filed under on Discogs (`discogs`); how its file sounds (`listen`); what its artist usually makes,
+from Discogs or MusicBrainz (`artists`). A folder often names a family only ("House"): what comes after it then says which
+kind of house. A style counts only at a tempo it is played at. What is left gets the usual style of the owner's songs at
+its tempo, marked as the guess it is.
 """
 
 from __future__ import annotations
@@ -32,7 +34,7 @@ from typing import Literal
 
 from bundle.core.data import Data, Field
 
-Basis = Literal["owner", "title", "sound", "artists"]
+Basis = Literal["owner", "folder", "title", "release", "sound", "artists", "guess"]
 SHARES = 4  # how many styles a track keeps
 FAINT = 0.25  # of its strongest style: weaker ones are left out
 SLACK_BPM = 5
@@ -72,10 +74,12 @@ TREE: list[Style] = [
             _style("Minimal Techno", 120, 132, "Few sounds, small changes, long blends.", "minimal", "microhouse"),
             _style("Deep Techno", 118, 132, "Slow-moving and hypnotic; made for long mixes.", "hypnotic techno"),
             _style("Dub Techno", 115, 130, "Chords that dissolve in echo and reverb."),
-            _style("Melodic Techno", 120, 130, "Wide synth melodies and long, emotional breaks.", "melodic house"),
+            _style("Melodic Techno", 120, 130, "Wide synth melodies and long, emotional breaks.", "melodic house", "melodic"),
             _style("Peak Time Techno", 128, 142, "Big-room drive for the middle of the night.", "future techno", "tribal"),
             _style("Acid Techno", 130, 150, "The squelching TB-303 bass line leads.", "acid", "bleep"),
-            _style("Industrial Techno", 130, 155, "Distorted, metallic and dark.", "industrial", "ebm", "rhythmic noise"),
+            _style(
+                "Industrial Techno", 130, 155, "Distorted, metallic and dark.", "industrial", "indus", "ebm", "rhythmic noise"
+            ),
             _style("Hard Techno", 143, 165, "Fast, with a loud distorted kick.", "hardgroove techno", "rave"),
             _style("Schranz", 145, 170, "Hard, looped and relentless; a German speciality."),
         ),
@@ -278,17 +282,33 @@ def _shares(strength: Mapping[str, float]) -> list[tuple[str, float]]:
     return [(style, round(value / total, 3)) for style, value in kept]
 
 
-def by_sound(heard: Mapping[str, float]) -> Place | None:
-    """`heard` is how strongly each Discogs style ("Electronic/Techno") sounds in the file."""
+def by_folder(folder: str) -> str | None:
+    """The style a folder is named after: "Techno - Melodic", "Dancing House". The most precise of its words counts."""
+    words = re.findall(r"[^\W_]+(?:&[^\W_]+)*", folder.lower())
+    spans = [" ".join(words[i:j]) for i in range(len(words)) for j in range(i + 1, len(words) + 1)]
+    found = [(BY_ID[style].parent is not None, len(span), style) for span in spans if (style := named(span))]
+    return max(found)[2] if found else None
+
+
+def inside(place: Place | None, family: str) -> Place | None:
+    """What `place` says about songs of this family only."""
+    if place is None:
+        return None
+    kept = {style: share for style, share in place.styles if style == family or BY_ID[style].parent == family}
+    return Place(styles=_shares(kept), basis=place.basis) if kept else None
+
+
+def by_discogs(strengths: Mapping[str, float], basis: Basis, bpm: float | None = None) -> Place | None:
+    """`strengths` is how much of each Discogs style ("Electronic/Techno") there is: heard in the file, or on releases."""
     strength: dict[str, float] = {}
-    for label, value in heard.items():
+    for label, value in strengths.items():
         genre, _, name = label.partition("/")
         if genre.startswith("Funk"):  # "Funk / Soul" holds the separator itself
             genre = "Funk / Soul"
         style = named(name) if genre == "Electronic" else _GENRES.get(genre, "more")
-        if style is not None:
+        if style is not None and fits(BY_ID[style], bpm):
             strength[style] = max(strength.get(style, 0.0), value)
-    return Place(styles=_shares(strength), basis="sound") if strength and max(strength.values()) > 0 else None
+    return Place(styles=_shares(strength), basis=basis) if strength and max(strength.values()) > 0 else None
 
 
 def by_title(title: str) -> Place | None:

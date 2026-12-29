@@ -31,6 +31,7 @@ import struct
 import time
 import wave
 import xml.etree.ElementTree as ET
+import zlib
 from datetime import datetime, timedelta
 from pathlib import Path
 from threading import Thread
@@ -45,7 +46,7 @@ from starlette.responses import JSONResponse
 from starlette.routing import Route
 
 from bundle.studio import StudioSettings
-from bundle.studio.audio import artists, listen, placing, styles
+from bundle.studio.audio import artists, discogs, listen, names, placing, styles
 from bundle.studio.audio.coach import Check, PhaseSample, grade
 from bundle.studio.audio.listenbrainz import Neighbour
 from bundle.studio.audio.model import Track
@@ -165,6 +166,7 @@ def studio(tmp_path: Path, **settings) -> TestClient:
     own = {"data_dir": tmp_path / "studio", "music_dir": tmp_path / "music", "rekordbox_dir": tmp_path / "rekordbox"}
     nowhere = "http://127.0.0.1:9"  # nothing answers there
     settings = {"spotify_titles_url": nowhere, "musicbrainz_url": nowhere, "listenbrainz_url": nowhere, **settings}
+    settings = {"youtube_url": nowhere, "deezer_url": nowhere, **settings}
     settings = StudioSettings(gpu_command=("true",), comfy_port=9, workflow_seeds=None, **own, **settings)
     return TestClient(create_app(site_manifest(settings)), base_url="http://127.0.0.1:8100")
 
@@ -349,6 +351,9 @@ class FakeSpotify:
             Route("/oembed", self._title),
             Route("/artist", self._artist),
             Route("/v1/search", self._search),
+            Route("/video", self._video),
+            Route("/deezer/search", self._catalogue),
+            Route("/deezer/album/{id}", self._album),
             Route("/v1/me/playlists", self._make, methods=["POST"]),
             Route("/v1/playlists/made/items", self._fill, methods=["POST"]),
             Route("/acr-lookup/json", self._who, methods=["POST"]),
@@ -414,6 +419,32 @@ class FakeSpotify:
         by = [{"name": artist}]
         found = [{"id": k, "name": n, "duration_ms": 200_000, "artists": by} for k, n in zip(ids, names, strict=True)]
         return JSONResponse({"tracks": {"items": [*found, None]}})
+
+    async def _video(self, request) -> JSONResponse:
+        """YouTube: one video of an artist's own channel, one of a label's, the others gone."""
+        key = request.query_params["url"][-11:]
+        found = {"abcdefghijk": ("Donna", "Wrong Assessment - Topic"), "label-video": ("Kr!z - Nautilus", "Some label")}
+        if key not in found:
+            return JSONResponse({}, status_code=404)
+        return JSONResponse({"title": found[key][0], "author_name": found[key][1]})
+
+    async def _catalogue(self, request) -> JSONResponse:
+        """Deezer: too busy at first, then every song it has, whatever was asked."""
+        if self.busy:
+            self.busy = False
+            return JSONResponse({"error": {"code": 4}})
+        songs = [("Dance Machine (Extended)", "Adam Sellouk", 191, 1), ("Dance Machine", "Somebody Else", 191, 1)]
+        songs += [
+            ("Modularity", "Cignol", 455, 1),
+            ("Transcendence", "Sylosis", 269, 2),
+            ("Ten", "One", 60, 1),
+            ("Ten", "Two", 60, 1),
+        ]
+        data = [{"title": t, "artist": {"name": a}, "duration": s, "album": {"id": album}} for t, a, s, album in songs]
+        return JSONResponse({"data": data})
+
+    async def _album(self, request) -> JSONResponse:
+        return JSONResponse({"genre_id": {"1": 106, "2": 464}[request.path_params["id"]]})
 
     async def _make(self, request) -> JSONResponse:
         self.made.append(await request.json())
@@ -563,10 +594,97 @@ def test_a_namesake_does_not_decide_the_style():
 
 
 def test_the_sound_of_a_file_gives_its_styles_as_shares():
-    place = styles.by_sound(
-        {"Electronic/Dub Techno": 0.6, "Electronic/Techno": 0.3, "Funk / Soul/Disco": 0.3, "Pop/K-pop": 0.01}
-    )
+    heard = {"Electronic/Dub Techno": 0.6, "Electronic/Techno": 0.3, "Funk / Soul/Disco": 0.3, "Pop/K-pop": 0.01}
+    place = styles.by_discogs(heard, "sound")
     assert place.styles == [("dub-techno", 0.5), ("techno", 0.25), ("soul-funk", 0.25)]
+
+
+def test_a_file_is_named_only_by_what_proves_it(spotify, monkeypatch):
+    monkeypatch.setattr(names, "PAUSE_S", 0)
+    files = {
+        "Donna [abcdefghijk]": 368,
+        "Kr!z - Nautilus [TOKEN112] [label-video]": 323,
+        "Dance Machine Adam Sellouk": 191,
+        "Dance Machine Adam Sellouk NA": 300,  # another length: another song
+        "Sciahri \u2014 Moonwake [MR048] NA": 319,
+        "Modularity": 455,
+        "Transcendence": 269,  # as long as a metal song of that name
+        "Ten": 60,  # two artists have one
+    }
+    tracks = [Track(id=name, title=name, path=Path(f"/x/{name}.m4a"), duration_s=length) for name, length in files.items()]
+
+    async def look_up() -> dict:
+        return {found.id: found async for found in names.find(tracks, spotify.url + "/video", spotify.url + "/deezer")}
+
+    found = {key: (name.title, name.artist, name.basis) for key, name in asyncio.run(look_up()).items()}
+    assert list(map(found.get, files)) == [
+        ("Donna", "Wrong Assessment", "youtube"),
+        ("Nautilus", "Kr!z", "file"),
+        ("Dance Machine (Extended)", "Adam Sellouk", "catalogue"),
+        ("", "", "none"),
+        ("Moonwake", "Sciahri", "file"),
+        ("Modularity", "Cignol", "length"),
+        ("", "", "none"),
+        ("", "", "none"),
+    ]
+
+
+def test_the_owners_folder_gives_the_family_and_the_others_the_kind():
+    folders = ("Techno - Melodic", "Dancing House", "Techno - Steel Factory", "Indus Berlin Steel", "Heavy", "Fresh_4")
+    assert [styles.by_folder(name) for name in folders] == [
+        "melodic-techno",
+        "house",
+        "techno",
+        "industrial-techno",
+        None,
+        None,
+    ]
+    said = styles.by_discogs({"Electronic/Techno": 3, "Electronic/Tech House": 1}, "release")
+    assert styles.inside(said, "house").styles == [("tech-house", 1.0)] and styles.inside(said, "trance") is None
+
+
+RELEASES = """<releases><release id="1" status="Accepted"><artists><artist><id>1</id><name>Boston 168</name></artist></artists>
+<title>Oblivion</title><labels><label name="Odd Even" catno="ODDEVEN004" id="9"/></labels><extraartists><artist>
+<name>Kicks Master</name></artist></extraartists><genres><genre>Electronic</genre></genres><styles><style>Acid</style>
+<style>Techno</style></styles><tracklist><track><position>A</position><title>Oblivion (Original Mix)</title></track>
+<track><position>B</position><title>Red &amp; Blue (Somebody Remix)</title></track></tracklist></release>
+<release id="2" status="Accepted"><artists><artist><id>194</id><name>Various</name></artist></artists><title>Sampler</title>
+<genres><genre>Rock</genre></genres><styles><style>Punk</style></styles><tracklist><track><title>Oblivion</title><artists>
+<artist><id>7</id><name>Nobody (2)</name></artist></artists></track></tracklist></release></releases>"""
+
+
+def test_discogs_files_a_song_by_its_releases_and_never_a_remix_by_the_original():
+    songs = {
+        "same": ("Oblivion", "Boston 168, Guest"),
+        "original": ("Red & Blue", "Boston 168"),
+        "remix": ("Red & Blue (Somebody Remix)", "Boston 168"),
+        "other": ("Oblivion", "Nobody"),
+    }
+    packed = zlib.compress(RELEASES.encode(), wbits=31)
+    search = discogs.Search(songs)
+    chunks = discogs.whole_releases(packed[at : at + 50] for at in range(0, len(packed), 50))
+    found = {filed.id: filed for filed in search.filed(search.read(discogs.releases(chunk.decode())) for chunk in chunks)}
+    acid = {"Electronic/Acid": 1, "Electronic/Techno": 1}
+    assert found["same"].styles == found["remix"].styles == found["original"].artist == acid
+    assert found["original"].styles == {} and found["other"].styles == {"Rock/Punk": 1} and found["other"].artist == {}
+
+
+def test_what_discogs_says_places_a_song_until_it_gets_another_name(tmp_path, library):
+    kicks = {"id": "kicks", "song": ["Kicks & co", "The Artist"], "styles": {"Electronic/House": 2}, "artist": {}}
+    renamed = {"id": "cued", "song": ["Cued", "Another name"], "styles": {"Electronic/House": 2}, "artist": {}}
+    with studio(tmp_path) as app:
+        assert app.put("/api/audio/filed", json=[kicks, renamed]).status_code == 204
+        assert app.put("/api/audio/filed", json=[kicks], headers={"Origin": "http://evil"}).status_code == 403
+        places = app.get("/api/audio/styles").json()["places"]
+    assert places == {"kicks": {"styles": [["house", 1.0]], "basis": "release"}}
+
+
+def test_a_song_nothing_is_known_about_gets_a_guess_from_its_tempo():
+    placed = [Track(id=str(n), title="x", bpm=150 + n / 10, duration_s=200) for n in range(5)]
+    places = {track.id: styles.Place(styles=[("hard-techno", 1.0)], basis="release") for track in placed}
+    lost = [Track(id=name, title=name, bpm=tempo, duration_s=200) for name, tempo in (("near", 151), ("far", 100))]
+    found = placing.guess(lost, placed, places)
+    assert {key: (place.styles, place.basis) for key, place in found.items()} == {"near": ([("hard-techno", 1.0)], "guess")}
 
 
 @needs_ffmpeg

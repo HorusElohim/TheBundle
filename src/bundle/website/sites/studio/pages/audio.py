@@ -25,13 +25,14 @@ A request names a track by its id in the library; the file it stands for is neve
 from typing import Annotated
 
 import httpx
-from fastapi import BackgroundTasks, Depends, Request
+from fastapi import BackgroundTasks, Body, Depends, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
 from starlette.requests import HTTPConnection
 
 from bundle.core.data import Data, Field
 from bundle.studio.audio import AudioError, AudioService, Cue
 from bundle.studio.audio.coach import Check
+from bundle.studio.audio.discogs import Filed
 from bundle.studio.audio.spotify import Page, SpotifyError
 from bundle.studio.audio.waves import Block
 from bundle.website.core.security import SELF_ONLY_CSP
@@ -219,6 +220,12 @@ async def grow_styles(service: Service):
     listening model and sends artists' names to MusicBrainz."""
     await service.grow_styles()
     return await service.styles()
+
+
+@page.router.put("/api/audio/filed", status_code=204, dependencies=guarded)
+async def file_songs(service: Service, body: Annotated[list[Filed], Body(max_length=50_000)]) -> None:
+    """How Discogs files the songs, from the program that reads its database (`bundle.studio.audio.discogs`)."""
+    service.placing.file(body)
 
 
 @page.router.put("/api/audio/tracks/{track_id}/style", dependencies=guarded)

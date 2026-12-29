@@ -17,7 +17,8 @@
 # specific language governing permissions and limitations
 # under the License.
 
-"""Finding every track's place on the style tree: files are listened to, artists looked up, and the owner has the last word.
+"""Finding every track's place on the style tree: files are named and listened to, artists looked up, and the owner has the
+last word.
 
 What was heard and learned is kept, so each file and each artist costs its time once.
 """
@@ -26,6 +27,7 @@ from __future__ import annotations
 
 import asyncio
 from collections import Counter
+from collections.abc import Awaitable, Callable, Iterator
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -35,9 +37,10 @@ from bundle.core import logger
 from bundle.core.data import Data
 
 from ..analysis import AnalysisError
-from . import artists, listen, waves
+from . import artists, listen, names, waves
+from .discogs import Filed
 from .model import SONG_S, Track
-from .styles import BY_ID, TREE, Place, by_artists, by_sound, by_title
+from .styles import BY_ID, TREE, Place, by_artists, by_discogs, by_folder, by_title, inside
 
 if TYPE_CHECKING:
     from .library import AudioStore
@@ -45,6 +48,8 @@ if TYPE_CHECKING:
 log = logger.get_logger(__name__)
 
 KEPT_STYLES = 12
+SAME_TEMPO = 1.03
+LIKE_IT = 5  # songs of its tempo a guess needs
 
 
 class Sound(Data):
@@ -69,8 +74,11 @@ class Choice(Data):
 
 
 class Placing:
-    def __init__(self, store: AudioStore, data: Path, artists_url: str) -> None:
+    def __init__(self, store: AudioStore, data: Path, artists_url: str, youtube_url: str, catalogue_url: str) -> None:
         self._store, self._data, self._url = store, data, artists_url
+        self._name_urls = (youtube_url, catalogue_url)
+        self._names = {name.id: name for name in map(names.Name.model_validate_json, store.records("names"))}
+        self._filed = {filed.id: filed for filed in map(Filed.model_validate_json, store.records("filed"))}
         self._sounds = {sound.id: sound for sound in map(Sound.model_validate_json, store.records("sounds"))}
         self._artists = {artist.id: artist.genres for artist in map(Artist.model_validate_json, store.records("artists"))}
         self._choices = {choice.id: choice.style for choice in map(Choice.model_validate_json, store.records("choices"))}
@@ -92,13 +100,21 @@ class Placing:
         if self._work is not None:
             self._work.cancel()
 
-    def grow(self, tracks: list[Track]) -> None:
-        """Listen to the files here and look up the artists of the rest, in the background."""
+    def grow(self, library: Callable[[], Awaitable[list[Track]]]) -> None:
+        """Name the files, listen to those here and look up the artists of the rest, in the background."""
         if not self.growing:
             self.problem = None
-            self._work = asyncio.create_task(self._grow(tracks))
+            self._work = asyncio.create_task(self._grow(library))
 
-    async def _grow(self, tracks: list[Track]) -> None:
+    async def _grow(self, library: Callable[[], Awaitable[list[Track]]]) -> None:
+        try:
+            async for name in names.find(self._to_name(await library()), *self._name_urls):
+                self._store.put("names", [(name.id, name)])
+                self._names[name.id] = name
+        except (httpx.HTTPError, KeyError, ValueError) as error:
+            log.warning("files not named: %s", type(error).__name__)
+            self.problem = "Some files could not be named: YouTube or Deezer did not answer. Try again later."
+        tracks = await library()  # with the names just found
         silent = await asyncio.to_thread(self._to_hear, tracks)
         results = await asyncio.gather(self._look_up(self._to_ask(tracks)), self._listen(silent), return_exceptions=True)
         for error in results:
@@ -145,6 +161,26 @@ class Placing:
 
         return [track for track in tracks if waits(track)]
 
+    def _to_name(self, tracks: list[Track]) -> list[Track]:
+        """The songs without an artist whose file name nobody looked up yet."""
+
+        def waits(track: Track) -> bool:
+            known = self._names.get(track.id)
+            return known is None or (track.path is not None and known.file != track.path.stem)
+
+        return [track for track in tracks if names.nameless(track) and track.duration_s >= SONG_S and waits(track)]
+
+    def named(self, track: Track) -> dict[str, str]:
+        """The title and artist found for a file rekordbox knows only by its file name."""
+        found = self._names.get(track.id)
+        known = found is not None and found.artist and names.nameless(track) and track.path and found.file == track.path.stem
+        return {"title": found.title, "artist": found.artist} if found and known else {}
+
+    def file(self, found: list[Filed]) -> None:
+        """Keep how Discogs files the songs."""
+        self._store.put("filed", [(filed.id, filed) for filed in found])
+        self._filed |= {filed.id: filed for filed in found}
+
     def _to_ask(self, tracks: list[Track]) -> list[str]:
         """The artists nobody asked about yet, of the tracks that cannot be listened to."""
         names = (name for track in tracks if track.id not in self._sounds and not track.available for name in track.artists)
@@ -153,11 +189,27 @@ class Placing:
     def place(self, track: Track) -> Place | None:
         if (style := self._choices.get(track.id)) in BY_ID:
             return Place(styles=[(style, 1.0)], basis="owner")
-        if track.title and (place := by_title(track.title)) is not None:
-            return place
-        if (sound := self._sounds.get(track.id)) is not None and (place := by_sound(sound.styles)) is not None:
-            return place
-        return by_artists([self._artists.get(name, {}) for name in track.artists], track.bpm)
+        folder = track.path.parent.name if track.path is not None and track.source == "file" else ""
+        kept_in = by_folder(folder) if artists.plain(folder) != artists.plain(track.artist or "") else None
+        said = [place for place in self._said(track) if place is not None]
+        if kept_in is None:
+            return said[0] if said else None
+        closer = next((place for one in said if (place := inside(one, kept_in)) is not None), None)
+        return Place(styles=closer.styles if closer else [(kept_in, 1.0)], basis="folder")
+
+    def _said(self, track: Track) -> Iterator[Place | None]:
+        """What everybody but the owner says about a track, the most reliable first."""
+        yield by_title(track.title or "")
+        filed = self._filed.get(track.id)
+        if filed is not None and filed.song != (track.title, track.artist):  # it has another name by now
+            filed = None
+        if filed is not None:
+            yield by_discogs(filed.styles, "release", track.bpm)
+        if (sound := self._sounds.get(track.id)) is not None:
+            yield by_discogs(sound.styles, "sound")
+        if filed is not None:
+            yield by_discogs(filed.artist, "artists", track.bpm)
+        yield by_artists([self._artists.get(name, {}) for name in track.artists], track.bpm)
 
     def choose(self, track_id: str, style: str | None) -> None:
         """The owner's word on a track; None goes back to what Studio found."""
@@ -177,14 +229,41 @@ class Placing:
         """The tree and its songs (blocking: it looks for their files)."""
         songs = [track for track in tracks if track.duration_s >= SONG_S]
         places = {track.id: place for track in songs if (place := self.place(track)) is not None}
+        places |= guess([track for track in songs if track.id not in places], [t for t in songs if t.id in places], places)
         away = Counter(track.drive for track in songs if track.drive and track.id not in places)
         return {
             "styles": [style.model_dump(mode="json") for style in TREE],
             "places": {track_id: place.model_dump(mode="json") for track_id, place in places.items()},
             "songs": [track.id for track in songs],
             "away": dict(away),  # songs that wait for their drive, by its name
-            "waiting": {"files": len(self._to_hear(songs)), "artists": len(self._to_ask(songs))},
+            "waiting": {
+                "names": len(self._to_name(songs)),
+                "files": len(self._to_hear(songs)),
+                "artists": len(self._to_ask(songs)),
+            },
             "grown": self.grown,
             "growing": self.growing,
             "problem": self.problem,
         }
+
+
+def guess(lost: list[Track], placed: list[Track], places: dict[str, Place]) -> dict[str, Place]:
+    """For songs nothing is known about: the usual style of the owner's songs from the same source at the same tempo."""
+    found: dict[str, Place] = {}
+    for track in lost:
+        votes: Counter[str] = Counter()
+        near = [
+            other
+            for other in placed
+            if other.source == track.source and other.bpm and track.bpm and _apart(other.bpm, track.bpm) <= SAME_TEMPO
+        ]
+        for other in near:
+            votes.update({places[other.id].styles[0][0]: 1})
+        if len(near) >= LIKE_IT:
+            found[track.id] = Place(styles=[(votes.most_common(1)[0][0], 1.0)], basis="guess")
+    return found
+
+
+def _apart(one: float, other: float) -> float:
+    """How far two tempos are from each other, as a factor; half and double count as the same."""
+    return min(max(one, close) / min(one, close) for close in (other, other * 2, other / 2))
