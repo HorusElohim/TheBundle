@@ -125,8 +125,8 @@ part("prepare").addEventListener("click", () => run(part("prepare"), async () =>
   status(part("prep-status"), prepared ? `Cues placed in ${plural(prepared, "track")}. Open any of them to adjust.` : "rekordbox found no phrases in the remaining tracks, so their cues are yours to set.");
 }));
 part("export").addEventListener("click", () => run(part("export"), async () => {
-  const { path, tracks: count } = await api("/api/audio/export", { method: "POST" });
-  status(part("prep-status"), `${plural(count, "track")} written.`);
+  const { path, tracks: count, drives } = await api("/api/audio/export", { method: "POST" });
+  status(part("prep-status"), [`${plural(count, "track")} written.`, ...Object.entries(drives).map(([drive, away]) => `${away} of them are on the drive ${drive}: plug it in before you load them in rekordbox.`)].join(" "));
   part("xml").textContent = path;
   part("import-steps").hidden = false;
 }));

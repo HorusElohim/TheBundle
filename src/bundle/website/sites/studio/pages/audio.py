@@ -146,8 +146,9 @@ async def prepare(service: Service):
 @page.router.post("/api/audio/export", dependencies=guarded)
 async def export(service: Service):
     """Write the prepared tracks as rekordbox XML; the owner imports it in rekordbox."""
-    path, count = await service.export()
-    return {"path": str(path), "tracks": count}
+    path, places = await service.export()
+    drives = {drive: count for drive, count in places.items() if drive}
+    return {"path": str(path), "tracks": sum(places.values()), "drives": drives}
 
 
 @page.router.get("/api/audio/sets", dependencies=guarded)

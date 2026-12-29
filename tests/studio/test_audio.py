@@ -204,6 +204,11 @@ def test_prepared_cues_reach_the_rekordbox_xml_with_the_grid_and_the_details_alr
     root = ET.parse(exported["path"]).getroot()
     tracks = {node.get("TrackID"): node for node in root.iter("TRACK") if node.get("TrackID")}
     assert set(tracks) == {"kicks", "bridge", "far", "clash"} and exported["tracks"] == 4
+    playlists = {
+        node.get("Name"): [entry.get("Key") for entry in node] for node in root.iter("NODE") if node.get("Type") == "1"
+    }
+    assert playlists == {"Studio: on this computer": ["kicks"], "Studio: on DJ": ["bridge", "far", "clash"]}
+    assert exported["drives"] == {"DJ": 3}
     kicks = tracks["kicks"]
     assert kicks.get("Location").startswith("file://localhost/") and kicks.get("Location").endswith("/kicks%20%26%20co.wav")
     assert [kicks.get(name) for name in ("Name", "Artist", "Rating", "Comments", "Tonality")] == [

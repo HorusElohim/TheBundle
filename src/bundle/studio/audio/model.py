@@ -77,6 +77,17 @@ class Track(Data):
     analysis_file: Path | None = Field(default=None, exclude=True)
     details: dict[str, str] = Field(default_factory=dict, exclude=True)  # rekordbox XML attributes to give back intact
 
+    @property
+    def available(self) -> bool:
+        """Whether its file is on this computer right now."""
+        return self.path is not None and self.path.is_file()
+
+    @property
+    def drive(self) -> str | None:
+        """The drive its file is on, when that is why it is not here."""
+        on_drive = self.path is not None and self.path.parts[1:2] == ("Volumes",)
+        return self.path.parts[2] if self.path and on_drive and not self.available else None
+
 
 class Play(Data):
     track: str

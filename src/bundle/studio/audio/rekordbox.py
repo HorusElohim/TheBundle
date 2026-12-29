@@ -239,13 +239,14 @@ def _tempo_changes(analysis: Analysis) -> Iterable[tuple[float, float, int]]:
 
 
 def library_xml(prepared: Iterable[tuple[Track, list[Cue], Analysis]]) -> bytes:
-    """A rekordbox XML library of `prepared` tracks with their cues and grid, gathered in one playlist."""
+    """A rekordbox XML library of `prepared` tracks with their cues and grid, in one playlist per place their files are:
+    rekordbox lists a track whose drive is unplugged like any other, and only fails when it is loaded."""
     root = ET.Element("DJ_PLAYLISTS", Version="1.0.0")
     ET.SubElement(root, "PRODUCT", Name="TheBundle Studio", Version="1", Company="TheBundle")
     collection = ET.SubElement(root, "COLLECTION")
-    ids = []
+    places: dict[str, list[str]] = {}
     for track, cues, analysis in prepared:
-        ids.append(track.id)
+        places.setdefault(f"Studio: on {track.drive}" if track.drive else "Studio: on this computer", []).append(track.id)
         node = ET.SubElement(
             collection,
             "TRACK",
@@ -267,10 +268,11 @@ def library_xml(prepared: Iterable[tuple[Track, list[Cue], Analysis]]) -> bytes:
             if cue.color and cue.hot is not None:
                 mark |= {band: str(int(cue.color[i : i + 2], 16)) for band, i in (("Red", 1), ("Green", 3), ("Blue", 5))}
             ET.SubElement(node, "POSITION_MARK", mark)
-    collection.set("Entries", str(len(ids)))
-    top = ET.SubElement(ET.SubElement(root, "PLAYLISTS"), "NODE", Type="0", Name="ROOT", Count="1")
-    playlist = ET.SubElement(top, "NODE", Name="Studio prepared", Type="1", KeyType="0", Entries=str(len(ids)))
-    for track_id in ids:
-        ET.SubElement(playlist, "TRACK", Key=track_id)
+    collection.set("Entries", str(sum(map(len, places.values()))))
+    top = ET.SubElement(ET.SubElement(root, "PLAYLISTS"), "NODE", Type="0", Name="ROOT", Count=str(len(places)))
+    for name, ids in sorted(places.items(), key=lambda place: place[0] != "Studio: on this computer"):
+        playlist = ET.SubElement(top, "NODE", Name=name, Type="1", KeyType="0", Entries=str(len(ids)))
+        for track_id in ids:
+            ET.SubElement(playlist, "TRACK", Key=track_id)
     ET.indent(root)
     return ET.tostring(root, encoding="UTF-8", xml_declaration=True)

@@ -32,6 +32,7 @@ import random
 import re
 import sqlite3
 import uuid
+from collections import Counter
 from collections.abc import Iterable
 from datetime import datetime
 from pathlib import Path
@@ -196,13 +197,11 @@ class AudioService:
         return track
 
     def view(self, track: Track) -> dict[str, Any]:
-        available = track.path is not None and track.path.is_file()
-        on_drive = track.path is not None and track.path.parts[1:2] == ("Volumes",)
         return {
             **track.model_dump(mode="json", exclude={"cues"}),
             "cues": len(track.cues),
-            "available": available,
-            "drive": track.path.parts[2] if on_drive and not available else None,  # where to look for a file not here
+            "available": track.available,
+            "drive": track.drive,  # where to look for a file not here
             "prepared": track.id in self._sheets,
         }
 
@@ -347,8 +346,9 @@ class AudioService:
         self._phraseless |= {track.id for track, cues in suggested if not cues}
         return sum(bool(cues) for _, cues in suggested)
 
-    async def export(self) -> tuple[Path, int]:
-        """Write the prepared tracks and the edits as the XML library the owner imports in rekordbox."""
+    async def export(self) -> tuple[Path, dict[str, int]]:
+        """Write the prepared tracks and the edits as the XML library the owner imports in rekordbox; the count
+        of tracks by the drive that must be plugged in to play them, "" for none."""
         chosen = [track for track in (await self.tracks()).values() if track.id in self._sheets or track.source == "edit"]
         if not chosen:
             raise AudioConflict("Nothing to export yet: prepare cues or make an edit first.")
@@ -361,7 +361,7 @@ class AudioService:
             os.replace(partial, target)
             return target
 
-        return await asyncio.to_thread(write), len(chosen)
+        return await asyncio.to_thread(write), dict(Counter(track.drive or "" for track in chosen))
 
     # Edits
 
