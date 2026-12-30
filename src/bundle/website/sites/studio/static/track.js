@@ -2,7 +2,7 @@ import { shortcut } from "./audio-keys.js";
 // One track: its waveform and phrases, its hot cues, an edit cut on its beats, and what mixes after it.
 
 import { play as playInDock, stop as closeDock } from "./player.js";
-import { RELATION, bpm, cover, deckUrl, keyChip, signed, spotifyLink, time, title, trackRow, waveOf } from "./tracks.js";
+import { RELATION, audition, youtubeLink, bpm, cover, deckUrl, keyChip, signed, spotifyLink, time, title, trackRow, waveOf } from "./tracks.js";
 import { api, element, plural, status } from "./ui.js";
 import { Wave, cueColor } from "./wave.js";
 
@@ -106,6 +106,7 @@ async function open() {
   const [detail, columns] = await Promise.all([api(url), waveOf({ id: page.dataset.track })]);
   wave.columns = columns;
   show(detail);
+  page.querySelector(".page-head .actions").prepend(youtubeLink(track));
   const practise = part("practise");
   practise.href = `/audio/practice?deck1=${encodeURIComponent(track.id)}`;
   practise.hidden = !track.available;
@@ -116,8 +117,10 @@ async function open() {
     return;
   }
   if (!track.available) {
-    part("play").title = "This track cannot play here; the note above says why.";
-    part("notice").textContent = `${track.drive ? `This file is on the drive ${track.drive}, which is not connected.` : "This file is no longer where rekordbox last saw it."} You can still set cues. To listen or make an edit, bring the file back.`;
+    part("play").disabled = false;
+    part("play").textContent = "Find playback";
+    part("play").onclick = () => audition(track, [], part("play"));
+    part("notice").textContent = `${track.drive ? `This file is on the drive ${track.drive}, which is not connected.` : "This file is no longer where rekordbox last saw it."} You can still set cues. Try a local match or Spotify to listen. Editing needs the original file.`;
     return;
   }
   player.src = deckUrl(track, "sound");

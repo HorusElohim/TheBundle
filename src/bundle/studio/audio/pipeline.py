@@ -100,6 +100,7 @@ class Run(Data):
 
 class SongView(Data):
     key: str
+    spotify_id: str | None = None
     title: str
     artist: str
     duration_s: float
@@ -494,7 +495,13 @@ class Pipeline:
         return [self._song(item, tracks.get(item.track or "")) for item in run.items]
 
     def _song(self, item: Item, track: Track | None) -> SongView:
-        shared = {"key": item.key, "title": item.title, "artist": item.artist, "duration_s": item.duration_s}
+        shared = {
+            "key": item.key,
+            "title": item.title,
+            "artist": item.artist,
+            "duration_s": item.duration_s,
+            "spotify_id": item.spotify_id,
+        }
         cover = f"/api/audio/covers/{item.spotify_id}" if item.spotify_id else None
         if track is not None:
             rekordbox = self._service.analysed(track)

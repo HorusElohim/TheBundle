@@ -1153,7 +1153,7 @@ def audio_page(radio):
         thread.start()
         try:
             with browser.chromium.launch(executable_path=chrome) as session:
-                page = session.new_page()
+                page = session.new_context().new_page()
                 page.set_default_timeout(5000)
                 page.context.route("https://**/*", lambda route: route.abort())
                 yield page, url
@@ -1173,11 +1173,24 @@ def test_style_radio_keeps_the_mix_when_switching_maps(audio_page):
     page.locator("[data-picked]").filter(has_text="Kicks & co").wait_for()
     page.locator("#song-playlist li").first.wait_for()
     name = page.locator("[data-crate] [name=name]")
+    page.locator("[data-open-crate]").click()
     name.fill("My warm-up")
+    page.keyboard.press("Escape")
+    dots = page.locator(".cluster-songs [data-song]")
+    assert dots.count() > 1
+    assert dots.evaluate_all("nodes => new Set(nodes.map(n => getComputedStyle(n).stroke)).size") > 1
+    assert page.locator("#song-playlist .flash").count() == dots.count()
     page.get_by_role("button", name="Artist map").click()
     page.get_by_role("button", name="Draw my map").click()
     page.locator("[data-map] g.artist").first.wait_for(timeout=10000)
+    page.locator("[data-map] g.artist[data-artist=artist]").first.press("Enter")
+    page.locator("#playlist .flash").first.wait_for()
+    page.locator("[data-add-radio]").click()
     page.get_by_role("button", name="Song mix").click()
+    page.locator("[data-open-crate]").click()
+    assert page.locator("[data-selection] [data-id=kicks]").count() == 1
+    assert page.locator("[data-selection] .track-card").count() > 1
+    page.keyboard.press("Escape")
     assert name.input_value() == "My warm-up"
     page.get_by_role("button", name="Style tree", exact=True).click()
     assert page.locator("[data-branch] h2").inner_text() == "House"
@@ -1280,6 +1293,115 @@ def test_audio_shortcuts_offer_focus_mode_without_native_fullscreen(audio_page):
     page.locator("[data-tracks] [data-id=kicks] .track-play").blur()
     page.keyboard.press("Space")
     page.locator(".dock-play:not(.on)").wait_for()
+
+
+def test_track_card_highlights_picks_and_keeps_actions_while_names_load(audio_page):
+    page, url = audio_page
+
+    def waiting_for_names(route):
+        response = route.fetch()
+        library = response.json()
+        stream = next(track for track in library["tracks"] if track["id"] == "stream")
+        stream.update(title=None, artist=None)
+        route.fulfill(response=response, json=library)
+
+    page.route("**/api/audio", waiting_for_names)
+    page.route("**/tracks/cued/preview", lambda route: route.fulfill(status=404, json={"detail": "Not Found"}))
+    page.goto(f"{url}/audio")
+    stream = page.locator("[data-tracks] [data-id=stream]")
+    stream.wait_for()
+    assert stream.locator(".flash:disabled").count() == 1
+    stream.locator(".pick").click()
+    assert stream.locator(".pick").get_attribute("aria-pressed") == "true"
+    page.locator("[data-layout] [value=covers]").click()
+    assert stream.evaluate(
+        "el => getComputedStyle(el).borderColor !== getComputedStyle(el.parentNode.querySelector('[data-id=kicks]')).borderColor"
+    )
+    page.locator("[data-tracks] [data-id=cued] .track-play").click()
+    page.locator(".copy-notice").filter(has_text="Restart Studio").wait_for()
+
+
+def test_shared_playlist_across_music_sets_and_radio_saves_once(audio_page, spotify):
+    page, url = audio_page
+    page.goto(f"{url}/audio")
+    page.locator("[data-tracks] [data-id=kicks] .pick").click()
+    page.locator("[data-tracks] [data-id=stream] .pick").click()
+    page.goto(f"{url}/audio/sets")
+    row = page.locator(".set-step[data-id=kicks]").first
+    assert row.locator(".pick").get_attribute("aria-pressed") == "true"
+    row.locator(".flash").wait_for()
+    other = page.context.new_page()
+    other.goto(f"{url}/audio")
+    other.locator("[data-tracks] [data-id=cued] .pick").click(timeout=5000)
+    page.locator("[data-open-crate]").filter(has_text="Playlist · 3").wait_for()
+    page.keyboard.press("m")
+    page.locator("[data-selection] [data-id=cued] .pick").click()
+    other.locator('[data-tracks] [data-id=cued] [aria-pressed="false"]').wait_for(timeout=5000)
+    other.close()
+    page.goto(f"{url}/audio/radio#songs")
+    page.locator("[data-open-crate]").click()
+    selected = page.locator("[data-selection] .track-card")
+    assert selected.evaluate_all("rows => rows.map(row => row.dataset.id)") == ["kicks", "stream"]
+    page.set_viewport_size({"width": 390, "height": 860})
+    assert selected.first.evaluate("row => row.scrollWidth <= row.clientWidth && row.scrollHeight <= row.clientHeight")
+    page.locator("[data-crate] [name=name]").fill("One selection")
+    page.reload()
+    page.locator("[data-open-crate]").click()
+    assert page.locator("[data-crate] [name=name]").input_value() == "One selection"
+    page.locator("[data-create]").click()
+    page.locator("[data-made] a").wait_for()
+    assert spotify.made[1]["uris"] == [f"spotify:track:{'f' * 22}", f"spotify:track:{SPOTIFY_ID}"]
+    assert "1 file written" in page.locator("[data-made]").inner_text()
+    page.keyboard.press("Escape")
+    page.locator("[data-from-selection]").click()
+    page.locator("#song-playlist .track-card").first.wait_for()
+    assert page.locator("[data-picked] li").count() == 2
+    page.goto(f"{url}/audio/practice")
+    page.locator("[data-crate] .track-card .flash").first.wait_for()
+    page.locator("[data-open-crate]").click()
+    page.locator("[data-practice-selection]").click()
+    page.locator('[data-deck="1"] .deck-head strong').filter(has_text="Kicks & co").wait_for()
+
+
+def test_shared_track_shows_the_source_and_opens_spotify_in_export(audio_page):
+    page, url = audio_page
+    page.goto(f"{url}/audio")
+    row = page.locator("[data-tracks] [data-id=cued]")
+    assert "DJ" in row.locator(".source").inner_text()
+    assert row.locator(".source").evaluate("label => label.clientHeight <= parseFloat(getComputedStyle(label).lineHeight) + 1")
+    assert row.locator(".track-play").is_enabled()
+    page.goto(f"{url}/audio/export?playlist=party")
+    page.locator("[data-go]").click()
+    song = page.locator("[data-song] .track-play").first
+    song.wait_for()
+    assert page.locator("[data-song]").first.evaluate(
+        """row => {
+          const tempo = row.querySelector('.track-bpm').getBoundingClientRect();
+          const tools = row.querySelector('.pipe-tools').getBoundingClientRect();
+          return tempo.right <= tools.left || tempo.bottom <= tools.top;
+        }"""
+    )
+    assert song.is_enabled()
+    song.click()
+    assert "open.spotify.com/embed/track/" in page.locator(".dock iframe").get_attribute("src")
+
+
+def test_preview_source_prefers_the_file_and_uses_spotify_for_a_missing_drive(radio, monkeypatch):
+    asked = []
+
+    async def lookup(self, track):
+        asked.append(track.id)
+        return SPOTIFY_ID
+
+    monkeypatch.setattr("bundle.studio.audio.radio.Radio.on_spotify", lookup)
+    with radio() as app:
+
+        def preview(track):
+            return app.post(f"/api/audio/tracks/{track}/preview").json()
+
+        assert preview("kicks")["available"]
+        assert preview("cued")["spotify_id"] == SPOTIFY_ID
+        assert asked == ["cued"]
 
 
 def test_download_progress_keeps_the_same_row_and_focused_stop_button(youtube, audio_page):

@@ -196,6 +196,11 @@ async def track(service: Service, track_id: str):
     return await service.detail(track_id)
 
 
+@page.router.post("/api/audio/tracks/{track_id}/preview", dependencies=guarded)
+async def preview(service: Service, track_id: str):
+    return await service.preview(track_id)
+
+
 @page.router.get("/api/audio/tracks/{track_id}/wave", dependencies=guarded)
 async def wave(service: Service, track_id: str) -> Response:
     """The waveform: 150 columns a second, three bytes each (low, mid and high band)."""

@@ -6,7 +6,7 @@ import { syncRows, updateRow } from "./rows.js";
 import { Booth, compare } from "./deck.js";
 import { EFFECTS, PAD_EFFECTS, lengthName } from "./effects.js";
 import { allowed, connect } from "./midi.js";
-import { bpm, cover, finder, forPractice, keyChip, signed, time, title, trackRow } from "./tracks.js";
+import { youtubeLink, bpm, cover, finder, forPractice, keyChip, signed, time, title, trackRow } from "./tracks.js";
 import { api, element, plural, status } from "./ui.js";
 import { Wave, cueColor } from "./wave.js";
 
@@ -174,6 +174,8 @@ async function load(deck, track) {
     panel.artist.textContent = track.artist ?? "";
     panel.key.replaceChildren(keyChip(track));
     panel.art.replaceChildren(cover(track));
+    panel.name.parentElement.querySelector(".youtube-link")?.remove();
+    panel.name.parentElement.append(youtubeLink(track));
     panel.position = null;
     panel.wave.load(deck.columns, deck.track.analysis, deck.track.cues);
     drawPads(panel);

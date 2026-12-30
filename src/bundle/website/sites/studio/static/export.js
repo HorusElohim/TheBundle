@@ -4,8 +4,7 @@
 import { look, start } from "./downloads.js";
 import { syncRows, updateRow } from "./rows.js";
 import { lastFile, written } from "./exports.js";
-import { cover, finder, keyChip, bpm, trackRow, youtubeLink } from "./tracks.js";
-import { play } from "./player.js";
+import { finder, trackRow } from "./tracks.js";
 import { api, element, follow, plural, status } from "./ui.js";
 
 const page = document.querySelector("[data-export-page]");
@@ -32,28 +31,26 @@ let asked; // the song whose file is being chosen
 
 // The songs
 
+function forPlayer(song) {
+  const file = byId.get(song.track);
+  return { ...file, ...song, id: song.track, title: song.title || "…", spotify_id: song.spotify_id || file?.spotify_id };
+}
 function row(song) {
   const button = (text, label, onclick) => element("button", { type: "button", className: "link", textContent: text, ariaLabel: label, onclick });
   const says = song.says || (song.cues ? `${plural(song.cues, "cue")}${song.rough ? ", check by ear" : ""}` : "");
-  const tools = [youtubeLink(song)];
+  const tools = [];
   if (song.track) tools.push(button("Another file", `Choose another file for ${song.title}`, () => choose(song)));
   if (song.state === "missing") {
     tools.push(...Object.entries(song.stores).map(([name, href]) => element("a", { href, target: "_blank", rel: "noopener", textContent: name, ariaLabel: `Find ${song.title} on ${name}` })));
     tools.push(button("I have it", `Choose your file of ${song.title}`, () => choose(song)));
   }
-  const track = byId.get(song.track);
-  const listen = element("button", { type: "button", className: "track-play", ariaLabel: `Play ${song.title}`, disabled: !track?.available, onclick: () => {
-    const queue = [...songs.values()].map((one) => byId.get(one.track)).filter(Boolean);
-    play(byId.get(song.track), queue);
-  } });
-  const name = element(song.track ? "a" : "div", { className: "track-name" }, [element("strong", { textContent: song.title || "…" }), element("small", { textContent: song.artist })]);
-  if (song.track) name.href = `/audio/tracks/${encodeURIComponent(song.track)}`;
-  const item = element("li", { className: "pipe-song" }, [
-    listen, cover(song), name,
-    element("span", { className: "pipe-state" }, [element("strong", { textContent: STATES[song.state] }), element("small", { textContent: [says, song.other_length ? "another length than on Spotify" : ""].filter(Boolean).join(" · ") })]),
-    ...(song.track ? [keyChip(song), element("span", { className: "track-bpm", textContent: bpm(song.bpm) })] : []),
-    element("span", { className: "pipe-tools" }, tools),
-  ]);
+  const detail = element("span", { className: "pipe-state" }, [element("strong", { textContent: STATES[song.state] }),
+    element("small", { textContent: [says, song.other_length ? "another length than on Spotify" : ""].filter(Boolean).join(" · ") })]);
+  const item = trackRow(forPlayer(song), { variant: "pipe-song", tools, queue: () => [...songs.values()].map(forPlayer) });
+  item.querySelector(".track-note").replaceWith(detail);
+  item.querySelector(".track-time").remove();
+  item.querySelector(".youtube-link").classList.add("pipe-tools");
+  item.local = Boolean(byId.get(song.track)?.available);
   item.dataset.song = song.key;
   item.dataset.state = song.state;
   if (song.state === "fetching") item.append(element("progress", { max: 1, ariaLabel: `Progress of ${song.title}` }));
@@ -266,7 +263,8 @@ async function load() {
   for (const item of part("songs").children) {
     const song = songs.get(item.dataset.song);
     if (!song.track) continue;
-    item.querySelector(".track-play").disabled = !byId.get(song.track)?.available;
+    const available = Boolean(byId.get(song.track)?.available);
+    if (item.local !== available) item.replaceWith(songRow(null, song));
   }
   drawExport().catch(() => {});
 }

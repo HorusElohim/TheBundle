@@ -52,10 +52,7 @@
             <select data-count aria-label="Length of the playlist"><option value="15">15 songs</option><option value="30" selected>30 songs</option><option value="50">50 songs</option><option value="100">100 songs</option></select>
             <button type="button" data-shuffle>Shuffle</button><button type="button" data-clear>Start over</button>
           </div>
-          <form class="make" data-make>
-            <input name="name" required maxlength="100" autocomplete="off" aria-label="Name of the playlist">
-            <button type="submit" class="primary" data-submit>Create in Spotify</button>
-          </form>
+          <button type="button" data-add-radio>Add all to playlist</button>
           <p class="status" data-mix-status role="status"></p>
           <ol class="mix-songs" id="playlist" data-songs aria-label="Songs of the playlist"></ol>
         </div>
@@ -94,6 +91,7 @@
     <section class="like" id="song-mix" data-panel="songs" hidden aria-labelledby="like-title">
       <h2 id="like-title">Find similar songs</h2>
       <p class="hint">Choose up to eight songs. Studio sends their titles and artists to ListenBrainz to find related music.</p>
+      <div class="actions"><button type="button" data-from-selection disabled>Mix from playlist</button><small class="hint">Start with up to eight of your picks.</small></div>
       <form class="find" data-find-form>
         <input type="search" class="big-search" data-find aria-label="Search a song" placeholder="Search any song, yours or on Spotify" autocomplete="off">
         <ul class="results" data-results aria-label="Songs found" hidden></ul>
@@ -103,7 +101,7 @@
       <div class="radio-view" data-like hidden>
         <figure class="music-map">
           <svg data-cluster role="group" aria-label="Similar songs around the ones you picked. They are also listed beside."></svg>
-          <figcaption class="hint"><span class="leaf-key"></span> Yours &nbsp; <span class="leaf-key ring"></span> New to you. The closer, the more alike. The colour shows the style. Grey means unknown.</figcaption>
+          <figcaption class="hint"><span class="leaf-key"></span> Yours &nbsp; <span class="leaf-key ring"></span> New to you. The closer, the more alike. Colours follow the musical key, or the artist when the key is unknown.</figcaption>
         </figure>
         <a class="button jump" href="#song-playlist" data-jump></a>
         <aside class="mix">
@@ -113,12 +111,7 @@
               <select data-amount aria-label="How many songs"><option value="15">15 songs</option><option value="30" selected>30 songs</option><option value="50">50 songs</option></select>
               <button type="button" data-again>Shuffle</button><button type="button" data-back>Clear mix</button>
             </div>
-            <form class="make" data-crate>
-              <label>Playlist name <input name="name" required maxlength="100" autocomplete="off"></label>
-              <label>File for rekordbox <span class="file-name"><input name="file" required maxlength="96" autocomplete="off" spellcheck="false">.xml</span></label>
-              <button type="submit" class="primary" data-create>Create playlist</button>
-            </form>
-            <div class="made" data-made role="status"></div>
+            <button type="button" data-add-mix>Add all to playlist</button>
             <ol class="mix-songs like-songs" id="song-playlist" data-songs aria-label="Songs of the playlist"></ol>
           </div>
         </aside>

@@ -23,12 +23,10 @@
 .key-chip { display: inline-grid; place-items: center; width: 3rem; height: 1.7rem; border-radius: .45rem; background: hsl(var(--hue, 0) 62% 32%); color: #fff; font-size: .85rem; font-weight: 650; font-variant-numeric: tabular-nums; }
 .key-chip.major { background: hsl(var(--hue, 0) 75% 72%); color: #15180a; }
 .key-chip:not([style]) { background: var(--raise); color: var(--muted); }
-.track-list { display: grid; grid-template-columns: minmax(0, 1fr); gap: .15rem; }
+.track-list { display: grid; grid-auto-rows: max-content; grid-template-columns: minmax(0, 1fr); gap: .15rem; }
 .track-row { display: grid; grid-template: "art name note key bpm time" auto / 2.8rem minmax(0, 1.4fr) minmax(0, 1fr) 3rem 3.4rem 3.2rem; gap: 0 1rem; align-items: center; min-height: 3.7rem; padding: .35rem .8rem; border-radius: var(--radius-small); content-visibility: auto; contain-intrinsic-size: auto 3.7rem; }
-.track-row.listed { grid-template: "play art name note key bpm time" auto / 2.4rem 2.8rem minmax(0, 1.4fr) minmax(0, 1fr) 3rem 3.4rem 3.2rem; }
-[data-music] .track-list:not(.covers) .track-row { grid-template: "play art name note key bpm time video" auto / 2.4rem 2.8rem minmax(0, 1.4fr) minmax(0, 1fr) 3rem 3.4rem 3.2rem auto; }
 .youtube-link { display: inline-flex; gap: .4rem; align-items: center; min-height: 2.75rem; font-size: .88rem; font-weight: 600; }
-.youtube-link a { display: inline-flex; gap: .4rem; align-items: center; min-height: 2.75rem; }
+.youtube-link > a:first-child { display: inline-flex; gap: .4rem; align-items: center; min-height: 2.75rem; }
 .flash { padding: 0; width: 2.3rem; min-height: 2.3rem; color: var(--accent); background: color-mix(in srgb, var(--accent) 8%, transparent); border-color: transparent; }
 .flash:hover:not(:disabled) { background: var(--accent); color: var(--on-accent); }
 .flash::before { content: ""; width: 1.15rem; height: 1.3rem; background: currentColor; clip-path: polygon(60% 0, 10% 56%, 44% 56%, 31% 100%, 91% 37%, 56% 37%); }
@@ -36,22 +34,32 @@
 .copy-notice { position: fixed; inset: 1rem 1rem auto auto; z-index: 20; display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: .25rem .75rem; width: min(25rem, calc(100vw - 2rem)); padding: .85rem 1rem; border: 1px solid var(--edge); border-left: 3px solid var(--accent); border-radius: var(--radius-small); background: var(--raise); box-shadow: 0 8px 36px #0006; }
 .copy-notice a { grid-column: 1; overflow-wrap: anywhere; font-size: .9rem; }
 .copy-notice button { grid-area: 1 / 2 / span 2 / 3; padding: 0 .7rem; font-size: 1.2rem; }
-.youtube-link a::before { content: ""; width: .9rem; height: .65rem; border-radius: .2rem; background: currentColor; clip-path: polygon(0 0, 0 100%, 38% 100%, 38% 25%, 72% 50%, 38% 75%, 38% 100%, 100% 100%, 100% 0); }
+.youtube-link > a:first-child::before { content: ""; width: .9rem; height: .65rem; border-radius: .2rem; background: currentColor; clip-path: polygon(0 0, 0 100%, 38% 100%, 38% 25%, 72% 50%, 38% 75%, 38% 100%, 100% 100%, 100% 0); }
 .track-row > .youtube-link { grid-area: video; justify-self: start; }
 .covers .track-row > .youtube-link { grid-area: auto / 1 / auto / -1; }
-.track-row > .track-play { grid-area: play; }
-.track-row > .art { grid-area: art; }
-.track-row > .track-name { grid-area: name; }
-.track-row > .track-note { grid-area: note; }
-.track-row > .key-chip { grid-area: key; }
-.track-row > .track-bpm { grid-area: bpm; }
-.track-row > .track-time { grid-area: time; }
+.track-card > .track-play { grid-area: play; }
+.track-card > .art { grid-area: art; }
+.track-card > .track-name { grid-area: name; }
+.track-card > .track-note { grid-area: note; }
+.track-card > .key-chip { grid-area: key; }
+.track-card > .track-bpm { grid-area: bpm; }
+.track-card > .track-time { grid-area: time; }
 .track-row > .to-deck { grid-area: deck; }
 
 /* A cover, or the record that stands in for it, coloured by its key */
-.art { position: relative; display: block; width: 100%; aspect-ratio: 1; border-radius: 4px; overflow: hidden; background: radial-gradient(circle, #0c0d0b 0 5%, hsl(var(--hue, 90) 45% 45%) 6% 24%, #0c0d0b 25% 27%, #1f221e 28% 38%, #171916 39% 50%, #1f221e 51% 60%, #0c0d0b 61%); }
-.art:not([style]) { background: radial-gradient(circle, #0c0d0b 0 5%, var(--edge) 6% 24%, #0c0d0b 25% 27%, #1f221e 28% 38%, #171916 39% 50%, #1f221e 51% 60%, #0c0d0b 61%); }
-.art img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.art {
+  position: relative; display: block; width: 100%; aspect-ratio: 1; border-radius: .5rem; overflow: hidden;
+  background: linear-gradient(135deg, hsl(var(--hue) 65% 43%), hsl(calc(var(--hue) + 35) 48% 16%) 75%);
+}
+.art:not(:has(img))::before {
+  content: ""; position: absolute; inset: 5%; border-radius: 50%;
+  background:
+    radial-gradient(circle, #070809 0 4%, hsl(var(--hue) 85% 72%) 5% 21%, transparent 22%),
+    repeating-radial-gradient(circle, transparent 0 2px, #0006 2px 3px),
+    repeating-conic-gradient(from 25deg, #101113, #393a40 40deg, #101113 65deg, #08090a 180deg);
+  box-shadow: 0 2px 5px #0008;
+}
+.art img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; background: var(--bg); }
 
 /* The playing song, wherever it is shown */
 .now .track-name strong { color: var(--accent); }
@@ -62,7 +70,7 @@ circle.now { stroke: var(--accent) !important; stroke-width: 5; animation: beat 
 
 /* The library as covers */
 .track-list.covers { grid-template-columns: repeat(auto-fill, minmax(min(46%, 10.5rem), 1fr)); gap: 1.4rem 1rem; }
-.covers .track-row, .covers .track-row.listed { grid-template: "art art art" auto "name name name" auto "key bpm play" auto / 3rem minmax(0, 1fr) 2.4rem; gap: .5rem; align-content: start; min-height: 0; padding: .6rem; contain-intrinsic-size: auto 17rem; }
+.track-list.covers .track-row { grid-template: "art art art" auto "name name name" auto "key bpm play" auto / 2.7rem minmax(0, 1fr) 2.75rem; gap: .45rem .25rem; align-content: start; min-height: 0; padding: .6rem; contain-intrinsic-size: auto 17rem; }
 .covers .art { border-radius: 8px; }
 .covers .track-note, .covers .track-time { display: none; }
 .covers .track-bpm { text-align: left; }
@@ -76,7 +84,6 @@ circle.now { stroke: var(--accent) !important; stroke-width: 5; animation: beat 
 .track-bpm, .track-time { text-align: right; font-variant-numeric: tabular-nums; }
 .track-time { color: var(--muted); }
 .track-list.compact { max-height: 26rem; overflow-y: auto; }
-.track-list.compact .track-row { grid-template: "art name key bpm time deck" auto / 2.8rem minmax(0, 1fr) 3rem 3rem 3rem auto; }
 .track-list.compact .track-note { display: none; }
 .track-row.chosen { background: var(--raise); box-shadow: inset 3px 0 var(--accent); }
 .to-deck { display: flex; gap: .3rem; }
@@ -134,13 +141,11 @@ circle.now { stroke: var(--accent) !important; stroke-width: 5; animation: beat 
   .set-list { position: sticky; top: 1rem; max-height: 78dvh; overflow-y: auto; }
 }
 .set-step .track-time { white-space: nowrap; }
-.set-step { display: grid; grid-template-columns: 4.6rem 2.8rem 3rem minmax(0, 1fr) 3.5rem; gap: 1rem; align-items: start; padding: .7rem .8rem; border-left: .25rem solid var(--tone, var(--edge)); }
 .set-curve { display: block; width: 100%; height: auto; overflow: visible; }
 .set-curve path { fill: none; stroke: var(--tone, var(--edge)); stroke-width: 4; stroke-linecap: round; }
 .set-curve circle { fill: hsl(var(--hue, 0) 65% 55%); stroke: var(--panel); stroke-width: 4; }
 .set-curve circle:not([style]) { fill: var(--muted); }
 .set-curve text { fill: var(--muted); font-size: 17px; }
-.set-step > div { display: grid; gap: .1rem; }
 .set-step strong { font-weight: 600; }
 .set-step strong a { text-decoration: none; }
 .set-step strong a:hover { text-decoration: underline; }
@@ -293,7 +298,7 @@ body:has(.dock) .page { padding-bottom: 8rem; }
 .team { display: inline-flex; gap: .25rem; margin-left: .6rem; vertical-align: middle; }
 .team i { width: .45rem; height: .9rem; border-radius: 2px; background: var(--edge); transition: background .3s; }
 .team i.on { background: var(--accent); }
-.source { display: grid; gap: 1.1rem; }
+form.source { display: grid; gap: 1.1rem; }
 .source-fields { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); gap: 1rem; align-items: end; }
 .source-fields label { display: grid; gap: .35rem; color: var(--muted); font-size: .92rem; }
 .source-fields label[hidden] { display: none; }
@@ -331,11 +336,11 @@ details.made summary { color: var(--text); font-weight: 600; cursor: pointer; }
 .pipe-songs { display: grid; margin: 0; padding: 0; list-style: none; }
 .pipe-song { display: grid; grid-template: "play art name state key bpm tools" auto "bar bar bar bar bar bar bar" auto / 2.4rem 2.8rem minmax(0, 1.3fr) minmax(0, 1fr) 3rem 3.2rem 14.5rem; gap: 0 1rem; align-items: center; min-height: 3.9rem; padding: .4rem .6rem; border-radius: var(--radius-small); }
 @media (min-width: 801px) and (max-width: 1050px) {
-  [data-music] .track-list:not(.covers) .track-row { grid-template: "play art name key bpm time video" auto "play art note key bpm time video" auto / 2.4rem 2.8rem minmax(0, 1fr) 3rem 3.4rem 3.2rem auto; gap: .1rem .7rem; }
   .pipe-song { grid-template: "play art name key bpm" auto "play art state key bpm" auto "tools tools tools tools tools" auto "bar bar bar bar bar" auto / 2.4rem 2.8rem minmax(0, 1fr) 3rem 3.2rem; }
 }
 @media (min-width: 1051px) {
-  .pipe-song[data-state="missing"] .pipe-tools { grid-column: key / -1; gap: .25rem .7rem; }
+  .pipe-song[data-state="missing"] { grid-template-columns: 2.4rem 2.8rem minmax(0, 1.3fr) minmax(0, 1fr) 3rem 3.2rem min(26rem, 38%); }
+  .pipe-song[data-state="missing"] .pipe-tools { gap: .25rem .7rem; }
 }
 .pipe-song:hover { background: var(--panel); }
 .pipe-song > .track-play { grid-area: play; } .pipe-song > .art { grid-area: art; } .pipe-song > .track-name { grid-area: name; }
@@ -421,10 +426,9 @@ details.made summary { color: var(--text); font-weight: 600; cursor: pointer; }
 .mix-songs { display: grid; gap: .1rem; max-height: max(16rem, calc(100dvh - 32rem)); overflow-y: auto; scroll-margin-top: 5rem; }
 .mix-songs::before { content: attr(data-facts); padding-bottom: .4rem; color: var(--muted); font-size: .88rem; }
 .mix-songs[aria-busy] { opacity: .4; }
-.mix-songs li { display: grid; border-radius: var(--radius-small); grid-template-columns: 2.2rem 2.6rem minmax(0, 1fr) auto 2rem; gap: .7rem; align-items: center; min-height: 3rem; }
 .mix-songs .track-play { width: 2.2rem; min-height: 2.2rem; }
 .mix-songs .fresh { color: var(--accent); font-size: .8rem; font-weight: 650; }
-.mix-songs .drop { min-height: 2rem; padding: 0; border-color: transparent; background: none; color: var(--muted); font-size: 1.1rem; }
+.mix-songs .drop { min-width: 2rem; min-height: 2.5rem; padding: 0; border-color: transparent; background: none; color: var(--muted); font-size: 1.1rem; }
 
 /* Similar songs, on the style tree's page */
 .like, .tree-part { display: grid; gap: 1rem; }
@@ -433,7 +437,6 @@ details.made summary { color: var(--text); font-weight: 600; cursor: pointer; }
 .find input { width: 100%; }
 .results { position: absolute; top: calc(100% + .3rem); left: 0; right: 0; z-index: 10; max-height: 26rem; overflow-y: auto; padding: .3rem; border: 1px solid var(--edge); border-radius: var(--radius-small); background: var(--raise); box-shadow: 0 1rem 3rem #000a; }
 .results[hidden] { display: none; }
-.results button { display: grid; grid-template-columns: 2.6rem minmax(0, 1fr) auto; gap: 1rem; align-items: center; width: 100%; min-height: 3rem; border-color: transparent; background: none; text-align: left; }
 .results button:hover, .results button:focus-visible { background: var(--panel); }
 .results small { color: var(--muted); }
 .seeds:empty, .made:empty { display: none; }
@@ -443,17 +446,12 @@ details.made summary { color: var(--text); font-weight: 600; cursor: pointer; }
 @keyframes burst { from { transform: translate(var(--from-x), var(--from-y)); opacity: 0; } }
 .cluster-songs circle { fill: var(--family, var(--muted)); stroke: var(--family, var(--muted)); stroke-width: 1.8; cursor: pointer; outline: none; }
 .cluster-songs circle.new { fill: color-mix(in srgb, var(--family, var(--muted)) 18%, #0d0e0c); }
-.cluster-songs circle.hub { stroke: var(--accent); stroke-width: 4; }
+.cluster-songs circle.hub { stroke: var(--family); stroke-width: 7; fill: #fff; }
 .cluster-songs circle:hover, .cluster-songs circle:focus-visible, .cluster-songs circle.lit { stroke: #fff; stroke-width: 4; }
 .like .map-names tspan { fill: var(--muted); }
 .like .music-map svg { height: max(30rem, calc(100dvh - 21rem)); }
 .like-songs { grid-auto-rows: max-content; max-height: max(16rem, calc(100dvh - 34rem)); }
-.like-songs .tools { display: grid; justify-items: center; }
-.like-songs li { grid-template-columns: 2.2rem 2.6rem minmax(0, 1fr) auto 2rem; padding-block: .35rem; }
 .like-songs li.lit { border-radius: var(--radius-small); background: var(--raise); }
-.like-songs .track-name { overflow: visible; }
-.like-songs .why { overflow: visible; color: var(--text); white-space: normal; }
-.like-songs .facts { display: grid; gap: .2rem; justify-items: center; }
 .made { display: grid; gap: .5rem; padding: .8rem; border-radius: var(--radius-small); background: var(--raise); font-size: .92rem; }
 .made .failed { color: var(--bad); }
 
@@ -500,8 +498,6 @@ details.made summary { color: var(--text); font-weight: 600; cursor: pointer; }
 .share i { height: .45rem; border-radius: 1rem; background: linear-gradient(90deg, var(--family) calc(var(--share) * 100%), var(--edge) 0); }
 .share small { color: var(--muted); text-align: right; }
 .track-list.narrow { max-height: 30rem; overflow-y: auto; }
-.track-list.narrow .track-row { grid-template: "play art name key bpm" auto / 2.4rem 2.6rem minmax(0, 1fr) 3rem 2.6rem; gap: 0 .6rem; padding-inline: .4rem; }
-.track-list.narrow .track-note, .track-list.narrow .track-time { display: none; }
 .leaf-key { display: inline-block; width: .75rem; height: .75rem; border: 2px solid var(--muted); border-radius: 50%; background: var(--muted); vertical-align: -.05rem; }
 .leaf-key.ring { background: none; }
 
@@ -519,7 +515,7 @@ details.made summary { color: var(--text); font-weight: 600; cursor: pointer; }
   .source-fields { grid-template-columns: minmax(0, 1fr); }
   .source-go .primary { width: 100%; }
   .get-line { grid-template-columns: minmax(0, 1fr); }
-  .flash { width: 2.75rem; min-height: 2.75rem; }
+  .flash, .track-card .pick { width: 2.75rem; min-height: 2.75rem; }
   .pipeline { grid-template-columns: minmax(0, 1fr); gap: .5rem; }
   .pipe-step, .pipe-step:nth-child(n+4) { grid-column: auto; padding: .7rem .9rem; }
   .pipe-step > small { display: none; }
@@ -529,14 +525,11 @@ details.made summary { color: var(--text); font-weight: 600; cursor: pointer; }
   .set-view { grid-template-columns: minmax(0, 1fr); }
   .set-list { grid-auto-flow: column; grid-auto-columns: 12rem; overflow-x: auto; }
   .track-row { grid-template: "art name key" auto "art note bpm" auto / 3.2rem minmax(0, 1fr) 3rem; gap: .1rem .8rem; padding-inline: .2rem; min-height: 4.4rem; }
-  .track-row.listed { grid-template: "art name key play" auto "art note bpm play" auto / 3.2rem minmax(0, 1fr) 3rem 2.75rem; }
-  [data-music] .track-list:not(.covers) .track-row { grid-template: "art name key play" auto "art note bpm play" auto ". video video video" auto / 3.2rem minmax(0, 1fr) 3rem 2.75rem; }
-  .track-row > .key-chip { height: 1.5rem; font-size: .8rem; }
-  .track-row > .track-bpm { text-align: center; font-size: .85rem; color: var(--muted); }
-  .track-row > .track-note { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: .82rem; }
+  .track-card > .key-chip { height: 1.5rem; font-size: .8rem; }
+  .track-card > .track-bpm { text-align: center; font-size: .85rem; color: var(--muted); }
+  .track-card > .track-note { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: .82rem; }
   .track-row .track-time { display: none; }
   .track-play { width: 2.75rem; min-height: 2.75rem; }
-  .track-list.compact .track-row { grid-template: "art name key deck" auto "art name bpm deck" auto / 2.8rem minmax(0, 1fr) 3rem auto; }
   .toolbar.sticky { flex-wrap: wrap; }
   .toolbar .segments { flex: none; }
   .dock { inset: auto 0 calc(3.75rem + env(safe-area-inset-bottom)); grid-template-columns: 2.8rem minmax(0, 1fr) auto auto; gap: .5rem .7rem; padding: .6rem .8rem; }
@@ -566,14 +559,91 @@ details.made summary { color: var(--text); font-weight: 600; cursor: pointer; }
   .channels { gap: 1rem; }
   .strip-channel label { grid-template-columns: minmax(0, 1fr); gap: 0; }
   .map-tools input { flex: 1 1 0; }
-  .set-step { grid-template-columns: 2.8rem minmax(0, 1fr) 3rem; gap: .2rem .8rem; }
-  .set-step > .art { grid-row: 1 / span 2; }
-  .set-step > .track-time { grid-column: 3; grid-row: 1; font-size: .8rem; }
-  .set-step > .key-chip { grid-column: 3; grid-row: 2; }
-  .set-step > div { grid-column: 2; grid-row: 1 / span 2; }
-  .set-step > .track-bpm { display: none; }
   .set-curve text { font-size: 30px; }
 }
 @media (prefers-reduced-motion: reduce) {
   .dock, .sheet[open], .cluster-songs circle:not(.hub), .wires .beam, circle.now { animation: none !important; }
 }
+
+/* Shared song controls. Cards adapt to their actual panel, including the playlist sheet. */
+.audio-tools .open-playlist { width: auto; padding: 0 .8rem; color: var(--accent); white-space: nowrap; }
+.playlist-sheet { grid-auto-rows: max-content; grid-template-columns: minmax(0, 1fr); }
+.playlist-sheet .track-list { max-height: none; overflow: visible; }
+.track-list.narrow .track-row { content-visibility: visible; }
+.track-list, .set-steps, .mix-songs, .results { container-type: inline-size; }
+.track-list, .set-steps, .mix-songs, .pipe-songs { gap: .45rem; }
+.track-card {
+  --surface: color-mix(in srgb, var(--panel) 64%, var(--bg));
+  min-width: 0; align-items: center; padding: .6rem .8rem;
+  border: 1px solid color-mix(in srgb, var(--edge) 62%, transparent); border-radius: .8rem;
+  background: linear-gradient(105deg, color-mix(in srgb, var(--tint) 8%, var(--surface)), var(--surface) 44%);
+}
+.track-card:is(:hover, :focus-within, .lit) { border-color: color-mix(in srgb, var(--tint) 50%, var(--edge)); background: var(--raise); }
+.track-card:has(.pick[aria-pressed="true"]) { --surface: color-mix(in srgb, var(--accent) 4%, var(--panel)); border-color: color-mix(in srgb, var(--accent) 43%, var(--edge)); }
+.track-card.now { border-color: var(--accent); box-shadow: inset 3px 0 var(--accent); }
+.track-card.set-step { display: grid; border-left: .25rem solid var(--tone, var(--edge)); }
+.track-card .track-name strong { font-weight: 680; letter-spacing: -.012em; }
+.track-card .track-name small:empty { display: none; }
+.track-card .track-bpm { color: var(--text); font-weight: 650; text-align: center; }
+.track-card:not(.suggestion, .pipe-song, .narrow *) > .track-bpm::after { content: "BPM"; display: block; font-size: .59rem; letter-spacing: .09em; color: var(--muted); }
+.track-card .key-chip[style]:not(.major) { color: var(--tint); background: color-mix(in srgb, var(--tint) 14%, var(--bg)); border: 1px solid color-mix(in srgb, var(--tint) 26%, transparent); }
+.track-card .track-play:not([data-lookup], :disabled) { color: var(--tint); border-color: color-mix(in srgb, var(--tint) 36%, transparent); background: color-mix(in srgb, var(--tint) 9%, var(--bg)); }
+.track-card .track-play:is(:hover, :focus-visible):not(:disabled), .track-card.now .track-play { background: var(--accent); color: var(--on-accent); }
+.track-card .youtube-link > a:first-child { text-decoration: none; font-weight: 600; color: var(--muted); padding-inline: .5rem; border-radius: .55rem; }
+.track-card .youtube-link > a:first-child::before { width: 1.15rem; height: .8rem; color: var(--text); }
+.track-card .youtube-link > a:first-child:hover { color: var(--text); background: var(--raise); }
+.track-card .youtube-link > a:first-child:hover::before { color: #ff6262; }
+.track-card .flash, .track-card .pick { border-radius: .6rem; }
+.track-card .flash { border: 1px solid color-mix(in srgb, var(--accent) 17%, transparent); }
+.track-card .flash:disabled { opacity: .35; }
+.track-card[data-source="file"] { --signal: #78e1c0; }
+.track-card[data-source="spotify"] { --signal: #60db87; }
+.track-card[data-source="offline"] { --signal: #efb874; }
+.track-card .track-name { min-width: 0; max-width: 100%; grid-template-columns: minmax(0, 1fr); }
+.track-card .source { color: var(--signal); font-size: .7rem; font-weight: 600; letter-spacing: .025em; }
+.track-card .source::before { content: ""; display: inline-block; vertical-align: .1em; width: .43rem; height: .43rem; margin-right: .32rem; background: currentColor; border-radius: 50%; }
+.track-card[data-source="offline"] .source::before { box-sizing: border-box; border: 1px solid; background: transparent; }
+.track-card .track-play[data-lookup] { position: relative; border-style: dashed; color: var(--muted); }
+.track-card .track-play[data-lookup]::before { content: ""; width: .75rem; height: .75rem; margin: -.1rem 0 0 -.1rem; border: 2px solid currentColor; border-radius: 50%; }
+.track-card .track-play[data-lookup]::after { content: ""; position: absolute; width: .48rem; height: 2px; margin: .64rem 0 0 .64rem; background: currentColor; transform: rotate(45deg); }
+.track-card .track-play[aria-busy="true"] { cursor: progress; border-color: var(--accent); }
+.pick { width: 2.3rem; padding: 0; min-height: 2.3rem; font-size: 1.15rem; }
+.pick[aria-pressed="true"] { color: var(--on-accent); background: var(--accent); border-color: var(--accent); }
+.track-card > .youtube-link { flex-wrap: wrap; }
+.track-card:is(.set-step, .suggestion) > .youtube-link { grid-area: video; }
+.track-list:not(.covers, .narrow) .track-row.listed, .track-card.set-step { grid-template: "play art name note key bpm time video" auto / 2.4rem 3.35rem minmax(0, 1.3fr) minmax(0, 1fr) 3rem 3.2rem 3.4rem auto; gap: .25rem .7rem; }
+.track-list.compact .track-row { grid-template: "art name key bpm time video deck" auto / 2.8rem minmax(0, 1fr) 3rem 3rem 3rem auto auto; }
+.track-card.set-step .track-note { display: grid; white-space: normal; }
+.track-list.narrow .track-row, .suggestion.track-card { display: grid; grid-template: "play art name key" auto "play art name bpm" auto "note note note note" auto "video video video video" auto / 2.25rem 2.6rem minmax(0, 1fr) 3rem; gap: .15rem .5rem; padding: .6rem; }
+.track-list.narrow .track-row:not(.listed) { grid-template-columns: 0 2.6rem minmax(0,1fr) 3rem; }
+:is(.track-list.narrow, .mix-songs, .results) .track-card .track-time { display: none; }
+:is(.track-list.narrow, .mix-songs, .results) .track-note { white-space: normal; color: var(--muted); font-size: .82rem; }
+:is(.track-list.narrow, .mix-songs, .results) .track-note:empty { display: none; }
+:is(.track-list.narrow, .mix-songs, .results) .youtube-link { width: 100%; justify-content: flex-end; }
+:is(.track-list.narrow, .mix-songs, .results) .youtube-link a { margin-right: auto; }
+.covers .track-row .key-chip { width: 100%; }
+.covers .track-row .track-name { align-self: start; }
+.track-list.covers .youtube-link { width: 100%; gap: .15rem; justify-content: space-between; }
+.covers .track-card .youtube-link > a:first-child { justify-content: center; padding: 0; width: 2.75rem; }
+@media (max-width: 370px) { .track-list.covers { gap: .65rem; } .track-list.covers .track-row { padding: .4rem; } }
+:is(.covers, .compact, .deck-head, .download) .youtube-link a { font-size: 0; gap: 0; padding: .3rem; }
+.deck-head .youtube-link { gap: .12rem; flex-wrap: wrap; }
+.download.track-card { grid-template: "art name play" auto "art info info" auto "tools tools tools" auto "bar bar bar" auto / 3.4rem minmax(0, 1fr) auto; }
+.download .download-main { grid-area: info; }
+.download .download-tools { grid-area: tools; justify-content: flex-end; }
+.download progress { grid-area: bar; }
+.pipe-song .youtube-link { justify-content: flex-end; }
+@container (max-width: 900px) {
+  .track-list:not(.covers, .narrow) .track-row.listed, .track-card.set-step { grid-template: "play art name key bpm time" auto "note note note video video video" auto / 2.4rem 2.8rem minmax(0,1fr) 3.3rem 3.4rem 4rem; }
+  .track-list.compact .track-row { grid-template: "art name key bpm" auto "video video deck deck" auto / 2.8rem minmax(0,1fr) 3rem 3rem; }
+}
+@container (max-width: 590px) {
+  .track-list:not(.covers, .narrow) .track-row.listed, .track-card.set-step { grid-template: "art name key play" auto "art name bpm play" auto "note note note note" auto "video video video video" auto / 3.2rem minmax(0,1fr) 3rem 2.75rem; gap: .15rem .6rem; }
+  .track-row .track-time, .set-step .track-time { display: none; }
+  .track-list:not(.covers) .track-row.listed > .youtube-link, .set-step > .youtube-link { width: 100%; justify-content: flex-end; }
+  .track-card:not(.covers *) .youtube-link > a:first-child { margin-right: auto; }
+  .track-card .pick, .track-card .flash { width: 2.75rem; min-height: 2.75rem; }
+  .track-card .youtube-link { gap: .25rem; }
+}
+.cluster-songs circle { filter: drop-shadow(0 0 5px color-mix(in srgb, var(--family) 35%, transparent)); }
+.like .music-map svg { background: radial-gradient(ellipse at 50% 50%, #1c2633, #101416 65%); }

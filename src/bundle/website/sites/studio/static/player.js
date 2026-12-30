@@ -88,7 +88,8 @@ function spotify() {
 export function play(song, songs = [], { at = 0, paused = false } = {}) {
   close();
   track = song;
-  queue = songs.filter(playable).slice(Math.max(0, songs.findIndex(isPlaying) - QUEUE / 2)).slice(0, QUEUE);
+  const ready = songs.filter(playable);
+  queue = ready.slice(Math.max(0, ready.findIndex(isPlaying) - QUEUE / 2)).slice(0, QUEUE);
   document.dispatchEvent(new Event("dock"));
   const { lead, toggle, main } = song.available ? sound(at, paused) : spotify();
   const [back, on] = [button("dock-skip previous", "Previous song", () => skip(-1)), button("dock-skip", "Next song", () => skip(1))];

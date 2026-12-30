@@ -1,7 +1,7 @@
 import { shortcut } from "./audio-keys.js";
 // The Sets page: each recorded set as a strip of its transitions, and one of them step by step.
 
-import { RELATION, bpm, cover, keyChip, signed, title } from "./tracks.js";
+import { RELATION, bpm, signed, title, trackHue, trackRow } from "./tracks.js";
 import { api, day, element, plural } from "./ui.js";
 import { shape } from "./viewport.js";
 
@@ -33,18 +33,21 @@ function lesson(transitions) {
     : `${key} of ${real} transitions clash in key. Next time, choose the next track from the same or a neighbouring colour.`;
 }
 
+let queue = [];
+function setRow(track, at, note) {
+  const row = trackRow(track, { variant: "set-step", note, queue: () => queue });
+  row.querySelector(".track-time").textContent = clock(at);
+  return row;
+}
+
 function step(transition, tracks) {
   const target = tracks[transition.target];
   const facts = [SAID[transition.verdict]];
   if (transition.tempo_pct != null) facts.push(`${signed(transition.tempo_pct)}% tempo to match`);
   if (!["key", "both"].includes(transition.verdict)) facts.push(RELATION[transition.relation]);
-  const item = element("li", { className: "set-step" }, [
-    element("span", { className: "track-time", textContent: clock(transition.at) }), cover(target), keyChip(target),
-    element("div", {}, [element("strong", {}, [link(target)]), element("small", { textContent: transition.verdict === "skipped" ? SAID.skipped : facts.join(", ") })]),
-    element("span", { className: "track-bpm", textContent: bpm(target.bpm) }),
-  ]);
+  const item = setRow(target, transition.at, transition.verdict === "skipped" ? SAID.skipped : facts.join(", "));
   item.dataset.verdict = transition.verdict;
-  if (transition.bridge) item.children[3].append(element("small", { className: "bridge" }, ["Would have joined them: ", link(tracks[transition.bridge])]));
+  if (transition.bridge) item.querySelector(".track-note").append(element("small", { className: "bridge" }, ["Would have joined them: ", link(tracks[transition.bridge])]));
   return item;
 }
 
@@ -67,7 +70,7 @@ function curve(set) {
   });
   const dots = spots.filter(({ y }) => y != null).map(({ track, x, y }) => {
     const dot = shape("circle", { cx: x, cy: y, r: 9 }, [shape("title", {}, [`${title(track)}, ${bpm(track.bpm)} BPM`])]);
-    if (track.camelot) dot.style.setProperty("--hue", String((parseInt(track.camelot, 10) - 1) * 30));
+    if (track.camelot) dot.style.setProperty("--hue", String(trackHue(track)));
     return dot;
   });
   const words = [low, high].map((tempo, index) => shape("text", { x: 0, y: [178, 20][index] }, [`${bpm(tempo)} BPM`]));
@@ -91,7 +94,8 @@ async function open(id) {
   const set = await api(`/api/audio/sets/${encodeURIComponent(id)}`);
   if (id !== selected) return;
   const { easy, real } = tally(set.transitions.map((transition) => transition.verdict));
-  const first = set.tracks[set.plays[0].track];
+  queue = set.plays.map(({ track }) => set.tracks[track]).filter(Boolean);
+  const first = queue[0];
   view.replaceChildren(
     element("div", { className: "card" }, [
       element("h2", { textContent: `${day(set.at)}, ${plural(set.plays.length, "track")}` }),
@@ -100,7 +104,7 @@ async function open(id) {
       curve(set),
     ]),
     element("ol", { className: "set-steps" }, [
-      element("li", { className: "set-step" }, [element("span", { className: "track-time", textContent: clock(set.at) }), cover(first), keyChip(first), element("div", {}, [element("strong", {}, [link(first)]), element("small", { textContent: "Opening track" })]), element("span", { className: "track-bpm", textContent: bpm(first.bpm) })]),
+      setRow(first, set.at, "Opening track"),
       ...set.transitions.map((transition) => step(transition, set.tracks)),
     ]),
   );

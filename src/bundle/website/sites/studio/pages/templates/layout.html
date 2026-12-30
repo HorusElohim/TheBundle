@@ -42,6 +42,26 @@
   <div class="content" id="content" tabindex="-1">{% block main %}{% endblock %}</div>
   {% if active in ("audio", "export", "radio", "practice", "sets", "devices") %}
   <script type="module" src="{{ url_for('static', path='audio-keys.js') }}"></script>
+  {% if active != "devices" %}
+  <script type="module" src="{{ url_for('static', path='playlist.js') }}"></script>
+  <dialog class="sheet playlist-sheet" data-playlist-sheet aria-labelledby="selection-title">
+    <form method="dialog"><button class="sheet-close" aria-label="Close playlist">×</button></form>
+    <h2 id="selection-title">My playlist</h2>
+    <p class="hint" data-selection-summary></p>
+    <div class="actions">
+      <a class="button" data-practice-selection hidden>Open in Practice</a>
+      <button type="button" data-allow-spotify hidden>Allow Spotify playlists</button>
+    </div>
+    <form class="make" data-crate>
+      <label>Playlist name <input name="name" required maxlength="100" autocomplete="off"></label>
+      <label>File for rekordbox <span class="file-name"><input name="file" required maxlength="96" autocomplete="off" spellcheck="false">.xml</span></label>
+      <button type="submit" class="primary" data-create>Create playlist</button>
+      <p class="hint">Creates a Spotify playlist with matched songs and exports local tracks to rekordbox XML.</p>
+    </form>
+    <div class="made" data-made role="status"></div>
+    <ol class="track-list narrow" data-selection></ol>
+  </dialog>
+  {% endif %}
   <nav class="tabs" aria-label="Audio">
     {% for name, address, text in (("audio", "/audio", "Music"), ("export", "/audio/export", "Export"), ("radio", "/audio/radio", "Radio"), ("practice", "/audio/practice", "Practice"), ("sets", "/audio/sets", "Sets")) %}
     <a href="{{ address }}"{% if active == name %} aria-current="page"{% endif %}>{{ text }}</a>

@@ -2,7 +2,8 @@
 
 import { shortcut } from "./audio-keys.js";
 import { syncRows, updateRow } from "./rows.js";
-import { finder, forPractice, keyOf, title, trackRow, youtubeLink } from "./tracks.js";
+import { forgetSpotify, keep } from "./selection.js";
+import { finder, forPractice, keyOf, title, trackRow } from "./tracks.js";
 import { api, element, plural, status } from "./ui.js";
 
 const PAGE = 60;
@@ -33,12 +34,12 @@ const SORTS = {
 };
 
 const note = (track) => {
-  if (track.local?.drive) return `Plug in ${track.local.drive} ·`;
-  if (track.source === "spotify" && playlist) return "No local file ·";
-  if (track.source === "spotify") return track.id ? "" : "Not in rekordbox yet ·";
+  if (track.local?.drive) return `Plug in ${track.local.drive}`;
+  if (track.source === "spotify" && playlist) return "No local file";
+  if (track.source === "spotify") return track.id ? "" : "Not in rekordbox yet";
   const cues = track.cues ? plural(track.cues, "cue") : "No cues";
   if (track.available) return track.estimated && track.bpm ? `${cues} · tempo found by Studio` : cues;
-  return `${cues} · ${track.drive ? `on ${track.drive}` : "file not found"}`;
+  return cues;
 };
 
 function draw() {
@@ -55,9 +56,7 @@ function draw() {
 // A playlist can include the same recording twice.
 const rowKey = (track, index) => playlist ? `${index}:${keyOf(track)}` : keyOf(track);
 function musicRow(track) {
-  const item = trackRow(track, { note: note(track), queue: () => list });
-  item.append(youtubeLink(track));
-  return item;
+  return trackRow(track, { note: note(track), queue: () => list });
 }
 
 function fill() {
@@ -104,7 +103,7 @@ function drawSpotify({ connected, problem, client_id: clientId, reads_playlists:
   part("spotify-title").textContent = connected ? "Spotify is connected" : "Connect your Spotify";
   const state = allowed === undefined ? "Studio was updated after it started. Restart it to see your playlists."
     : allowed ? "Choose a playlist. Studio looks for your own files for Practice and rekordbox hot cues."
-      : "Your tracks have their names. One more click lets Studio read your playlists and Liked Songs, and make new ones from the Radio page.";
+      : "Your tracks have their names. One more click lets Studio read your playlists and Liked Songs, and make new ones from your shared playlist.";
   part("spotify-text").textContent = connected ? state
     : `Bring in your playlists and Liked Songs, and the artists of the ${plural(own.length, "Spotify track")} you use in rekordbox. You do this once.`;
   status(part("spotify-status"), problem ?? "", Boolean(problem));
@@ -171,6 +170,7 @@ async function run(button, work) {
 part("search").addEventListener("input", draw);
 part("sort").addEventListener("change", draw);
 part("playlist").addEventListener("change", openPlaylist);
+part("add-playlist").onclick = () => keep(playlist, part("playlist").selectedOptions[0].textContent);
 part("recheck").addEventListener("click", openPlaylist);
 part("folder").addEventListener("click", async () => {
   try {
@@ -204,6 +204,6 @@ async function signIn() {
 }
 part("spotify-form").addEventListener("submit", (event) => { event.preventDefault(); signIn(); });
 part("allow").addEventListener("click", signIn);
-part("disconnect").addEventListener("click", async () => { await api("/api/audio/spotify", { method: "DELETE" }); await load(); });
+part("disconnect").addEventListener("click", async () => { await api("/api/audio/spotify", { method: "DELETE" }); forgetSpotify(); await load(); });
 
 load().catch((error) => { part("problem").hidden = false; part("problem").textContent = error.message; });

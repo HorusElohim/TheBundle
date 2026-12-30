@@ -617,7 +617,17 @@ use A/L to play the decks and Q/P for their cue buttons. In Sets, Up/Down select
 
 Radio keeps three views mounted: `1` Artist map, `2` Style tree, `3` Song mix. `/audio/styles` opens the second
 view. Selecting a branch with tracks offers a station seeded with up to eight of its songs. Starting that mix uses
-the existing similar-song lookup. Switching views keeps the mix; saving a Spotify playlist still requires a click.
+the existing similar-song lookup. Song Mix colours tracks by Camelot key, or by artist if the key is unknown.
+
+`M` opens one playlist across the audio tools. The shared track card shows its source, opens YouTube, copies a
+link with the lightning button, and uses `+` / `✓` to keep or remove a pick. The name and up to 100 track references
+and display details live in this browser’s local storage for this Studio origin. Shuffle and Clear mix change the
+suggestions, not the playlist. Add all keeps a batch in order. Mix from playlist uses up to eight picks. Only Create
+playlist writes to Spotify or exports XML. Open in Practice uses up to two playable local files.
+
+A missing drive is labelled on the card. The search icon checks for the original or a matching local file on demand,
+then asks Spotify for a match by title and artist. Spotify opens its own player, subject to account and catalogue
+availability. Streaming never makes a track a local file or a playable deck source.
 
 For a DJ who uses rekordbox. Run Studio on the computer that holds the rekordbox library, with the `dj` extra
 (`thebundle[dj]`), and open it at `http://127.0.0.1:8100`: browsers give MIDI, and Spotify its sign-in, only to a page of
@@ -674,7 +684,7 @@ What it stands on:
 - **Similar songs** (`similar.py`), in Radio’s Song mix, gather around the songs the owner picks, in the library or in
   Spotify's catalogue. Library songs are compared by styles, tempo and artist; new ones are by the artists people play next
   to the picked ones (ListenBrainz), searched in the owner's Spotify. Only the picked songs are looked up, and where nobody
-  knows their artist, the library songs most like them. A cluster becomes a playlist twice: whole in Spotify, which
+  knows their artist, the library songs most like them. Picks go to the shared playlist: matched songs in Spotify, which
   rekordbox shows, and its files in the XML library with cues, genre and the reason as comment, since rekordbox takes no
   notes for Spotify's songs.
 - **The style tree** (`styles.py`) places a song by the first that knows: the owner's choice, the folder it is kept in, its
@@ -685,7 +695,7 @@ What it stands on:
   in a frame: the audio pages allow that one address in their policy, and none of Spotify's code runs in Studio.
 - **The way to rekordbox** (`pipeline.py`) keeps one list, takes new links while it works, goes on after a restart, and tells the pages every change over
   `/ws/pipeline` as `RunEvent`, `SongEvent` or `StepEvent`. `matching.py` finds a song's file by title, artist and remix, and
-  the owner can choose another. On Music and Export, *YouTube* opens the known video or a search for the artist and
+  the owner can choose another. On track cards, *YouTube* opens the known video or a search for the artist and
   title in a separate tab. The lightning button copies the known video URL or, on click, asks YouTube for just the
   first result and shows its title. Check the version: the first result is a guess. If clipboard access is blocked,
   copy the displayed link manually. Neither action queues a download. *Automatic* processes files, not search results.

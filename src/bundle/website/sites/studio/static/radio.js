@@ -1,12 +1,12 @@
 // The Radio page: all music as a map of artists, a playlist that grows from the ones clicked, and its way into Spotify.
 
 import { boxOf, dots, layout } from "./map.js";
-import { mark, play, playable } from "./player.js";
-import { bpm, cover, title } from "./tracks.js";
+import { mark } from "./player.js";
+import { keep } from "./selection.js";
+import { trackRow, title } from "./tracks.js";
 import { api, element, plural, status } from "./ui.js";
 import { Viewport, shape } from "./viewport.js";
 
-const DRAFT = "studio-radio"; // the playlist kept while the owner is on Spotify's sign-in page
 const page = document.querySelector("[data-radio]");
 const part = (name) => page.querySelector(`[data-${name}]`);
 const svg = part("map");
@@ -20,7 +20,6 @@ let byId = new Map();
 let guests = []; // artists of the playlist who are not on the map otherwise
 let seeds = [];
 let songs = []; // the playlist
-let named = false; // the owner wrote a name
 let asked = 0;
 
 const length = (seconds) => { const minutes = Math.round(seconds / 60); return minutes < 60 ? `${minutes} min` : `${Math.floor(minutes / 60)} h ${minutes % 60} min`; };
@@ -200,10 +199,9 @@ async function mix(first) {
   part("mix").hidden = !seeds.length;
   part("empty-mix").hidden = seeds.length > 0;
   part("seeds").replaceChildren(...seeds.map((id) => element("li", {}, [element("button", { type: "button", textContent: `${byId.get(id).name} ×`, ariaLabel: `Take out ${byId.get(id).name}`, onclick: () => toggle(id) })])));
-  if (!named) part("make").elements.name.value = `${seeds.map((id) => byId.get(id).name).join(" + ")} radio`.slice(0, 100);
   if (!seeds.length) { songs = []; guests = []; part("jump").hidden = true; paint(); return; }
   paint();
-  part("submit").disabled = true;
+  part("add-radio").disabled = true;
   part("songs").setAttribute("aria-busy", "true");
   status(part("mix-status"), "Finding songs that fit…");
   try {
@@ -217,53 +215,30 @@ async function mix(first) {
 }
 
 // From the file when it is here, else in Spotify's player.
-const forPlayer = (song) => ({ ...songOf(song.track), ...song, id: song.track });
+const forPlayer = (song) => ({ ...songOf(song.track), ...song, id: songOf(song.track)?.id || null });
 
 function drawSongs() {
   const fresh = songs.filter((song) => song.new).length;
   part("songs").replaceChildren(...songs.map((song) => {
     const track = forPlayer(song);
-    const listen = element("button", { type: "button", className: "track-play", ariaLabel: `Play ${song.title}`, disabled: !playable(track), onclick: () => play(track, songs.map(forPlayer)) });
-    const drop = element("button", { type: "button", className: "drop", textContent: "×", ariaLabel: `Leave out ${song.title}`, onclick: () => { songs = songs.filter((other) => other !== song); drawSongs(); } });
-    const row = element("li", {}, [listen, cover(track), element("span", { className: "track-name" }, [element("strong", { textContent: song.title }), element("small", { textContent: song.artist })]), element("span", { className: "fresh", textContent: song.new ? "New" : "" }), drop]);
-    row.dataset.song = song.track ?? song.spotify_id;
+    const drop = element("button", { type: "button", className: "drop", textContent: "×", ariaLabel: `Dismiss ${song.title}`, onclick: () => { songs = songs.filter((other) => other !== song); drawSongs(); } });
+    const row = trackRow(track, { variant: "suggestion", note: song.new ? "New to you" : "", tools: [drop], queue: () => songs.map(forPlayer) });
     row.onpointerenter = () => point(song.near, true);
     row.onpointerleave = () => point(song.near, false);
     return row;
   }));
   part("jump").hidden = !songs.length;
   part("jump").textContent = `See the ${plural(songs.length, "song")}`;
-  part("submit").disabled = !songs.length;
-  part("submit").textContent = found.spotify.makes_playlists ? "Create in Spotify" : "Allow in Spotify, then create";
+  part("add-radio").disabled = !songs.length;
   part("songs").dataset.facts = `${plural(songs.length, "song")}, ${fresh} new to you, ${length(songs.reduce((sum, song) => sum + song.duration_s, 0))}`;
   paint();
 }
 
 const point = (id, on) => circles.querySelector(`[data-artist="${CSS.escape(id)}"]`)?.classList.toggle("pointed", on);
 
-part("make").addEventListener("submit", async (event) => {
-  event.preventDefault();
-  const name = part("make").elements.name.value.trim();
-  if (!name || !songs.length) return;
-  part("submit").disabled = true;
-  try {
-    if (!found.spotify.makes_playlists) {
-      sessionStorage.setItem(DRAFT, JSON.stringify({ seeds, songs, name, blend: part("new").value, count: part("count").value }));
-      const { url } = await api("/api/audio/spotify", { method: "POST", body: JSON.stringify({ page: "/audio/radio" }) });
-      location.href = url;
-      return;
-    }
-    status(part("mix-status"), "Creating your playlist…");
-    const { url } = await api("/api/audio/radio/playlist", { method: "POST", body: JSON.stringify({ name, tracks: songs.map((song) => song.spotify_id) }) });
-    status(part("mix-status"), `“${name}” is in your Spotify. `);
-    part("mix-status").append(element("a", { href: url, target: "_blank", rel: "noopener", textContent: "Open it in Spotify" }));
-  } catch (error) { status(part("mix-status"), error.message, true); }
-  part("submit").disabled = false;
-});
-
-part("make").elements.name.addEventListener("input", ({ target }) => { named = Boolean(target.value.trim()); });
+part("add-radio").onclick = () => keep(songs.map(forPlayer), `${seeds.map((id) => byId.get(id).name).join(" + ")} radio`);
 part("shuffle").addEventListener("click", () => mix());
-part("clear").addEventListener("click", () => { seeds = []; named = false; mix(); view.fly(view.whole); });
+part("clear").addEventListener("click", () => { seeds = []; mix(); view.fly(view.whole); });
 part("new").addEventListener("change", () => mix());
 part("count").addEventListener("change", () => mix());
 part("surprise").addEventListener("click", () => {
@@ -295,25 +270,7 @@ part("search").addEventListener("change", ({ target }) => {
 });
 part("search").addEventListener("input", ({ target }) => target.setCustomValidity(""));
 
-function restore() {
-  const draft = JSON.parse(sessionStorage.getItem(DRAFT) ?? "null");
-  sessionStorage.removeItem(DRAFT);
-  if (!draft || !draft.seeds.every((id) => byId.has(id))) return;
-  ({ seeds, songs } = draft);
-  named = true;
-  part("make").elements.name.value = draft.name;
-  part("new").value = draft.blend;
-  part("count").value = draft.count;
-  part("mix").hidden = false;
-  part("empty-mix").hidden = true;
-  part("seeds").replaceChildren(...seeds.map((id) => element("li", {}, [element("button", { type: "button", textContent: `${byId.get(id).name} ×`, onclick: () => toggle(id) })])));
-  invite();
-  drawSongs();
-  status(part("mix-status"), found.spotify.makes_playlists ? "Spotify is ready. Create your playlist." : found.spotify.problem ?? "Spotify did not allow it yet.", !found.spotify.makes_playlists);
-}
-
 async function load() {
-  const before = nodes.length;
   found = await api("/api/audio/radio");
   const own = found.artists.filter((artist) => artist.songs.length).length;
   part("invite").hidden = found.started || found.learning;
@@ -324,7 +281,6 @@ async function load() {
     : found.started ? `${plural(Object.keys(found.songs).length, "song")} by ${plural(own, "artist")}, and ${found.artists.length - own} more to discover` : "Playlists that start from the music you love";
   if (found.started && !seeds.length) draw();
   if (found.learning) setTimeout(() => load().catch(fail), 4000);
-  else if (!before) restore();
 }
 
 part("start").addEventListener("click", async () => {

@@ -388,6 +388,27 @@ class AudioService:
 
         return [self.view(known.get(key) or named(key, seconds)) for key, seconds in entries]
 
+    async def preview(self, track_id: str) -> dict[str, Any]:
+        """Resolve an offline row on demand. A Spotify reference never makes a file available to a deck."""
+        track = await self.track(track_id)
+        if track.available or track.spotify_id:
+            return self.view(track)
+        await self.added.scan()
+        tracks = await self.tracks()
+        match = await asyncio.to_thread(
+            lambda: matching.Files(tracks.values()).find(track.title or "", track.artist or "", track.duration_s)
+        )
+        if match and match.available:
+            return self.view(match)
+        try:
+            spotify_id = await self.radio.on_spotify(track)
+        except (SpotifyError, httpx.HTTPError) as error:
+            raise AudioConflict("Spotify could not look up this track. Check the connection on Music.") from error
+        if not spotify_id:
+            reason = f"Connect {track.drive}" if track.drive else "Restore the missing file"
+            raise AudioConflict(f"{reason} to play this track. No Spotify match is available.")
+        return {**self.view(track), "spotify_id": spotify_id}
+
     async def playlist_files(self, playlist_id: str) -> list[dict[str, Any]]:
         """Keep the playlist intact and offer the owner's file beside each song, without starting an export."""
         songs = await self.playlist(playlist_id)
@@ -546,7 +567,7 @@ class AudioService:
     async def make_crate(self, name: str, about: str, songs: list[Chosen], file: str) -> dict[str, Any]:
         """A playlist twice, because rekordbox takes notes and cues for files only: all songs in the owner's Spotify, which
         rekordbox shows too, and the files with cues, style and notes in the XML library `file`."""
-        library = {key_of(track): track for track in await self._all_music()}
+        library = await self.tracks()
         files = [song for song in songs if song.track in library and library[song.track].source != "spotify"]
         answer: dict[str, Any] = {"spotify": None, "rekordbox": None, "problem": None}
         if files:

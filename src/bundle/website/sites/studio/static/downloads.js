@@ -1,8 +1,7 @@
 // Everything fetched from YouTube, on the Export page: its files, and what happens to those still under way.
 
-import { play } from "./player.js";
 import { syncRows, updateRow } from "./rows.js";
-import { cover, flashButton, time } from "./tracks.js";
+import { trackRow, time } from "./tracks.js";
 import { api, element, plural, status } from "./ui.js";
 
 const URL = "/api/audio/downloads";
@@ -34,18 +33,15 @@ function progress(item, one) {
 function card(one, shows) {
   const button = (text, label, onclick, className = "") => element("button", { type: "button", className, textContent: text, ariaLabel: label, title: label, onclick });
   const name = one.title || `youtu.be/${one.id}`;
-  const tools = [flashButton(`Copy YouTube link for ${name}`, name, `https://www.youtube.com/watch?v=${one.id}`)];
-  if (one.track) tools.push(button("", `Play ${name}`, () => play({ id: one.track, title: one.title, artist: one.artist, source: "file", available: true, duration_s: one.duration_s, cover: one.cover }), "track-play"));
+  const tools = [];
   if (one.track && shows) tools.push(button("Show in Finder", `Show ${name} in the Finder`, () => run(() => api(`${URL}/${one.id}/show`, { method: "POST" })), "link"));
   if (one.state === "failed") tools.push(button("Try again", `Try ${name} again`, () => again(one), "link"));
   tools.push(button("×", active(one) ? `Stop ${name}` : `Take ${name} off the list. Its files stay.`, () => run(async () => draw(await api(`${URL}/${one.id}`, { method: "DELETE" }))), "drop"));
-  const title = one.track ? element("a", { href: `/audio/tracks/${one.track}`, textContent: name }) : element("strong", { textContent: name });
-  const by = [one.artist, one.duration_s ? time(one.duration_s) : ""].filter(Boolean).join(" · ");
-  const item = element("li", { className: "download" }, [
-    cover(one),
-    element("div", { className: "download-main" }, [title, element("small", { textContent: by }), element("small", { className: "says", textContent: SAYS[one.state](one) })]),
-    element("div", { className: "download-tools" }, tools),
-  ]);
+  const track = { ...one, id: one.track, title: name, video: one.id, source: "file", available: Boolean(one.track) };
+  const detail = element("div", { className: "download-main" }, [element("small", { className: "says", textContent: SAYS[one.state](one) })]);
+  const item = trackRow(track, { variant: "download", detail, tools, playButton: Boolean(one.track) });
+  item.querySelector(".youtube-link").classList.add("download-tools");
+  if (one.duration_s) item.querySelector(".track-name small").append(` · ${time(one.duration_s)}`);
   item.dataset.state = one.state;
   if (active(one)) {
     const bar = element("progress", { max: 1, ariaLabel: `Progress of ${name}` });

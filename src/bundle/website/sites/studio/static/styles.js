@@ -194,7 +194,7 @@ function drawBranch() {
       element("p", { className: "hint", textContent: `${BASIS[found.places[song].basis]}.` }), element("div", { className: "actions" }, [element("button", { type: "button", className: "primary", textContent: "Find similar songs", onclick: () => like(picked) }), picker(picked)]),
     ])] : []),
     ...(children.length && !picked ? [element("div", { className: "twigs" }, children.map((child) => element("button", { type: "button", className: child.count ? "" : "bare", onclick: () => choose(child.id) }, [child.name, element("small", { textContent: String(child.count) })])))] : []),
-    songs.length ? element("ul", { className: "track-list narrow" }, songs.map((track) => { const row = trackRow(track); row.classList.toggle("chosen", track.id === song); return row; }))
+    songs.length ? element("ul", { className: "track-list narrow" }, songs.map((track) => { const row = trackRow(track, { queue: () => songs }); row.classList.toggle("chosen", track.id === song); return row; }))
       : element("p", { className: "hint", textContent: "None of your songs are here yet: a style to discover." }),
   );
 }
@@ -203,7 +203,7 @@ function drawUnplaced() {
   const songs = found.songs.filter((id) => !found.places[id]).map((id) => library.get(id)).filter(Boolean).sort((a, b) => b.plays - a.plays);
   part("unplaced").hidden = !songs.length || found.growing || !found.grown;
   page.querySelector("#unplaced-title").textContent = `${plural(songs.length, "song")} without a place`;
-  part("unplaced-tracks").replaceChildren(...songs.slice(0, shown).map((track) => { const row = trackRow(track); row.querySelector(".track-note").replaceChildren(picker(track)); return row; }));
+  part("unplaced-tracks").replaceChildren(...songs.slice(0, shown).map((track) => { const row = trackRow(track, { queue: () => songs }); row.querySelector(".track-note").replaceChildren(picker(track)); return row; }));
   part("more").hidden = songs.length <= shown;
 }
 
@@ -237,7 +237,7 @@ const fail = (error) => { part("problem").hidden = false; part("problem").textCo
 
 async function load() {
   found = await api("/api/audio/styles");
-  know(library, found.styles);
+  know(library);
   refresh();
   if (found.growing) setTimeout(() => load().catch(fail), 2500);
   else drawBranch();
