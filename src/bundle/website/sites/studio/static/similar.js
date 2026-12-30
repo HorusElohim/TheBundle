@@ -1,4 +1,4 @@
-// Finding similar songs on the Style tree page: search for songs, see what is like them gathered around, and make a playlist
+// Song mix on Radio: search for songs, see what is like them gathered around, and make a playlist
 // of it for Spotify and rekordbox.
 
 import { layout } from "./cluster.js";
@@ -87,7 +87,19 @@ export function add(seed) {
   gather();
 }
 
-export const like = (track) => { seeds = []; named = false; add(asSeed(track)); };
+export function station(tracks, name) {
+  document.querySelector('[data-mode="songs"]').click();
+  part("find").value = "";
+  part("results").hidden = true;
+  searched++;
+  seeds = tracks.slice(0, MOST).map(asSeed);
+  named = Boolean(name);
+  if (named) part("crate").elements.name.value = name;
+  gather();
+  document.querySelector(".stations").scrollIntoView({ block: "nearest" });
+}
+
+export const like = (track) => station([track]);
 
 function remove(key) {
   seeds = seeds.filter((song) => keyOf(song) !== key);
@@ -97,7 +109,6 @@ function remove(key) {
 function drawSeeds() {
   part("picked").replaceChildren(...seeds.map((song) => element("li", {}, [element("button", { type: "button", textContent: `${song.title} ×`, ariaLabel: `Take out ${song.title}`, onclick: () => remove(keyOf(song)) })])));
   part("like").hidden = !seeds.length;
-  part("tree-part").hidden = seeds.length > 0;
   if (!named) part("crate").elements.name.value = `Like ${seeds.map((song) => song.title).join(" + ")}`.slice(0, 100);
 }
 

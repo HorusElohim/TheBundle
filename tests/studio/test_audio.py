@@ -1162,6 +1162,126 @@ def audio_page(radio):
             thread.join(10)
 
 
+def test_style_radio_keeps_the_mix_when_switching_maps(audio_page):
+    page, url = audio_page
+    page.goto(f"{url}/audio/radio")
+    response = page.request.put(f"{url}/api/audio/tracks/kicks/style", data={"style": "house"})
+    assert response.ok
+    page.get_by_role("button", name="Style tree", exact=True).click()
+    page.locator("[data-branches] [data-family=house]").click()
+    page.get_by_role("button", name="Start House radio").click()
+    page.locator("[data-picked]").filter(has_text="Kicks & co").wait_for()
+    page.locator("#song-playlist li").first.wait_for()
+    name = page.locator("[data-crate] [name=name]")
+    name.fill("My warm-up")
+    page.get_by_role("button", name="Artist map").click()
+    page.get_by_role("button", name="Draw my map").click()
+    page.locator("[data-map] g.artist").first.wait_for(timeout=10000)
+    page.get_by_role("button", name="Song mix").click()
+    assert name.input_value() == "My warm-up"
+    page.get_by_role("button", name="Style tree", exact=True).click()
+    assert page.locator("[data-branch] h2").inner_text() == "House"
+    page.goto(f"{url}/audio/styles")
+    page.locator("[data-tree]").wait_for()
+    assert page.locator("[data-mode=styles]").get_attribute("aria-pressed") == "true"
+
+
+def test_audio_shortcuts_switch_views_and_leave_typing_alone(audio_page):
+    page, url = audio_page
+    page.goto(f"{url}/audio/radio")
+    keys = page.keyboard
+    keys.press("?")
+    page.get_by_role("dialog", name="Keyboard shortcuts").wait_for()
+    keys.press("Escape")
+    keys.press("3")
+    keys.press("/")
+    field = page.locator("[data-find]:focus")
+    field.wait_for()
+    keys.type("f2?")
+    assert field.input_value() == "f2?"
+    field.blur()
+    keys.press("f")
+    page.get_by_role("button", name="Exit fullscreen").wait_for()
+    assert page.evaluate("document.fullscreenElement === document.documentElement")
+    keys.press("2")
+    page.locator("[data-tree]").wait_for()
+    keys.press("f")
+    page.get_by_role("button", name="Enter fullscreen").wait_for()
+    keys.press("3")
+    assert page.locator("[data-find]").input_value() == "f2?"
+
+
+def test_practice_shortcuts_play_a_deck_without_rewriting_idle_controls(audio_page):
+    page, url = audio_page
+    page.goto(f"{url}/audio/practice?deck1=kicks")
+    deck = page.locator('[data-deck="1"]')
+    deck.locator(".deck-head strong").filter(has_text="Kicks & co").wait_for()
+    second = page.locator('[data-deck="2"] .play').element_handle()
+    second.evaluate("el => { el.initial = el.firstChild; }")
+    page.keyboard.press("a")
+    deck.locator(".play.on").wait_for()
+    page.keyboard.press("a")
+    deck.locator(".play:not(.on)").wait_for()
+    assert second.evaluate("el => el.initial === el.firstChild")
+    page.keyboard.press("q")  # set cue at the paused position
+    page.keyboard.down("q")
+    deck.locator(".play.on").wait_for()
+    page.keyboard.up("q")
+    deck.locator(".play:not(.on)").wait_for()
+
+
+def test_track_shortcuts_seek_and_play_the_selected_track(audio_page):
+    page, url = audio_page
+    page.goto(f"{url}/audio/tracks/kicks")
+    page.locator("[data-play]:enabled").wait_for()
+    page.keyboard.press("ArrowRight")
+    assert page.locator("[data-time]").inner_text().startswith("0:05")
+    page.keyboard.press("Space")
+    page.locator("[data-play]").filter(has_text="Pause").wait_for()
+    page.keyboard.press("Space")
+    page.locator("[data-play]").filter(has_text="Play").wait_for()
+
+
+def test_audio_refresh_preserves_matching_rows_and_layout(audio_page):
+    page, url = audio_page
+    page.goto(f"{url}/audio")
+    row = page.locator('[data-tracks] [data-id="kicks"]').element_handle()
+    page.locator("[data-search]").fill("Kicks")
+    assert row.evaluate("el => el.isConnected")
+    page.locator("[data-search]").blur()
+    page.keyboard.press("v")
+    page.locator("[data-tracks].covers").wait_for()
+    assert row.evaluate("el => el.isConnected")
+    page.locator("[data-search]").fill("something that does not match")
+    page.locator("[data-empty]").wait_for()
+
+
+def test_sets_switch_steps_from_the_keyboard(audio_page):
+    page, url = audio_page
+    page.goto(f"{url}/audio/sets")
+    steps = page.locator(".set-step")
+    steps.first.wait_for()
+    page.keyboard.press("ArrowDown")
+    assert steps.nth(1).get_attribute("aria-current") == "step"
+    page.keyboard.press("ArrowUp")
+    assert steps.first.get_attribute("aria-current") == "step"
+
+
+def test_audio_shortcuts_offer_focus_mode_without_native_fullscreen(audio_page):
+    page, url = audio_page
+    page.add_init_script("Element.prototype.requestFullscreen = undefined")
+    page.goto(f"{url}/audio")
+    page.keyboard.press("f")
+    page.locator("body.focus-mode").wait_for()
+    page.keyboard.press("Escape")
+    page.get_by_role("button", name="Enter fullscreen").wait_for()
+    page.locator("[data-tracks] [data-id=kicks] .track-play").click()
+    page.locator(".dock-play.on").wait_for()
+    page.locator("[data-tracks] [data-id=kicks] .track-play").blur()
+    page.keyboard.press("Space")
+    page.locator(".dock-play:not(.on)").wait_for()
+
+
 def test_download_progress_keeps_the_same_row_and_focused_stop_button(youtube, audio_page):
     page, url = audio_page
     page.goto(f"{url}/audio/export")

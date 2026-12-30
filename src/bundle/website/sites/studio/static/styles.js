@@ -1,6 +1,6 @@
 // The Style tree page: the tree, moving around in it, and the songs of the branch or leaf the owner chose.
 
-import { know, like } from "./similar.js";
+import { know, like, station } from "./similar.js";
 import { bpm, title, trackRow } from "./tracks.js";
 import { TRUNK, clusterRadius, layout, path } from "./tree.js";
 import { api, element, plural } from "./ui.js";
@@ -183,10 +183,15 @@ function drawBranch() {
   panel.replaceChildren(
     element("div", { className: "block-head" }, [element("h2", { textContent: node.name }), element("button", { type: "button", textContent: node.id === node.family ? "Whole tree" : `All ${styleOf(node.family).name}`, onclick: () => choose(node.id === node.family ? null : node.family) })]),
     element("p", { className: "hint", textContent: [node.about, `${tempo(node)}.`].filter(Boolean).join(" ") }),
+    ...(songs.length && !picked ? [element("div", { className: "actions" }, [
+      element("button", { type: "button", className: "primary", textContent: `Start ${node.name} radio`,
+        onclick: () => station(songs, `${node.name} radio`) }),
+      element("small", { className: "hint", textContent: "Use up to eight songs. Titles and artists go to ListenBrainz." }),
+    ])] : []),
     ...(picked ? [element("div", { className: "picked" }, [
       element("strong", { textContent: title(picked) }),
       ...found.places[song].styles.map(([id, share]) => { const bar = element("div", { className: "share" }, [element("span", { textContent: styleOf(id).name }), element("i"), element("small", { textContent: `${Math.round(share * 100)}%` })]); bar.style.setProperty("--share", share); bar.dataset.family = styleOf(id).family; return bar; }),
-      element("p", { className: "hint", textContent: `${BASIS[found.places[song].basis]}.` }), element("div", { className: "actions" }, [element("button", { type: "button", className: "primary", textContent: "Find similar songs", onclick: () => { like(picked); page.scrollIntoView(); } }), picker(picked)]),
+      element("p", { className: "hint", textContent: `${BASIS[found.places[song].basis]}.` }), element("div", { className: "actions" }, [element("button", { type: "button", className: "primary", textContent: "Find similar songs", onclick: () => like(picked) }), picker(picked)]),
     ])] : []),
     ...(children.length && !picked ? [element("div", { className: "twigs" }, children.map((child) => element("button", { type: "button", className: child.count ? "" : "bare", onclick: () => choose(child.id) }, [child.name, element("small", { textContent: String(child.count) })])))] : []),
     songs.length ? element("ul", { className: "track-list narrow" }, songs.map((track) => { const row = trackRow(track); row.classList.toggle("chosen", track.id === song); return row; }))
@@ -217,6 +222,10 @@ function refresh() {
   view.whole = whole;
   if (first) view.show(whole);
   else if (!chosen && !view.dragged) view.fly(whole);
+  if (!part("invite").dataset.ready) {
+    part("invite").open = !Object.keys(found.places).length;
+    part("invite").dataset.ready = "true";
+  }
   part("invite").hidden = found.grown || found.growing;
   part("problem").hidden = !found.problem;
   part("problem").textContent = found.problem ?? "";
@@ -240,5 +249,7 @@ part("grow").addEventListener("click", async () => {
 });
 part("more").addEventListener("click", () => { shown += PAGE; drawUnplaced(); });
 
-library = new Map((await api("/api/audio")).tracks.map((track) => [track.id, track]));
-await load().catch(fail);
+try {
+  library = new Map((await api("/api/audio")).tracks.map((track) => [track.id, track]));
+  await load();
+} catch (error) { fail(error); }

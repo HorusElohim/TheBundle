@@ -1,3 +1,4 @@
+import { shortcut } from "./audio-keys.js";
 // The Sets page: each recorded set as a strip of its transitions, and one of them step by step.
 
 import { RELATION, bpm, cover, keyChip, signed, title } from "./tracks.js";
@@ -73,9 +74,22 @@ function curve(set) {
   return shape("svg", { class: "set-curve", viewBox: "0 0 1000 185", role: "img", "aria-label": `Tempo from ${bpm(low)} to ${bpm(high)} BPM` }, [...lines, ...dots, ...words]);
 }
 
+function choose(step) {
+  if (!step) return;
+  view.querySelector('[aria-current="step"]')?.removeAttribute("aria-current");
+  step.setAttribute("aria-current", "step");
+  step.scrollIntoView({ block: "nearest" });
+}
+const current = () => view.querySelector('[aria-current="step"]');
+shortcut("arrowup", "Previous transition", () => choose(current()?.previousElementSibling));
+shortcut("arrowdown", "Next transition", () => choose(current()?.nextElementSibling));
+view.addEventListener("click", ({ target }) => choose(target.closest(".set-step")));
+let selected;
 async function open(id) {
+  selected = id;
   for (const button of list.querySelectorAll("button")) button.setAttribute("aria-pressed", String(button.value === id));
   const set = await api(`/api/audio/sets/${encodeURIComponent(id)}`);
+  if (id !== selected) return;
   const { easy, real } = tally(set.transitions.map((transition) => transition.verdict));
   const first = set.tracks[set.plays[0].track];
   view.replaceChildren(
@@ -90,6 +104,7 @@ async function open(id) {
       ...set.transitions.map((transition) => step(transition, set.tracks)),
     ]),
   );
+  view.querySelector(".set-step")?.setAttribute("aria-current", "step");
 }
 
 async function load() {
@@ -97,9 +112,14 @@ async function load() {
   if (!sets.length) { view.replaceChildren(element("p", { className: "hint well", textContent: "No recorded sets yet. rekordbox writes one each time you play." })); return; }
   list.replaceChildren(...sets.map((set) => {
     const { easy, real } = tally(set.verdicts);
-    return element("li", {}, [element("button", { type: "button", value: set.id, onclick: () => open(set.id) }, [element("strong", { textContent: day(set.at) }), element("small", { textContent: `${plural(set.tracks, "track")}${real ? `, ${easy} of ${real} easy` : ""}` }), strip(set.verdicts)])]);
+    return element("li", {}, [element("button", { type: "button", value: set.id, onclick: () => open(set.id).catch(fail) }, [element("strong", { textContent: day(set.at) }), element("small", { textContent: `${plural(set.tracks, "track")}${real ? `, ${easy} of ${real} easy` : ""}` }), strip(set.verdicts)])]);
   }));
   await open(sets[0].id);
 }
 
-load().catch((error) => { const problem = page.querySelector("[data-problem]"); problem.hidden = false; problem.textContent = error.message; });
+function fail(error) {
+  const problem = page.querySelector("[data-problem]");
+  problem.hidden = false;
+  problem.textContent = error.message;
+}
+load().catch(fail);

@@ -13,6 +13,7 @@
   <title>{% block title %}TheBundle Studio{% endblock %}</title>
 </head>
 <body>
+  {% if active == "styles" %}{% set active = "radio" %}{% endif %}
   <a class="skip" href="#content">Skip to content</a>
   <header class="rail">
     <a class="brand" href="/"><span class="mark" aria-hidden="true"></span>TheBundle <strong>Studio</strong></a>
@@ -30,7 +31,6 @@
       <a href="/audio/radio"{% if active == "radio" %} aria-current="page"{% endif %}>Radio</a>
       <a href="/audio/practice"{% if active == "practice" %} aria-current="page"{% endif %}>Practice</a>
       <a href="/audio/sets"{% if active == "sets" %} aria-current="page"{% endif %}>Sets</a>
-      <a href="/audio/styles"{% if active == "styles" %} aria-current="page"{% endif %}>Style tree</a>
       <a href="/devices"{% if active == "devices" %} aria-current="page"{% endif %}>Devices</a>
       <p>Manage</p>
       <a href="/jobs"{% if active == "jobs" %} aria-current="page"{% endif %}>Jobs<span class="badge" data-active-jobs hidden></span></a>
@@ -40,9 +40,10 @@
     </nav>
   </header>
   <div class="content" id="content" tabindex="-1">{% block main %}{% endblock %}</div>
-  {% if active in ("audio", "export", "radio", "practice", "sets", "styles", "devices") %}
+  {% if active in ("audio", "export", "radio", "practice", "sets", "devices") %}
+  <script type="module" src="{{ url_for('static', path='audio-keys.js') }}"></script>
   <nav class="tabs" aria-label="Audio">
-    {% for name, address, text in (("audio", "/audio", "Music"), ("export", "/audio/export", "Export"), ("radio", "/audio/radio", "Radio"), ("practice", "/audio/practice", "Practice"), ("sets", "/audio/sets", "Sets"), ("styles", "/audio/styles", "Styles")) %}
+    {% for name, address, text in (("audio", "/audio", "Music"), ("export", "/audio/export", "Export"), ("radio", "/audio/radio", "Radio"), ("practice", "/audio/practice", "Practice"), ("sets", "/audio/sets", "Sets")) %}
     <a href="{{ address }}"{% if active == name %} aria-current="page"{% endif %}>{{ text }}</a>
     {% endfor %}
   </nav>

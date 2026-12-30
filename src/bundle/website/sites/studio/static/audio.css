@@ -127,6 +127,12 @@ circle.now { stroke: var(--accent) !important; stroke-width: 5; animation: beat 
 [data-verdict="tempo"], [data-verdict="key"] { --tone: var(--warn); }
 [data-verdict="both"] { --tone: var(--bad); }
 .set-steps { display: grid; }
+.set-step { cursor: pointer; scroll-margin-block: 6rem; }
+.set-step[aria-current="step"] { background: color-mix(in srgb, var(--accent) 8%, var(--panel)); }
+.set-list button[aria-pressed="true"] { box-shadow: inset 3px 0 var(--accent); }
+@media (min-width: 801px) {
+  .set-list { position: sticky; top: 1rem; max-height: 78dvh; overflow-y: auto; }
+}
 .set-step .track-time { white-space: nowrap; }
 .set-step { display: grid; grid-template-columns: 4.6rem 2.8rem 3rem minmax(0, 1fr) 3.5rem; gap: 1rem; align-items: start; padding: .7rem .8rem; border-left: .25rem solid var(--tone, var(--edge)); }
 .set-curve { display: block; width: 100%; height: auto; overflow: visible; }
@@ -155,6 +161,17 @@ circle.now { stroke: var(--accent) !important; stroke-width: 5; animation: beat 
 .ears .phase-needle, .ears .phase-text { display: none; }
 .ears .phase::after { content: "Close your eyes and listen: one kick, or two?"; color: var(--muted); }
 .ears .deck-tempo { visibility: hidden; }
+.booth .deck { --deck-color: var(--accent); border: 1px solid var(--edge); border-top: 2px solid var(--deck-color); background: linear-gradient(165deg, color-mix(in srgb, var(--deck-color) 7%, var(--panel)), var(--panel) 46%); }
+.deck[data-deck="2"] { --deck-color: #8dbffc; }
+.deck .platter-hub { color: var(--deck-color); }
+.deck .play.on { background: var(--deck-color); border-color: var(--deck-color); }
+.deck .deck-bpm, .deck .track-time, .phase-text { font-variant-numeric: tabular-nums; }
+body.immersive [data-track] .wave { height: clamp(9rem, 26dvh, 23rem); }
+body.immersive [data-discover] :is(.music-map, .tree) svg { height: clamp(18rem, 62dvh, 64rem); }
+@media (min-width: 1001px) {
+  body.immersive [data-practice] { gap: .75rem; }
+  body.immersive .deck, body.immersive .mixer { gap: .6rem; }
+}
 .booth { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 24rem) minmax(0, 1fr); gap: var(--gap); }
 .deck, .mixer { display: grid; gap: 1rem; align-content: start; padding: 1.1rem; border-radius: var(--radius); background: var(--panel); }
 .deck-art { display: block; width: 3.6rem; }
@@ -335,6 +352,36 @@ details.made summary { color: var(--text); font-weight: 600; cursor: pointer; }
 .toolbar.sticky { position: sticky; top: 0; z-index: 6; margin-inline: -.5rem; padding: .6rem .5rem; background: var(--bg); }
 
 /* The radio: a map of the owner's music, and the playlist beside it */
+.tuning { grid-template-columns: minmax(0, 1.5fr) minmax(10rem, 1fr); align-items: center; padding: clamp(1.2rem, 3.4vw, 3.75rem); background: radial-gradient(ellipse at 80% 45%, color-mix(in srgb, var(--accent) 10%, transparent), transparent 60%), var(--panel); overflow: hidden; }
+.tuning-copy { display: grid; gap: 1.1rem; max-width: 35rem; }
+.tuning-copy h2 { font-size: clamp(1.6rem, 3vw, 2.8rem); max-width: 19ch; letter-spacing: -.04em; line-height: 1.06; text-wrap: balance; }
+.tuning-copy p { margin: 0; }
+.dial { position: relative; justify-self: center; width: min(91%, 21rem); aspect-ratio: 1; background: radial-gradient(circle, #10110e 0 2%, var(--accent) 2.5% 11%, transparent 11.5%), repeating-radial-gradient(circle, #272c23 0 1px, #11130f 2px 6px); border-radius: 50%; box-shadow: inset 0 0 0 1px #ffffff16, 0 10px 24px #0005; }
+.dial i { position: absolute; inset: 12%; border: 1px solid #ffffff3d; border-radius: 50%; transform: rotate(40deg); }
+.dial i::before { content: ""; position: absolute; top: 50%; width: 5%; aspect-ratio: 1; border-radius: 50%; transform: translate(-50%, -50%); background: var(--color, var(--accent)); }
+.dial i:nth-child(2) { inset: 23%; transform: rotate(155deg); --color: #77dcff; }
+.dial i:nth-child(3) { inset: 33%; transform: rotate(270deg); --color: #ffb973; }
+.grow.card { display: block; padding: .8rem 1rem; }
+.grow summary { cursor: pointer; color: var(--accent); font-weight: 600; }
+.grow[open] p { margin: .75rem 0; }
+@media (max-width: 620px) {
+  .tuning { grid-template-columns: minmax(0, 1fr); }
+  .dial { grid-row: 1; width: 8rem; }
+}
+.stations { display: flex; gap: clamp(.85rem, 3vw, 2rem); border-bottom: 1px solid var(--edge); }
+.stations button { min-height: 2.8rem; padding: 0 .1rem; border: 0; border-radius: 0; background: none; color: var(--muted); box-shadow: inset 0 -2px transparent; transition: color .15s, box-shadow .15s; }
+.stations [aria-pressed="true"] { color: var(--accent); box-shadow: inset 0 -2px var(--accent); }
+.station { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1rem; }
+.station .sub { margin: 0; }
+[data-discover] { gap: 1rem; }
+[data-discover] .music-map svg, [data-discover] .tree svg { border: 1px solid var(--edge); }
+[data-discover] .branch { background: var(--panel); padding: 1rem; border-radius: var(--radius); }
+@media (max-width: 800px) {
+  .station .tree-view.open .branch { grid-row: 1; max-height: 42dvh; overflow-y: auto; }
+  .stations { justify-content: space-between; gap: .3rem; }
+  .stations button { font-size: .88rem; }
+  [data-discover] :is(.tree, .music-map) svg { height: clamp(18rem, 50dvh, 30rem); }
+}
 .radio-view { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 25rem); gap: 1.4rem; align-items: start; }
 .radio-view[hidden] { display: none; }
 .music-map { position: relative; display: grid; gap: .6rem; margin: 0; }

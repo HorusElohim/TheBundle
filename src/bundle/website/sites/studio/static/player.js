@@ -51,10 +51,13 @@ function sound(at, paused) {
   const wave = new Wave(canvas);
   const clock = element("span", { className: "dock-time" });
   const toggle = button("dock-play", "Play or pause", () => (player.paused ? player.play().catch(() => {}) : player.pause()));
+  let frame;
   const draw = () => {
+    if (player !== audio) return;
     wave.overview(player.currentTime);
-    clock.textContent = `${time(player.currentTime)} / ${time(player.duration || track?.duration_s || 0)}`;
-    if (!player.paused && player === audio) requestAnimationFrame(draw);
+    const text = `${time(player.currentTime)} / ${time(player.duration || track?.duration_s || 0)}`;
+    if (clock.textContent !== text) clock.textContent = text;
+    if (!frame && !player.paused && player === audio) frame = requestAnimationFrame(() => { frame = null; draw(); });
   };
   wave.onresize = draw;
   player.currentTime = at;
@@ -101,9 +104,4 @@ addEventListener("pagehide", keep);
 addEventListener("DOMContentLoaded", () => {
   const kept = JSON.parse(sessionStorage.getItem(PLAYING) ?? "null");
   if (kept && !document.querySelector("[data-practice]")) play(kept.track, kept.queue, kept); // two decks are music enough
-});
-document.addEventListener("keydown", (event) => {
-  if (event.key !== " " || !audio || document.querySelector("[data-track]") || event.target.closest("input, select, textarea, button, a, summary, [role=button]")) return;
-  event.preventDefault();
-  if (audio.paused) audio.play(); else audio.pause();
 });

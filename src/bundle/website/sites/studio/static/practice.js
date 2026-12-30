@@ -1,3 +1,5 @@
+import { shortcut } from "./audio-keys.js";
+import { syncRows, updateRow } from "./rows.js";
 // The Practice page: two decks played from the screen or the controller, and a coach that measures how well they are held
 // together. There is no sync: matching by hand is the exercise.
 
@@ -67,6 +69,11 @@ const panels = booth.decks.map((deck) => {
   for (const end of ["pointerup", "pointerleave"]) cue.addEventListener(end, () => deck.cueUp());
   cue.addEventListener("keydown", (event) => { if ((event.key === " " || event.key === "Enter") && !event.repeat) act(() => deck.cueDown()); });
   cue.addEventListener("keyup", () => deck.cueUp());
+  const leftDeck = deck.number === 1;
+  shortcut(leftDeck ? "a" : "l", `Deck ${deck.number} · play or pause`, () => press(deck));
+  shortcut(leftDeck ? "q" : "p", `Deck ${deck.number} · cue (hold to listen)`, () => act(() => deck.cueDown()), () => deck.cueUp());
+  play.title = leftDeck ? "Play / pause (A)" : "Play / pause (L)";
+  cue.title = leftDeck ? "Cue (Q)" : "Cue (P)";
   const pads = element("div", { className: "deck-pads" });
   const slider = range(`tempo_${deck.number}`, `Deck ${deck.number} tempo`, 0.5, (value) => deck.set("tempo", value));
   const reach = element("button", { type: "button", className: "link", textContent: `±${deck.range}%`, ariaLabel: `Deck ${deck.number} tempo range`, onclick: () => { deck.nextRange(); reach.textContent = `±${deck.range}%`; } });
@@ -167,6 +174,7 @@ async function load(deck, track) {
     panel.artist.textContent = track.artist ?? "";
     panel.key.replaceChildren(keyChip(track));
     panel.art.replaceChildren(cover(track));
+    panel.position = null;
     panel.wave.load(deck.columns, deck.track.analysis, deck.track.cues);
     drawPads(panel);
     const [slowest, fastest] = deck.wander;
@@ -179,12 +187,17 @@ function drawCrate() {
   crate = library.filter(forPractice).filter(finder(part("search").value));
   chosen = Math.min(chosen, Math.max(0, crate.length - 1));
   part("crate-empty").hidden = crate.length > 0;
-  part("crate").replaceChildren(...crate.slice(0, 200).map((track, index) => {
-    const row = trackRow(track, { action: () => load(booth.decks.find((deck) => !deck.track) ?? booth.decks.find((deck) => !deck.playing) ?? booth.decks[1], track) });
-    row.append(element("span", { className: "to-deck" }, booth.decks.map((deck) => element("button", { type: "button", textContent: String(deck.number), ariaLabel: `Load ${title(track)} on deck ${deck.number}`, onclick: () => load(deck, track) }))));
+  syncRows(part("crate"), crate.slice(0, 200), (track) => track.id, (item, song, index) => {
+    const row = updateRow(item, song, crateRow);
     row.classList.toggle("chosen", index === chosen && Boolean(controller));
     return row;
-  }));
+  });
+}
+
+function crateRow(track) {
+  const row = trackRow(track, { action: () => load(booth.decks.find((deck) => !deck.track) ?? booth.decks.find((deck) => !deck.playing) ?? booth.decks[1], track) });
+  row.append(element("span", { className: "to-deck" }, booth.decks.map((deck) => element("button", { type: "button", textContent: String(deck.number), ariaLabel: `Load ${title(track)} on deck ${deck.number}`, onclick: () => load(deck, track) }))));
+  return row;
 }
 
 function browse(steps) {
@@ -199,19 +212,27 @@ async function pair() {
 
 // Every frame: the waves, the numbers, the needle
 
+function text(node, value) {
+  if (node.textContent !== value) node.textContent = value;
+}
+
+for (const panel of panels) panel.wave.onresize = () => { panel.position = null; };
 let frame = 0;
 function draw() {
   frame += 1;
-  for (const { deck, wave, tempo, shift, left, mark, play } of panels) {
-    if (deck.buffer) {
+  for (const panel of panels) {
+    const { deck, wave, tempo, shift, left, mark, play } = panel;
+    if (deck.buffer && (deck.playing || panel.position !== deck.position || panel.tempoPct !== deck.tempoPct)) {
+      panel.position = deck.position;
+      panel.tempoPct = deck.tempoPct;
       wave.zoomed(deck.gridTime, VIEW_S);
       const turned = (deck.position / 1.8) * 360;
       mark.style.transform = `rotate(${turned % 360}deg)`;
-      left.textContent = `−${time(deck.buffer.duration - deck.position)}`;
-      tempo.textContent = deck.bpm ? deck.bpm.toFixed(1) : bpm(null);
-      shift.textContent = `${signed(deck.tempoPct)}%`;
+      text(left, `−${time(deck.buffer.duration - deck.position)}`);
+      text(tempo, deck.bpm ? deck.bpm.toFixed(1) : bpm(null));
+      text(shift, `${signed(deck.tempoPct)}%`);
     }
-    play.textContent = deck.playing ? "Pause" : "Play";
+    text(play, deck.playing ? "Pause" : "Play");
     play.classList.toggle("on", deck.playing);
     if (controller && frame % 4 === 0) {
       controller.level(`meter_${deck.number}`, deck.playing ? deck.loudness : 0);
@@ -220,14 +241,15 @@ function draw() {
     }
   }
   const state = compare(booth);
-  part("check").disabled = !state || Boolean(checking);
+  const disabled = !state || Boolean(checking);
+  if (part("check").disabled !== disabled) part("check").disabled = disabled;
   part("phase").classList.toggle("on", Boolean(state));
   if (state) {
     const { phaseMs, barKnown, beatOffset, tempoPct, incoming } = state;
     part("needle").style.left = `${50 + Math.max(-50, Math.min(50, (phaseMs / incoming.beat.ms) * 100))}%`;
     part("phase").dataset.state = Math.abs(phaseMs) < 10 ? "tight" : Math.abs(phaseMs) < 30 ? "near" : "off";
-    part("phase-text").textContent = `Deck ${incoming.number}: ${Math.abs(phaseMs) < 10 ? "on the beat" : `${Math.abs(phaseMs).toFixed(0)} ms ${phaseMs > 0 ? "ahead" : "behind"}`}, tempo ${signed(tempoPct, 2)}%, ${!barKnown ? "count the bars by ear" : beatOffset ? `bar off by ${plural(beatOffset, "beat")}` : "bars together"}`;
-  } else part("phase-text").textContent = "Play both decks to compare them";
+    text(part("phase-text"), `Deck ${incoming.number}: ${Math.abs(phaseMs) < 10 ? "on the beat" : `${Math.abs(phaseMs).toFixed(0)} ms ${phaseMs > 0 ? "ahead" : "behind"}`}, tempo ${signed(tempoPct, 2)}%, ${!barKnown ? "count the bars by ear" : beatOffset ? `bar off by ${plural(beatOffset, "beat")}` : "bars together"}`);
+  } else text(part("phase-text"), "Play both decks to compare them");
   requestAnimationFrame(draw);
 }
 

@@ -1,3 +1,4 @@
+import { shortcut } from "./audio-keys.js";
 // One track: its waveform and phrases, its hot cues, an edit cut on its beats, and what mixes after it.
 
 import { play as playInDock, stop as closeDock } from "./player.js";
@@ -29,6 +30,7 @@ function parts({ beats, phrases }) {
 }
 const bars = (first, last) => Math.max(1, Math.round((last - first) / 4));
 
+let frame;
 function draw() {
   if (!track) return;
   if (!player.paused) at = player.currentTime - offset;
@@ -36,7 +38,7 @@ function draw() {
   overview.overview(at);
   part("time").textContent = `${time(at)} / ${time(length())}`;
   part("phrase").textContent = phraseAt(at)?.kind ?? "";
-  if (!player.paused) requestAnimationFrame(draw);
+  if (!player.paused && !frame) frame = requestAnimationFrame(() => { frame = null; draw(); });
 }
 
 function seek(t) {
@@ -139,7 +141,7 @@ function scrub(canvas, when) {
       else { seek(at - ((move.clientX - from) / canvas.clientWidth) * VIEW_S); from = move.clientX; }
     };
   });
-  canvas.addEventListener("pointerup", () => { canvas.onpointermove = null; });
+  canvas.addEventListener("lostpointercapture", () => { canvas.onpointermove = null; });
 }
 scrub(part("wave"), false);
 scrub(part("overview"), true);
@@ -151,10 +153,11 @@ part("play").addEventListener("click", () => { if (track.available) toggle(); })
 player.addEventListener("play", () => { closeDock(); part("play").textContent = "Pause"; draw(); });
 player.addEventListener("error", () => { status(part("notice"), "This browser could not play the file. Open Studio in Chrome.", true); });
 player.addEventListener("pause", () => { part("play").textContent = "Play"; });
-document.addEventListener("keydown", (event) => {
-  if (event.target.closest("input, button, a, select, textarea") || event.metaKey || event.ctrlKey) return;
-  if (event.key === " " && !part("play").disabled) { event.preventDefault(); part("play").click(); }
-  const cue = cues.find((candidate) => candidate.hot === Number(event.key) - 1);
+shortcut(" ", "Play or pause", () => part("play").click());
+shortcut("arrowleft", "Back five seconds", () => { if (track?.available) seek(at - 5); });
+shortcut("arrowright", "Forward five seconds", () => { if (track?.available) seek(at + 5); });
+for (let hot = 0; hot < 8; hot++) shortcut(String(hot + 1), `Jump to cue ${String.fromCharCode(65 + hot)}`, () => {
+  const cue = cues.find((candidate) => candidate.hot === hot);
   if (cue) seek(cue.t);
 });
 

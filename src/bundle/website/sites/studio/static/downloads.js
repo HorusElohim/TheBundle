@@ -1,6 +1,7 @@
 // Everything fetched from YouTube, on the Export page: its files, and what happens to those still under way.
 
 import { play } from "./player.js";
+import { syncRows, updateRow } from "./rows.js";
 import { cover, flashButton, time } from "./tracks.js";
 import { api, element, plural, status } from "./ui.js";
 
@@ -23,35 +24,6 @@ let known = null; // the finished ones, to notice a new one
 let onSong = () => {};
 let timer;
 let revision = 0;
-
-// Keep artwork, controls and keyboard focus mounted when only the percentage changes.
-export function updateRow(item, data, build, progress) {
-  const { share, ...details } = data;
-  const signature = JSON.stringify(details);
-  if (item?.signature !== signature) {
-    const next = build(data);
-    next.signature = signature;
-    if (item) item.replaceWith(next);
-    item = next;
-  }
-  if (share != null && item.share !== share) {
-    item.share = share;
-    progress(item, data);
-  }
-  return item;
-}
-
-export function syncRows(list, entries, key, update) {
-  const rows = new Map(Array.from(list.children, (node) => [node.dataset.key, node]));
-  for (const [index, entry] of entries.entries()) {
-    const id = key(entry);
-    const item = update(rows.get(id), entry);
-    rows.delete(id);
-    if (item.dataset.key !== id) item.dataset.key = id;
-    if (list.children[index] !== item) list.insertBefore(item, list.children[index] ?? null);
-  }
-  for (const stale of rows.values()) stale.remove();
-}
 
 function progress(item, one) {
   if (one.state !== "downloading") return;

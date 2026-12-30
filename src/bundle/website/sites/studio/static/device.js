@@ -1,3 +1,4 @@
+import { shortcut } from "./audio-keys.js";
 // One controller, live: what is touched moves on the drawing and says what it is for; its lights can be tested; and the
 // training asks for controls until the hands know where they are.
 
@@ -23,7 +24,12 @@ function describe(control, detail = {}) {
   if (detail.shift) facts.push("with SHIFT");
   if (control.kind === "pad" && detail.mode != null) facts.push(device.pad_modes[detail.mode]);
   if (detail.position && detail.on) facts.push(detail.position);
-  readout.replaceChildren(element("h2", { textContent: name(control) }), element("p", { textContent: control.help }), element("p", { className: "reading", textContent: facts.join(", ") }));
+  if (!readout.querySelector(".reading") || readout.dataset.control !== control.id) {
+    readout.dataset.control = control.id;
+    readout.replaceChildren(element("h2", { textContent: name(control) }), element("p", { textContent: control.help }), element("p", { className: "reading" }));
+  }
+  const value = facts.join(", ");
+  if (readout.lastElementChild.textContent !== value) readout.lastElementChild.textContent = value;
 }
 
 function touched(control, detail) {
@@ -74,6 +80,7 @@ class Training {
   }
 }
 
+shortcut("t", "Start or stop hand training", () => part("train").click());
 part("train").addEventListener("click", () => {
   if (training) { training.stop(); readout.replaceChildren(element("h2", { textContent: "Touch any control" }), element("p", { className: "hint", textContent: "On the device, or on the drawing." })); return; }
   part("train").textContent = "Stop training";

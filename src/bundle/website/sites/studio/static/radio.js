@@ -27,6 +27,27 @@ const length = (seconds) => { const minutes = Math.round(seconds / 60); return m
 const songOf = (key) => found.songs[key];
 const fail = (error) => { part("problem").hidden = false; part("problem").textContent = error.message; };
 
+// Both maps and the song mix stay mounted. Loading a view never opts into a lookup.
+const stations = document.querySelector("[data-discover]");
+const modes = [...stations.querySelectorAll("[data-mode]")];
+let styles;
+let artists;
+function tune(mode) {
+  for (const button of modes) button.setAttribute("aria-pressed", String(button.dataset.mode === mode));
+  for (const panel of stations.querySelectorAll("[data-panel]")) panel.hidden = panel.dataset.panel !== mode;
+  stations.querySelector("[data-styles]").hidden = mode === "artists";
+  if (mode === "artists") artists ??= load().catch(fail);
+  else styles ??= import("./styles.js").catch((error) => {
+    const notice = stations.querySelector("[data-styles] [data-problem]");
+    notice.hidden = false;
+    notice.textContent = error.message;
+  });
+}
+for (const button of modes) button.onclick = () => {
+  history.replaceState(null, "", `/audio/radio#${button.dataset.mode}`);
+  tune(button.dataset.mode);
+};
+
 // The map
 
 function draw() {
@@ -113,8 +134,16 @@ function label() {
     return text;
   }));
 }
-view.onchange = label;
-new ResizeObserver(label).observe(svg);
+let frame;
+function scheduleLabel() {
+  if (frame) return;
+  frame = requestAnimationFrame(() => {
+    frame = null;
+    if (svg.clientWidth) label();
+  });
+}
+view.onchange = scheduleLabel;
+new ResizeObserver(scheduleLabel).observe(svg);
 
 // What the pointer is on: a circle wins over a name lying on it, and a little beside it counts too.
 function under({ clientX, clientY, target }) {
@@ -303,4 +332,5 @@ part("start").addEventListener("click", async () => {
   try { await api("/api/audio/radio", { method: "POST" }); await load(); } catch (error) { fail(error); } finally { part("start").disabled = false; }
 });
 
-load().catch(fail);
+const initial = location.pathname === "/audio/styles" ? "styles" : location.hash.slice(1);
+tune(modes.find((button) => button.dataset.mode === initial)?.dataset.mode ?? "artists");

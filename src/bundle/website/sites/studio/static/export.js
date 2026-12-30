@@ -1,7 +1,8 @@
 // The Export page: a list of songs on its way to rekordbox, step by step or by itself. The server tells every change as a
 // typed event over a WebSocket: "run" is everything, "song" and "step" one of them.
 
-import { look, start, syncRows, updateRow } from "./downloads.js";
+import { look, start } from "./downloads.js";
+import { syncRows, updateRow } from "./rows.js";
 import { lastFile, written } from "./exports.js";
 import { cover, finder, keyChip, bpm, trackRow, youtubeLink } from "./tracks.js";
 import { play } from "./player.js";

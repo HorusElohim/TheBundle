@@ -52,7 +52,6 @@
 :is(.nav, .tabs) a[href="/audio"] { --icon: var(--icon-audio); }
 :is(.nav, .tabs) a[href="/audio/export"] { --icon: var(--icon-export); }
 :is(.nav, .tabs) a[href="/audio/radio"] { --icon: var(--icon-radio); }
-:is(.nav, .tabs) a[href="/audio/styles"] { --icon: var(--icon-tree); }
 :is(.nav, .tabs) a[href="/audio/practice"] { --icon: var(--icon-disc); }
 :is(.nav, .tabs) a[href="/audio/sets"] { --icon: var(--icon-sets); }
 :is(.nav, .tabs) a[href="/devices"] { --icon: var(--icon-devices); }
@@ -118,6 +117,23 @@ small { font-size: .85rem; }
 .page.wide { max-width: 104rem; }
 .page-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-end; gap: 1rem 2rem; }
 .page-head > div:first-child { min-width: 0; max-width: 46rem; }
+.audio-tools { display: inline-flex; gap: .3rem; }
+@media (max-width: 620px) { .page-head > .actions:has(.audio-tools) { flex: 1 1 100%; } .page-head .actions .audio-tools { margin-left: auto; } }
+.audio-tools button { width: 2.75rem; min-height: 2.75rem; padding: 0; background: transparent; color: var(--muted); font-weight: 650; }
+.audio-tools button:hover, .audio-tools [aria-pressed="true"] { color: var(--accent); }
+.audio-tools [aria-pressed]::before { content: ""; width: 1.05rem; height: 1.05rem; border: 2px solid currentColor; border-radius: .2rem; mask: linear-gradient(90deg, black 33%, transparent 33% 67%, black 67%) intersect, linear-gradient(black 33%, transparent 33% 67%, black 67%); }
+.audio-tools [aria-pressed="true"]::before { mask: none; transform: scale(.8); }
+.shortcuts { width: min(27rem, 94vw); max-height: 85dvh; padding: 1.25rem; margin: auto; border: 1px solid var(--edge); border-radius: var(--radius); background: var(--panel); color: var(--text); box-shadow: 0 2rem 6rem #0008; }
+.shortcuts::backdrop { background: #000a; }
+.shortcuts .block-head { display: flex; justify-content: space-between; align-items: center; gap: .6rem; }
+.shortcuts ul { margin-block: .8rem; }
+.shortcuts li { display: flex; justify-content: space-between; align-items: center; gap: .8rem; padding: .55rem 0; border-bottom: 1px solid var(--edge); }
+.shortcuts kbd { min-width: 2rem; padding: .1rem .5rem; border: 1px solid var(--edge); border-bottom-width: 2px; border-radius: .4rem; text-align: center; background: var(--raise); color: var(--accent); }
+body.immersive { display: block; }
+body.immersive :is(.rail, .tabs) { display: none; }
+body.immersive .page { max-width: none; padding-top: 1rem; }
+body.immersive .dock { left: 0; bottom: 0; }
+body.immersive .audio-tools { position: relative; z-index: 1; }
 .back { display: inline-block; margin-bottom: .3rem; color: var(--muted); text-decoration: none; }
 .back::before { content: "← "; }
 .back:hover { color: var(--text); }

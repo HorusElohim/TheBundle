@@ -612,6 +612,15 @@ iPhone or LAN reachability.
 
 ## Audio
 
+Every audio page has fullscreen (`F`, with a focus-mode fallback) and a shortcut guide (`?`). Shortcuts leave
+text fields, form controls and dialogs alone. `/` focuses search or link entry, `V` switches Music layouts, and
+`Space` toggles local playback. On a track use Left/Right for five seconds and 1–8 to jump to hot cues. In Practice
+use A/L to play the decks and Q/P for their cue buttons. In Sets, Up/Down selects a transition.
+
+Radio keeps three views mounted: `1` Artist map, `2` Style tree, `3` Song mix. `/audio/styles` opens the second
+view. Selecting a branch with tracks offers a station seeded with up to eight of its songs. Starting that mix uses
+the existing similar-song lookup. Switching views keeps the mix; saving a Spotify playlist still requires a click.
+
 For a DJ who uses rekordbox. Run Studio on the computer that holds the rekordbox library, with the `dj` extra
 (`thebundle[dj]`), and open it at `http://127.0.0.1:8100`: browsers give MIDI, and Spotify its sign-in, only to a page of
 this computer or of an HTTPS site. FFmpeg decodes and writes sound.
@@ -664,7 +673,7 @@ What it stands on:
   titles and artists' names are sent. A score counts by what it is to both artists, so superstars are not close to
   everybody. New songs are searches in the owner's Spotify, by artists close to the chosen ones. `map.js` places the
   artists: the same library always gives the same map.
-- **Similar songs** (`similar.py`), on the style tree's page, gather around the songs the owner picks, in the library or in
+- **Similar songs** (`similar.py`), in Radio’s Song mix, gather around the songs the owner picks, in the library or in
   Spotify's catalogue. Library songs are compared by styles, tempo and artist; new ones are by the artists people play next
   to the picked ones (ListenBrainz), searched in the owner's Spotify. Only the picked songs are looked up, and where nobody
   knows their artist, the library songs most like them. A cluster becomes a playlist twice: whole in Spotify, which

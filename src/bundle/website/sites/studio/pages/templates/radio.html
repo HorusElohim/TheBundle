@@ -5,14 +5,25 @@
 {% endblock %}
 {% block title %}Radio · TheBundle Studio{% endblock %}
 {% block main %}
-  <main class="page wide" data-radio>
-    <div class="page-head"><div><h1>Radio</h1><p class="sub" data-summary>Reading your music…</p></div></div>
+  <main class="page wide" data-discover>
+    <div class="page-head"><div><h1>Radio</h1></div></div>
+    <div class="stations" role="group" aria-label="Explore music">
+      <button type="button" data-mode="artists" aria-controls="artist-map">Artist map</button>
+      <button type="button" data-mode="styles" aria-controls="style-map">Style tree</button>
+      <button type="button" data-mode="songs" aria-controls="song-mix">Song mix</button>
+    </div>
+    <section class="station" data-radio data-panel="artists" id="artist-map" hidden>
+      <p class="sub" data-summary>Reading your music…</p>
     <p class="error" data-problem hidden></p>
 
-    <section class="card" aria-labelledby="start-title" data-invite hidden>
-      <h2 id="start-title">See all your music on one map</h2>
-      <p class="hint">Artists people play together sit close. Click one, and a playlist of your songs and new ones is ready for Spotify. To draw the map, Studio sends your songs' titles and artists to ListenBrainz, the open record of what people listen to. Nothing else leaves this computer. It takes a minute or two, once.</p>
-      <div class="actions"><button type="button" class="primary" data-start>Draw my map</button></div>
+    <section class="card tuning" aria-labelledby="start-title" data-invite hidden>
+      <div class="tuning-copy">
+        <h2 id="start-title">Find artists who belong in the same set</h2>
+        <p>Pick one artist to start a playlist. Add another to blend their sounds, then save the mix to Spotify.</p>
+        <p class="hint">To build the map, Studio sends only song titles and artists to ListenBrainz. The first map takes a minute or two.</p>
+        <div class="actions"><button type="button" class="primary" data-start>Draw my map</button></div>
+      </div>
+      <div class="dial" aria-hidden="true"><i></i><i></i><i></i></div>
     </section>
 
     <div class="radio-view" data-view hidden>
@@ -49,6 +60,71 @@
           <ol class="mix-songs" id="playlist" data-songs aria-label="Songs of the playlist"></ol>
         </div>
       </aside>
+    </div>
+    </section>
+    <div data-styles>
+      <p class="error" data-problem hidden></p>
+      <section class="station" data-panel="styles" id="style-map" hidden>
+        <p class="sub" data-summary>Reading your library…</p>
+    <details class="card grow" data-invite hidden>
+      <summary>Find styles for more tracks</summary>
+      <p class="hint">Studio checks your folders and analyses local audio with a one-time 18 MB model download. Your files stay here. Studio looks up filenames missing an artist on YouTube and Deezer, and artist names on MusicBrainz.</p>
+      <div class="actions"><button type="button" class="primary" data-grow>Grow my tree</button></div>
+    </details>
+
+    <div class="tree-part" data-tree-part>
+    <nav class="segments" aria-label="Branches" data-branches></nav>
+    <div class="tree-view" data-view>
+      <figure class="tree">
+        <svg data-tree role="img" aria-label="Your songs as leaves on a tree of styles. The branches are also listed as buttons above."></svg>
+        <div class="tree-tip" data-tip hidden></div>
+      </figure>
+      <aside class="branch" data-branch hidden></aside>
+    </div>
+    <p class="hint"><span class="leaf-key"></span> Placed by you or your folders, filed on Discogs, or heard in the sound &nbsp; <span class="leaf-key ring"></span> What the artist usually makes, or a guess: less certain. Click a leaf or a branch; drag to move, pinch to zoom.</p>
+
+    <section class="block" aria-labelledby="unplaced-title" data-unplaced hidden>
+      <div class="block-head"><h2 id="unplaced-title"></h2></div>
+      <p class="hint">Nothing says what style these are, so Studio does not guess. Listen, then choose.</p>
+      <ul class="track-list" data-unplaced-tracks></ul>
+      <button type="button" data-more hidden>Show more</button>
+    </section>
+    </div>
+      </section>
+    <section class="like" id="song-mix" data-panel="songs" hidden aria-labelledby="like-title">
+      <h2 id="like-title">Find similar songs</h2>
+      <p class="hint">Choose up to eight songs. Studio sends their titles and artists to ListenBrainz to find related music.</p>
+      <form class="find" data-find-form>
+        <input type="search" class="big-search" data-find aria-label="Search a song" placeholder="Search any song, yours or on Spotify" autocomplete="off">
+        <ul class="results" data-results aria-label="Songs found" hidden></ul>
+      </form>
+      <ul class="seeds" data-picked aria-label="Picked songs"></ul>
+      <p class="status" data-like-status role="status"></p>
+      <div class="radio-view" data-like hidden>
+        <figure class="music-map">
+          <svg data-cluster role="group" aria-label="Similar songs around the ones you picked. They are also listed beside."></svg>
+          <figcaption class="hint"><span class="leaf-key"></span> Yours &nbsp; <span class="leaf-key ring"></span> New to you. The closer, the more alike. The colour shows the style. Grey means unknown.</figcaption>
+        </figure>
+        <a class="button jump" href="#song-playlist" data-jump></a>
+        <aside class="mix">
+          <div class="mix-body">
+            <label class="blend"><span>My music</span><input type="range" min="0" max="100" step="10" value="50" data-fresh aria-label="How much new music"><span>New music</span></label>
+            <div class="actions">
+              <select data-amount aria-label="How many songs"><option value="15">15 songs</option><option value="30" selected>30 songs</option><option value="50">50 songs</option></select>
+              <button type="button" data-again>Shuffle</button><button type="button" data-back>Clear mix</button>
+            </div>
+            <form class="make" data-crate>
+              <label>Playlist name <input name="name" required maxlength="100" autocomplete="off"></label>
+              <label>File for rekordbox <span class="file-name"><input name="file" required maxlength="96" autocomplete="off" spellcheck="false">.xml</span></label>
+              <button type="submit" class="primary" data-create>Create playlist</button>
+            </form>
+            <div class="made" data-made role="status"></div>
+            <ol class="mix-songs like-songs" id="song-playlist" data-songs aria-label="Songs of the playlist"></ol>
+          </div>
+        </aside>
+      </div>
+    </section>
+
     </div>
   </main>
 {% endblock %}
