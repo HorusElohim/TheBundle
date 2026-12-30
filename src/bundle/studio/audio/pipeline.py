@@ -17,21 +17,24 @@
 # specific language governing permissions and limitations
 # under the License.
 
-"""From a list of songs to a rekordbox library with cues, step by step: find the files, their beat, their cues, and write
-them out. The owner runs a step at a time, or lets it go through by itself and wait for the files still missing.
+"""From songs to a rekordbox library with cues: get the files, know which song each is, find their beat, set their cues, and
+write them out. By itself, every song goes on alone as soon as it can, and `workers.py` says how many at once; or the owner
+runs a step at a time.
 
-The songs come from one of the owner's Spotify playlists, which only says what they are, or from links to videos the owner
-may download. Songs of a playlist are looked for among the owner's files and never fetched from elsewhere: Spotify's terms
-forbid making copies from what it tells. Everything that changes goes to the pages as typed events.
+The songs come from links to videos the owner may download, added at any time, and from one of their Spotify playlists, which
+only says what they are. Songs of a playlist are looked for among the owner's files and never fetched from elsewhere:
+Spotify's terms forbid making copies from what it tells. Everything that changes goes to the pages as typed events.
 """
 
 from __future__ import annotations
 
 import asyncio
 import uuid
-from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from collections import Counter
+from collections.abc import AsyncIterator, Coroutine, Iterator
+from contextlib import asynccontextmanager, contextmanager, suppress
 from datetime import datetime
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 from urllib.parse import quote_plus
 
@@ -49,8 +52,8 @@ if TYPE_CHECKING:
 
 log = logger.get_logger(__name__)
 
-Step = Literal["files", "beat", "cues", "rekordbox"]
-STEPS: tuple[Step, ...] = ("files", "beat", "cues", "rekordbox")
+Step = Literal["get", "files", "beat", "cues", "rekordbox"]
+MY_SONGS = "My songs"
 WATCH_S, FOLLOW_S = 3.0, 0.5
 BACKLOG = 2000
 STORES = {
@@ -67,7 +70,8 @@ class Item(Data):
     artist: str = ""
     duration_s: float = 0
     spotify_id: str | None = None
-    video: str | None = None
+    video: str | None = None  # YouTube's id of it, where the owner gave a link
+    mp4: bool = True  # whether the video itself is kept too
     track: str | None = None
     refused: list[str] = []  # files the owner said are not it
 
@@ -118,6 +122,8 @@ class StepView(Data):
     state: Literal["idle", "running", "waiting", "done"]
     done: int
     total: int
+    workers: int = 0  # how many can work at once, where that is limited
+    busy: int = 0  # how many do
 
 
 class SongEvent(Data):
@@ -154,42 +160,66 @@ class Pipeline:
         self._service = service
         self._run: Run | None = next(map(Run.model_validate_json, service.records("runs")), None)
         self._watchers: set[asyncio.Queue[Event]] = set()
-        self._work: asyncio.Task[None] | None = None
-        self._step: Step | None = None
+        self._flowing: asyncio.Task[None] | None = None  # everything by itself
+        self._by_hand: asyncio.Task[None] | None = None  # the one step the owner started
+        self._telling: asyncio.Task[None] | None = None
+        self._news = asyncio.Event()  # a song was added or chosen
+        self._running: Counter[Step] = Counter()
         self._problem: str | None = None
+        self._looked: tuple[Any, ...] = ()  # the files and songs last compared
         self._said: dict[str, Data] = {}  # what the pages know, to tell them only what is new
 
     def close(self) -> None:
-        if self._work is not None:
-            self._work.cancel()
+        for task in (self._flowing, self._by_hand, self._telling):
+            if task is not None:
+                task.cancel()
+        self._flowing = self._by_hand = self._telling = None
 
     # What the owner asks for
 
-    async def start(self, source: Literal["spotify", "links"], name: str, file: str, auto: bool, items: list[Item]) -> None:
+    async def start(self, name: str, file: str, auto: bool, items: list[Item]) -> None:
+        """Take a Spotify playlist; it replaces the list."""
         self.close()
-        self._run = Run(source=source, name=name, file=file, auto=auto, items=items)
+        self._run = Run(source="spotify", name=name, file=file, auto=auto, items=items)
         self._problem = None
-        self._service.added.folder.mkdir(parents=True, exist_ok=True)
-        self._save()
-        self._begin(STEPS if auto else ("files",))
+        self._go_on()
+        if not auto:
+            self._start_step("files")
+        await self._tell_all()
+
+    async def get(self, videos: list[str], mp4: bool, file: str) -> None:
+        """Fetch videos and take them to rekordbox with the list there is, whatever else is under way."""
+        if self._run is None:
+            self._run = Run(source="links", name=MY_SONGS, file=file, auto=True, items=[])
+        known = {item.key: item for item in self._run.items}
+        for video in videos:
+            if video in known:
+                known[video].mp4 |= mp4
+        self._run.items[:0] = [Item(key=video, title="", video=video, mp4=mp4) for video in videos if video not in known]
+        self._service.downloads.add(videos, video=mp4, sound=True)
+        self._go_on()
         await self._tell_all()
 
     async def do(self, step: Step) -> bool:
-        """Run one step by hand; False while another one runs."""
-        if self._run is None or self._step is not None:
+        """Run one step by hand; False while the owner's last one runs."""
+        if self._run is None or (step != "get" and self._by_hand is not None and not self._by_hand.done()):
             return False
-        self._begin((step,))
+        if step == "get":
+            self._fetch(self._run, again=True)
+            self._go_on()
+        else:
+            self._start_step(step)
         await self._tell_all()
         return True
 
     async def set_auto(self, auto: bool) -> None:
-        """Go on by itself from here, or stop after the song at hand."""
+        """Go on by itself from here, or stop; downloads under way finish."""
         if self._run is not None:
             self._run.auto = auto
-            self._save()
-            self.close()
-            if auto:
-                self._begin(STEPS)
+            if not auto and self._flowing is not None:
+                self._flowing.cancel()
+                self._flowing = None
+            self._go_on()
             await self._tell_all()
 
     async def choose(self, key: str, track: str | None) -> bool:
@@ -200,25 +230,32 @@ class Pipeline:
         if track is None and item.track:
             item.refused.append(item.track)
         item.track = track
-        self._save()
-        if self._run is not None and self._run.auto and self._step is None:
-            self.close()
-            self._begin(STEPS)
+        self._go_on()
         await self._tell_all()
         return True
 
-    async def forget(self) -> None:
-        """Drop a list that came from Spotify, when the owner disconnects it."""
-        if self._run is not None and self._run.source == "spotify":
-            self.close()
-            self._run = None
-            self._service.drop_record("runs", "run")
+    async def clear(self) -> None:
+        """An empty list; files, cues and what was written stay."""
+        self.close()
+        self._run = None
+        self._service.drop_record("runs", "run")
+        await self._tell_all()
+
+    async def forget_spotify(self) -> None:
+        """Drop what came from Spotify, when the owner disconnects it."""
+        if self._run is None or self._run.source != "spotify":
+            return
+        own, file, auto = [item for item in self._run.items if item.video], self._run.file, self._run.auto
+        await self.clear()
+        if own:
+            self._run = Run(source="links", name=MY_SONGS, file=file, auto=auto, items=own)
+            self._go_on()
             await self._tell_all()
 
     def resume(self) -> None:
         """Go on after a restart."""
-        if self._run is not None and self._run.auto and (self._work is None or self._work.done()):
-            self._begin(STEPS)
+        if self._run is not None and self._run.auto:
+            self._go_on()
 
     # The work
 
@@ -226,88 +263,146 @@ class Pipeline:
         if self._run is not None:
             self._service.keep_record("runs", self._run.id, self._run)
 
-    def _begin(self, steps: tuple[Step, ...]) -> None:
-        self._work = asyncio.create_task(self._go(steps))
+    def _go_on(self) -> None:
+        """After any change: keep it, wake or start the work, and tell the pages while there is some."""
+        if self._run is None:
+            return
+        self._save()
+        self._news.set()
+        if self._run.auto and (self._flowing is None or self._flowing.done()):
+            self._flowing = asyncio.create_task(self._reported(self._flow(self._run)))
+        self._tell_along()
 
-    async def _go(self, steps: tuple[Step, ...]) -> None:
-        """The steps in order; by itself, again whenever a missing file turns up."""
-        run = self._run
-        assert run is not None
+    def _start_step(self, step: Step) -> None:
+        assert self._run is not None
+        work = {"files": self._files, "beat": self._beat, "cues": self._cues, "rekordbox": self._rekordbox}[step]
+        self._by_hand = asyncio.create_task(self._reported(work(self._run)))
+        self._tell_along()
+
+    async def _reported(self, work: Coroutine[Any, Any, None]) -> None:
+        """`work`, and what went wrong in it in words for the owner, who can run the step again."""
+        self._problem = None
         try:
-            self._problem = None
-            await self._through(run, steps)
-            while run.auto and await self._waits(run):
-                await self._tell()
-                await asyncio.sleep(WATCH_S)
-                if await self._service.added.scan() or await self._find(run):
-                    await self._through(run, STEPS)
-        except Exception as error:  # the owner reads it, and can run the step again
+            await work
+        except Exception as error:
             log.warning("pipeline stopped: %s: %s", type(error).__name__, error)
             self._problem = str(error) if isinstance(error, self._service.REFUSALS) else "Something went wrong in this step."
-        finally:
-            if self._work is asyncio.current_task():
-                self._step = None
-                await self._tell_all()
+        self._save()
 
-    async def _through(self, run: Run, steps: tuple[Step, ...]) -> None:
-        work = {"files": self._files, "beat": self._beat, "cues": self._cues, "rekordbox": self._rekordbox}
-        for step in steps:
-            self._step = step
-            await self._tell()
-            await work[step](run)
-            self._save()
-        self._step = None
-        await self._tell_all()
+    @contextmanager
+    def _doing(self, step: Step) -> Iterator[None]:
+        self._running[step] += 1
+        try:
+            yield
+        finally:
+            self._running[step] -= 1
+
+    async def _flow(self, run: Run) -> None:
+        """Every song as far as it gets, each on its own; the library once all are through; then wait for more."""
+        under_way: dict[str, asyncio.Task[None]] = {}
+        settled = False
+        given_up: set[str] = set()
+        self._service.added.folder.mkdir(parents=True, exist_ok=True)
+        try:
+            while True:
+                self._news.clear()
+                self._fetch(run)
+                await self._files(run)
+                for key in [key for key, task in under_way.items() if task.done()]:
+                    if under_way.pop(key).exception() is not None:
+                        given_up.add(key)
+                for track in await self._mine(run):
+                    if track.id not in under_way and track.id not in given_up and self._service.unfinished(track):
+                        under_way[track.id] = asyncio.create_task(self._carry(track))
+                busy = bool(under_way) or self._fetching(run)
+                if busy:
+                    settled = False
+                    await self._tell()
+                else:
+                    await self._rekordbox(run)
+                    if not settled:
+                        settled = True
+                        await self._tell_all()
+                    if not self._news.is_set() and not await self._waits(run):
+                        return
+                with suppress(asyncio.TimeoutError):
+                    await asyncio.wait_for(self._news.wait(), FOLLOW_S if busy else WATCH_S)
+        finally:
+            for task in under_way.values():
+                task.cancel()
+
+    async def _carry(self, track: Track) -> None:
+        """One song through its beat and its cues."""
+        with self._doing("beat"):
+            await self._service.hear(track)
+        with self._doing("cues"):
+            await self._service.prepare({track.id})
 
     async def _waits(self, run: Run) -> bool:
         """Whether a song has no file yet, or one that is on a drive elsewhere and still needs its beat."""
         return any(view.state in ("missing", "found") for view in await self._songs(run))
 
-    async def _find(self, run: Run) -> bool:
-        """Look for the files of songs that have none; whether one turned up."""
+    def _fetch(self, run: Run, again: bool = False) -> None:
+        """Queue the videos that are not here; those that failed only when the owner asks `again`."""
+        downloads = self._service.downloads
+        for item in run.items:
+            if item.video and item.track is None:
+                one = downloads.get(item.video)
+                if one is None or (again and one.state == "failed"):
+                    downloads.add([item.video], video=item.mp4, sound=True)
+        downloads.resume()
+
+    def _fetching(self, run: Run) -> bool:
+        found = (self._service.downloads.get(item.video) for item in run.items if item.video)
+        return any(one is not None and one.state not in ENDED for one in found)
+
+    async def _find(self, run: Run) -> None:
+        """Look for the files of songs that have none. A file is one song's: a video the owner added stays its own."""
         tracks = await self._service.tracks()
-        found = False
+        looked = (run.token, frozenset(tracks), tuple((item.key, item.track, len(item.refused)) for item in run.items))
+        if looked == self._looked:  # nothing came since
+            return
+        taken = {item.track for item in run.items if item.track} | {f"{PREFIX}{item.video}" for item in run.items if item.video}
         for item in run.items:
             if item.track in tracks:
                 continue
             item.track = f"{PREFIX}{item.video}" if f"{PREFIX}{item.video}" in tracks else None
             if item.track is None and item.title:
-                free = (track for track in tracks.values() if track.id not in item.refused)
+                free = (track for track in tracks.values() if track.id not in taken and track.id not in item.refused)
                 match = matching.find(item.title, item.artist, item.duration_s, free)
                 item.track = match.id if match else None
-            found |= item.track is not None
-        return found
+                taken.add(item.track)
+        self._looked = (run.token, frozenset(tracks), tuple((item.key, item.track, len(item.refused)) for item in run.items))
 
     async def _files(self, run: Run) -> None:
-        await self._service.added.scan()
-        await self._find(run)
-        downloads = self._service.downloads
-        wanted = [item.video for item in run.items if item.video and item.track is None]
-        if wanted:
-            downloads.add(wanted, video=False, sound=True)
-            while any((one := downloads.get(key)) is not None and one.state not in ENDED for key in wanted):
-                await self._find(run)
-                await self._tell()
-                await asyncio.sleep(FOLLOW_S)
+        with self._doing("files"):
+            before = [item.track for item in run.items]
+            await self._service.added.scan()
             await self._find(run)
+            if before != [item.track for item in run.items]:
+                self._save()
 
     async def _mine(self, run: Run) -> list[Track]:
         tracks = await self._service.tracks()
-        return [tracks[item.track] for item in run.items if item.track in tracks]
+        return list({item.track: tracks[item.track] for item in run.items if item.track in tracks}.values())
 
     async def _beat(self, run: Run) -> None:
-        for track in await self._mine(run):
-            await self._service.hear(track)
-            await self._tell()
+        with self._doing("beat"):
+            await asyncio.gather(*(self._service.hear(track) for track in await self._mine(run)))
 
     async def _cues(self, run: Run) -> None:
-        await self._service.prepare({track.id for track in await self._mine(run)})
+        with self._doing("cues"):
+            await self._service.prepare({track.id for track in await self._mine(run)})
 
     async def _rekordbox(self, run: Run) -> None:
         songs = {track.id: len(track.cues) for track in await self._mine(run)}
-        if not songs or (run.written is not None and run.written.songs == songs and run.written.result["file"] == run.file):
+        known = run.written
+        if not songs or (known and known.songs == songs and Path(known.result["path"]).is_file()):
             return
-        run.written = Written(result=await self._service.export_list(run.name, list(songs), run.file), songs=songs)
+        with self._doing("rekordbox"):
+            run.written = Written(result=await self._service.export_list(run.name, list(songs), run.file), songs=songs)
+        self._save()
+        await self._tell_all()
 
     # What the pages hear
 
@@ -339,13 +434,37 @@ class Pipeline:
             name=run.name,
             file=run.file,
             auto=run.auto,
-            busy=self._step is not None,
+            busy=self._busy(run),
             folder=folder,
             problem=self._problem,
             written=run.written.result if run.written else None,
             songs=songs,
             steps=self._steps(run, songs),
         )
+
+    def _busy(self, run: Run) -> bool:
+        """Whether something is under way; looking for files by itself never ends, and does not count."""
+        return self._fetching(run) or any(self._running[step] for step in self._running if step != "files" or not run.auto)
+
+    def _tell_along(self) -> None:
+        """Keep the pages informed for as long as something is under way."""
+        if self._telling is not None:
+            self._telling.cancel()  # it may be in its long pause
+        self._telling = asyncio.create_task(self._tell_on())
+
+    async def _tell_on(self) -> None:
+        while (run := self._run) is not None and (self._busy(run) or self._works()):
+            if not run.auto:
+                await self._find(run)
+            await self._tell()
+            await asyncio.sleep(FOLLOW_S if self._busy(run) else WATCH_S)
+        if self._run is not None:  # what the last download brought
+            await self._find(self._run)
+            self._save()
+        await self._tell_all()
+
+    def _works(self) -> bool:
+        return any(task is not None and not task.done() for task in (self._flowing, self._by_hand))
 
     async def _tell_all(self) -> None:
         event = await self._all()
@@ -405,16 +524,23 @@ class Pipeline:
 
     def _steps(self, run: Run, songs: list[SongView]) -> list[StepView]:
         here = [song for song in songs if song.track]
-        done = {
+        linked = [song for item, song in zip(run.items, songs, strict=True) if item.video]
+        written = run.written.songs if run.written is not None else {}
+        done: dict[Step, tuple[int, int]] = {
+            "get": (sum(song.track is not None for song in linked), len(linked)),
             "files": (len(here), len(songs)),
             "beat": (sum(song.state in ("beat", "cued") for song in here), len(here)),
             "cues": (sum(song.state == "cued" for song in here), len(here)),
-            "rekordbox": (0, len(here)),
+            "rekordbox": (sum(written.get(song.track or "") == song.cues for song in here), len(here)),
         }
-        if run.written is not None:
-            done["rekordbox"] = (sum(run.written.songs.get(song.track or "") == song.cues for song in here), len(here))
+        workers = {"get": self._service.workers.get, "beat": self._service.workers.beat}
         found = []
         for step, (ready, total) in done.items():
-            state = "running" if step == self._step else "done" if total and ready == total else "waiting" if ready else "idle"
-            found.append(StepView(step=step, state=state, done=ready, total=total))
+            full = total > 0 and ready == total
+            # Looking for files goes on all the time; only a search the owner started shows as running.
+            running = self._fetching(run) if step == "get" else self._running[step] > 0 and not (step == "files" and run.auto)
+            state = "running" if running else "done" if full else "waiting" if ready else "idle"
+            stage = workers.get(step)
+            shown = {"workers": stage.size, "busy": stage.busy} if stage else {}
+            found.append(StepView(step=step, state=state, done=ready, total=total, **shown))
         return found

@@ -60,6 +60,7 @@ from .radio import Map, Mix, Radio, key_of
 from .rekordbox import RekordboxUnavailable, library_xml, read_analysis, read_collection, read_wave, stamp
 from .spotify import Spotify, SpotifyError
 from .styles import BY_ID
+from .workers import Workers
 
 if TYPE_CHECKING:
     from ..hub import StudioSettings
@@ -228,13 +229,15 @@ class AudioService:
         self._store = AudioStore(data / "audio.sqlite3")
         self.placing = Placing(self._store, data, artists_url, *name_urls)
         self.radio = Radio(self._store, spotify, listenbrainz)
-        self.downloads, self.added = Downloads(self._store, data, music), Added(self._store, music)
+        self.workers = Workers()
+        self.downloads, self.added = Downloads(self._store, data, music, self.workers), Added(self._store, music)
         self._sheets = {sheet.track: sheet for sheet in map(CueSheet.model_validate_json, self._store.records("sheets"))}
         self._edits = {edit.id: edit for edit in map(Edit.model_validate_json, self._store.records("edits"))}
         self._crates = {crate.id: crate for crate in map(Crate.model_validate_json, self._store.records("crates"))}
         self._heard = {heard.id: heard for heard in map(Heard.model_validate_json, self._store.records("heard"))}
         self._unheard: set[str] = set()  # could not be decoded; not tried again until a restart
-        self._hearing, self._listener = asyncio.Lock(), None
+        self._hearing: dict[str, asyncio.Lock] = {}  # by track: heard once, whoever asks
+        self._listener = None
         self._collection, self._stamp = Collection(), None
         self._phraseless: set[str] = set()  # tried by prepare_all, with nothing to suggest
         self._analyses: dict[tuple[Path, int], Analysis] = {}
@@ -387,7 +390,7 @@ class AudioService:
 
     async def disconnect_spotify(self) -> None:
         """Forget the account and all it gave, and what was looked up with it."""
-        await self.pipeline.forget()
+        await self.pipeline.forget_spotify()
         self.spotify.disconnect()
         self.placing.forget_artists()
         self.radio.forget()
@@ -657,7 +660,7 @@ class AudioService:
         """Find the beats and waveform of a file rekordbox has not analysed, once; some seconds."""
         if not self._needs_hearing(track):
             return
-        async with self._hearing:
+        async with self._hearing.setdefault(track.id, asyncio.Lock()), self.workers.beat:
             if track.path is None or not self._needs_hearing(track):  # heard while this waited
                 return
             modified = track.path.stat().st_mtime_ns
@@ -723,6 +726,10 @@ class AudioService:
     async def prepare(self, wanted: set[str]) -> int:
         """The same for some tracks."""
         return await self._prepare([track for track in self._unprepared(await self.tracks()) if track.id in wanted])
+
+    def unfinished(self, track: Track) -> bool:
+        """Whether Studio can still find its beat or its cues."""
+        return self._needs_hearing(track) or bool(self._unprepared({track.id: track}))
 
     def phraseless(self, track: Track) -> bool:
         """Whether cues were looked for in it and none found."""

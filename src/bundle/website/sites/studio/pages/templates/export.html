@@ -8,31 +8,36 @@
   <main class="page" data-export-page>
     <div class="page-head">
       <div><h1>Export</h1><p class="sub">From a list of songs to rekordbox, with cues.</p></div>
-      <div class="actions"><button type="button" data-export hidden>Export other music</button><button type="button" data-youtube>Get from YouTube</button></div>
+      <div class="actions"><button type="button" data-export hidden>Export other music</button><button type="button" data-youtube hidden>Downloads</button></div>
     </div>
     <p class="error" data-problem hidden></p>
 
-    <form class="card source" data-source>
-      <div class="segments" role="radiogroup" aria-label="Songs from">
-        <label><input type="radio" name="source" value="spotify" checked>Spotify playlist</label>
-        <label><input type="radio" name="source" value="links">My links</label>
+    <form class="card get" data-get-form>
+      <div><h2>Get music</h2><p class="hint">Paste links to videos you may download. Each becomes MP4 and MP3, and goes on to rekordbox by itself.</p></div>
+      <div class="get-line">
+        <textarea class="big-search" name="links" rows="1" required maxlength="10000" autocomplete="off" spellcheck="false" aria-label="YouTube links" placeholder="Paste one link or many"></textarea>
+        <button type="submit" class="primary" data-get>Get</button>
       </div>
-      <div class="source-fields">
-        <label class="wide" data-from-spotify>Playlist <select name="playlist"></select></label>
-        <p class="hint" data-no-spotify hidden>Connect Spotify and allow playlists on the <a href="/audio">Music page</a> to choose one here.</p>
-        <label class="wide" data-from-links hidden>Links to videos you may download <textarea name="links" rows="3" maxlength="10000" spellcheck="false" placeholder="One or many YouTube links: your own uploads, or music that is free to use"></textarea></label>
-        <label data-from-links hidden>Playlist name <input name="name" maxlength="100" autocomplete="off" value="My songs"></label>
-        <label>File for rekordbox <span class="file-name"><input name="file" required maxlength="96" autocomplete="off" spellcheck="false">.xml</span></label>
-      </div>
-      <div class="source-go">
-        <label class="switch"><input type="checkbox" name="auto" checked><span><strong>Do everything automatically</strong><small>Off: you start each step yourself.</small></span></label>
-        <button type="submit" class="primary" data-go>Start</button>
-      </div>
-      <p class="status" data-source-status role="status"></p>
+      <label class="switch"><input type="checkbox" name="video" checked><span>Keep the video (MP4) too</span></label>
+      <p class="status" data-get-status role="status"></p>
     </form>
 
-    <section class="block" data-run aria-label="Progress" hidden>
-      <div class="run-head"><h2 data-run-name></h2><label class="switch"><input type="checkbox" data-auto><span>Automatic</span></label></div>
+    <details class="card source-card" data-source-card>
+      <summary>Or start from a Spotify playlist</summary>
+      <form class="source" data-source>
+        <p class="hint">Studio finds which of its songs you already have as files, and links the others to stores.</p>
+        <p class="hint" data-no-spotify hidden>Connect Spotify and allow playlists on the <a href="/audio">Music page</a> to choose one here.</p>
+        <div class="source-fields">
+          <label data-from-spotify>Playlist <select name="playlist"></select></label>
+          <label>File for rekordbox <span class="file-name"><input name="file" required maxlength="96" autocomplete="off" spellcheck="false">.xml</span></label>
+        </div>
+        <div class="source-go"><button type="submit" class="primary" data-go>Start</button></div>
+        <p class="status" data-source-status role="status"></p>
+      </form>
+    </details>
+
+    <section class="block" data-run aria-label="Progress">
+      <div class="run-head"><h2 data-run-name></h2><div class="actions"><label class="switch"><input type="checkbox" data-auto checked><span>Automatic</span></label><button type="button" data-clear hidden>Clear the list</button></div></div>
       <ol class="pipeline" data-steps></ol>
       <p class="error" data-run-problem hidden></p>
       <div class="notice missing" data-missing hidden>
@@ -53,17 +58,8 @@
 
     <dialog class="sheet" data-youtube-sheet closedby="any" aria-labelledby="youtube-title">
       <form method="dialog"><button class="sheet-close" aria-label="Close">×</button></form>
-      <h2 id="youtube-title">Get from YouTube</h2>
-      <form class="stack" data-youtube-form>
-        <input type="text" class="big-search" name="links" required maxlength="10000" autocomplete="off" spellcheck="false" aria-label="YouTube links" placeholder="Paste a YouTube link, or several">
-        <div class="formats" role="radiogroup" aria-label="Format">
-          <label class="format"><input type="radio" name="format" value="sound" checked><strong>MP3</strong><small>The song</small></label>
-          <label class="format"><input type="radio" name="format" value="video"><strong>MP4</strong><small>The video, up to 1080p</small></label>
-          <label class="format"><input type="radio" name="format" value="both"><strong>Both</strong><small>Song and video</small></label>
-        </div>
-        <button type="submit" class="primary wide-button" data-fetch>Download</button>
-        <p class="status" data-youtube-status role="status"></p>
-      </form>
+      <h2 id="youtube-title">Downloads</h2>
+      <p class="status" data-youtube-status role="status"></p>
       <ul class="downloads" data-downloads aria-label="Downloads"></ul>
       <p class="hint" data-youtube-folder hidden>Saved in <code></code></p>
       <p class="hint">YouTube's sound is about 128 kbps and an MP3 cannot make it better, so buy the file for songs you play out. Download only what is yours, free to use, or what you have permission for.</p>

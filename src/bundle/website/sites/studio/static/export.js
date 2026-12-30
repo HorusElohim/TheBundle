@@ -1,7 +1,7 @@
 // The Export page: a list of songs on its way to rekordbox, step by step or by itself. The server tells every change as a
 // typed event over a WebSocket: "run" is everything, "song" and "step" one of them.
 
-import { start } from "./downloads.js";
+import { look, start } from "./downloads.js";
 import { lastFile, written } from "./exports.js";
 import { cover, finder, keyChip, bpm, title, trackRow } from "./tracks.js";
 import { play } from "./player.js";
@@ -11,13 +11,16 @@ const page = document.querySelector("[data-export-page]");
 const part = (name) => page.querySelector(`[data-${name}]`);
 const form = part("source");
 const PIPELINE = "/api/audio/pipeline";
+const VIDEO = "studio-get-video";
+const LINK = /(?:youtube\.com\/|youtu\.be\/)\S+/;
 const STEPS = {
+  get: ["Get", "Download MP4 and MP3"],
   files: ["Files", "Find each song among your files"],
   beat: ["Beat", "Tempo and beat grid"],
   cues: ["Cues", "Mix in, drop, break, mix out"],
   rekordbox: ["rekordbox", "Write the playlist with cues"],
 };
-const STATES = { missing: "No file yet", fetching: "Downloading", failed: "Not downloaded", found: "File found", beat: "Beat found", cued: "Ready" };
+const STATES = { missing: "No file yet", fetching: "On its way", failed: "Not downloaded", found: "File found", beat: "Beat found", cued: "Ready" };
 
 let run = null;
 let songs = new Map();
@@ -72,15 +75,19 @@ function drawMissing() {
 
 // The steps
 
+const team = ({ workers, busy }) => element("span", { className: "team", title: `${busy} of ${workers} workers busy`, ariaLabel: `${busy} of ${workers} workers busy`, role: "img" }, Array.from({ length: workers }, (_, index) => element("i", { className: index < busy ? "on" : "" })));
+
 function drawSteps() {
-  const busy = [...steps.values()].some(({ state }) => state === "running");
-  part("steps").replaceChildren(...[...steps.values()].map(({ step, state, done, total }) => {
-    const [name, what] = STEPS[step];
-    const go = element("button", { type: "button", textContent: state === "running" ? "Working…" : done ? "Run again" : "Run", ariaLabel: `Run ${name}`, disabled: busy || !total, onclick: () => act(() => api(`${PIPELINE}/steps/${step}`, { method: "POST" })) });
+  const byHand = [...steps.values()].some(({ step, state }) => step !== "get" && state === "running");
+  part("steps").replaceChildren(...Object.keys(STEPS).map((key) => {
+    const { state, done, total, workers, busy } = steps.get(key) ?? { state: "idle", done: 0, total: 0, workers: 0, busy: 0 };
+    const [name, what] = STEPS[key];
+    const go = element("button", { type: "button", textContent: state === "running" ? "Working…" : key === "get" ? "Retry failed" : done ? "Run again" : "Run", ariaLabel: `Run ${name}`, onclick: () => act(() => api(`${PIPELINE}/steps/${key}`, { method: "POST" })) });
+    go.disabled = !total || state === "running" || (key === "get" ? ![...songs.values()].some((song) => song.state === "failed") : byHand);
     const item = element("li", { className: "pipe-step" }, [
       element("span", { className: "pipe-dot", ariaHidden: "true" }),
       element("strong", { textContent: name }), element("small", { textContent: what }),
-      element("span", { className: "pipe-count", textContent: `${done} of ${total}` }),
+      element("span", { className: "pipe-count" }, [total ? `${done} of ${total}` : "", ...(workers ? [team({ workers, busy })] : [])]),
       element("progress", { max: Math.max(1, total), value: done, ariaLabel: `${name}: ${done} of ${total}` }), go,
     ]);
     item.dataset.state = state;
@@ -94,8 +101,8 @@ function drawRun(event) {
   run = event;
   songs = new Map(event.songs.map((song) => [song.key, song]));
   steps = new Map(event.steps.map((step) => [step.step, step]));
-  part("run").hidden = !event.source;
-  part("run-name").textContent = event.name;
+  part("run-name").textContent = event.name || "Nothing on its way yet";
+  part("clear").hidden = !event.source;
   part("auto").checked = event.auto;
   part("run-problem").hidden = !event.problem;
   part("run-problem").textContent = event.problem ?? "";
@@ -117,33 +124,57 @@ const HEAR = {
   song: ({ song }) => drawSong(song),
   step: ({ step }) => { steps.set(step.step, step); drawSteps(); },
 };
-follow("/ws/pipeline", (event) => HEAR[event.type](event), { onOpen: () => status(part("source-status"), ""), onClose: () => status(part("source-status"), "Studio does not answer. Trying again…", true) });
+follow("/ws/pipeline", (event) => HEAR[event.type](event), { onOpen: () => status(part("get-status"), ""), onClose: () => status(part("get-status"), "Studio does not answer. Trying again…", true) });
 
 // What the owner asks for
 
-async function act(work) {
-  try { status(part("source-status"), ""); await work(); } catch (error) { status(part("source-status"), error.message, true); }
+async function act(work, where = "get-status") {
+  try { status(part(where), ""); await work(); return true; } catch (error) { status(part(where), error.message, true); return false; }
 }
 
-const fromSpotify = () => form.elements.source.value === "spotify";
+const getting = part("get-form");
+async function get() {
+  const { links, video } = getting.elements;
+  const asked = links.value;
+  if (!asked.trim()) return;
+  links.value = ""; // free for the next ones at once
+  const taken = await act(() => api(`${PIPELINE}/get`, { method: "POST", body: JSON.stringify({ links: asked, video: video.checked, file: form.elements.file.value.trim() || "rekordbox" }) }));
+  if (!taken && !links.value) links.value = asked;
+  look();
+}
+getting.elements.video.checked = localStorage.getItem(VIDEO) !== "no";
+getting.elements.video.addEventListener("change", ({ target }) => localStorage.setItem(VIDEO, target.checked ? "yes" : "no"));
+getting.addEventListener("submit", (event) => { event.preventDefault(); get(); });
+getting.elements.links.addEventListener("keydown", (event) => { if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); get(); } });
+
+// A link pasted or dropped anywhere on the page lands in the field.
+function take(text) {
+  if (!LINK.test(text)) return false;
+  getting.elements.links.value = `${getting.elements.links.value} ${text}`.trim().replace(/\s+/g, " ");
+  part("get").focus();
+  return true;
+}
+document.addEventListener("paste", (event) => { if (!event.target.closest("input, textarea") && take(event.clipboardData.getData("text"))) event.preventDefault(); });
+page.addEventListener("dragover", (event) => event.preventDefault());
+page.addEventListener("drop", (event) => { event.preventDefault(); take(event.dataTransfer.getData("text")); });
+
 function drawSource() {
-  for (const field of form.querySelectorAll("[data-from-links]")) field.hidden = fromSpotify();
   const none = !form.elements.playlist.options.length;
-  part("from-spotify").hidden = !fromSpotify() || none;
-  part("no-spotify").hidden = !fromSpotify() || !none;
-  part("go").disabled = fromSpotify() && none;
+  part("from-spotify").hidden = none;
+  part("no-spotify").hidden = !none;
+  part("go").disabled = none;
 }
 form.elements.file.value = lastFile();
-form.addEventListener("change", drawSource);
-form.addEventListener("submit", (event) => {
+form.addEventListener("submit", async (event) => {
   event.preventDefault();
-  const { playlist, links, name, file, auto } = form.elements;
-  const what = fromSpotify() ? { playlist: playlist.value, name: playlist.selectedOptions[0].dataset.name.slice(0, 100) } : { links: links.value, name: name.value.trim() || "My songs" };
+  const { playlist, file } = form.elements;
+  const body = { playlist: playlist.value, name: playlist.selectedOptions[0].dataset.name.slice(0, 100), file: file.value.trim(), auto: part("auto").checked };
   part("go").disabled = true;
-  status(part("source-status"), fromSpotify() ? "Reading the playlist…" : "");
-  act(() => api(PIPELINE, { method: "POST", body: JSON.stringify({ ...what, file: file.value.trim(), auto: auto.checked }) }))
-    .finally(() => { drawSource(); part("run").scrollIntoView({ behavior: "smooth", block: "nearest" }); });
+  status(part("source-status"), "Reading the playlist…");
+  if (await act(() => api(PIPELINE, { method: "POST", body: JSON.stringify(body) }), "source-status")) part("source-card").open = false;
+  drawSource();
 });
+part("clear").addEventListener("click", () => act(() => api(PIPELINE, { method: "DELETE" })));
 part("auto").addEventListener("change", ({ target }) => act(() => api(`${PIPELINE}/auto`, { method: "PUT", body: JSON.stringify({ auto: target.checked }) })));
 part("folder").addEventListener("click", () => act(() => api("/api/audio/folder", { method: "POST" })));
 

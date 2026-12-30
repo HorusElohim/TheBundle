@@ -17,7 +17,7 @@
 # specific language governing permissions and limitations
 # under the License.
 
-"""Videos the owner fetches from YouTube, one after the other: the picture as MP4, the sound as MP3, named and with their
+"""Videos the owner fetches from YouTube, a few at a time: the picture as MP4, the sound as MP3, named and with their
 cover, in a folder of the owner's music. Their songs join the library.
 
 Studio signs in nowhere and only asks once: where YouTube refuses, the owner reads why.
@@ -29,6 +29,7 @@ import asyncio
 import re
 import shutil
 import sys
+import threading
 from collections.abc import Iterable
 from datetime import datetime, timezone
 from pathlib import Path
@@ -40,6 +41,7 @@ from bundle.core.data import Data, Field
 from ..analysis import AnalysisError, run_tool
 from . import names
 from .model import Track
+from .workers import Workers
 
 if TYPE_CHECKING:
     from .library import AudioStore
@@ -48,7 +50,7 @@ log = logger.get_logger(__name__)
 
 FOLDER = "YouTube"
 PREFIX = "youtube-"  # of the tracks' ids in the library
-MOST, MAX_DURATION_S = 50, 4 * 3600
+MOST, MOST_WAITING, MAX_DURATION_S = 50, 200, 4 * 3600
 KEEP_FREE = 2 * 1024**3  # bytes the disk keeps, whatever is downloaded
 CONVERT_TIMEOUT_S = 1800
 MP3 = ("-c:a", "libmp3lame", "-b:a", "320k", "-ar", "44100", "-id3v2_version", "3")
@@ -118,16 +120,21 @@ def explain(error: Exception) -> str:
 
 
 class Downloads:
-    def __init__(self, store: AudioStore, data: Path, music: Path) -> None:
+    def __init__(self, store: AudioStore, data: Path, music: Path, workers: Workers) -> None:
+        self._workers = workers
         self._store, self._data, self.folder = store, data / "youtube", music / FOLDER
         self._all = {one.id: one for one in map(Download.model_validate_json, store.records("downloads"))}
         self._stopped: set[str] = set()
-        self._work: asyncio.Task[None] | None = None
+        self._tasks: dict[str, asyncio.Task[None]] = {}
+        self._claimed: dict[str, float] = {}  # bytes the running ones will still need
+        self._claiming = threading.Lock()
+        self._closed = False
 
     def close(self) -> None:
         self._stopped |= self._all.keys()  # yt-dlp works in a thread, which only this ends
-        if self._work is not None:
-            self._work.cancel()
+        self._closed = True
+        for task in self._tasks.values():
+            task.cancel()
 
     # What the owner sees
 
@@ -149,6 +156,11 @@ class Downloads:
 
     def get(self, video: str) -> Download | None:
         return self._all.get(video)
+
+    @property
+    def active(self) -> int:
+        """How many run or wait."""
+        return sum(one.state not in ENDED for one in self._all.values())
 
     def cover(self, video: str) -> Path:
         return self._data / f"{video}.jpg"
@@ -196,10 +208,10 @@ class Downloads:
             self._drop(video)
 
     def resume(self) -> None:
-        """Work through the queue, also what a restart left in it."""
-        waits = any(one.state not in ENDED for one in self._all.values())
-        if waits and (self._work is None or self._work.done()):
-            self._work = asyncio.create_task(self._run())
+        """Give each unfinished one its task, also what a restart left; the workers decide when it runs."""
+        for one in sorted(self._all.values(), key=lambda download: download.created_at):
+            if one.state not in ENDED and one.id not in self._tasks and not self._closed:
+                self._tasks[one.id] = asyncio.create_task(self._run(one.id))
 
     # The work
 
@@ -216,48 +228,56 @@ class Downloads:
         if video in self._all:
             self._all[video] = self._all[video].model_copy(update=changes)
 
-    async def _run(self) -> None:
-        while waiting := [one for one in self._all.values() if one.state not in ENDED]:
-            one = min(waiting, key=lambda download: download.created_at)
-            self._stopped.discard(one.id)
-            try:
-                finished = await self._make(one)
-            except Stopped:
-                continue
-            except Exception as error:  # whatever it was, the next in the queue has its turn
-                log.warning("video %s not downloaded: %s: %s", one.id, type(error).__name__, error)
-                said = str(error) if isinstance(error, Refused) else "The file could not be written or converted."
-                finished = self._all.get(one.id, one).model_copy(update={"state": "failed", "problem": said})
-            if one.id in self._all:
+    async def _run(self, video: str) -> None:
+        self._stopped.discard(video)
+        work = self._data / video
+        try:
+            async with self._workers.get:
+                if (one := self._all.get(video)) is None:  # taken back while it waited
+                    return
+                work.mkdir(parents=True, exist_ok=True)
+                fetched, source = await self._download(one, work)
+            async with self._workers.convert:
+                finished = await self._convert(fetched, source, work)
+            if video in self._all:
                 self._keep(finished)
             else:  # taken back while it was converted
                 for file in set(finished.files) - set(one.files):
                     file.unlink(missing_ok=True)
-
-    async def _make(self, one: Download) -> Download:
-        """Download what is missing and write the files."""
-        work = self._data / one.id
-        work.mkdir(parents=True, exist_ok=True)
-        try:
-            source = one.mp4 if _here(one.mp4) else None
-            wants_video = one.video and source is None
-            if source is None:
-                self._change(one.id, state="looking")
-                info, source = await asyncio.to_thread(self._fetch, one, work)
-                title, artist = names.of_video(info)
-                known = {"title": title, "artist": artist, "duration_s": float(info.get("duration") or 0)}
-                one = one.model_copy(update={**known, "height": info.get("height") if one.video else None})
-                await self._save_cover(one.id, work / "media.jpg")
-            self._change(one.id, state="converting", share=1)
-            self.folder.mkdir(parents=True, exist_ok=True)
-            made: dict[str, Path] = {}
-            if wants_video:
-                made["mp4"] = await self._write(one, source, work, "mp4")
-            if one.sound and not _here(one.mp3):
-                made["mp3"] = await self._write(one, source, work, "mp3")
-            return one.model_copy(update={**made, "state": "done", "share": 1, "problem": None})
+        except Stopped:
+            pass
+        except Exception as error:  # whatever it was, the others go on
+            log.warning("video %s not downloaded: %s: %s", video, type(error).__name__, error)
+            said = str(error) if isinstance(error, Refused) else "The file could not be written or converted."
+            if video in self._all:
+                self._keep(self._all[video].model_copy(update={"state": "failed", "problem": said}))
         finally:
             shutil.rmtree(work, ignore_errors=True)
+            self._claimed.pop(video, None)
+            del self._tasks[video]
+            self.resume()  # it may have been asked for again meanwhile
+
+    async def _download(self, one: Download, work: Path) -> tuple[Download, Path]:
+        """Its file from YouTube, or the video that is here already."""
+        if one.mp4 is not None and one.mp4.is_file():
+            return one, one.mp4
+        self._change(one.id, state="looking")
+        info, source = await asyncio.to_thread(self._fetch, one, work)
+        title, artist = names.of_video(info)
+        known = {"title": title, "artist": artist, "duration_s": float(info.get("duration") or 0)}
+        return one.model_copy(update={**known, "height": info.get("height") if one.video else None}), source
+
+    async def _convert(self, one: Download, source: Path, work: Path) -> Download:
+        """Write the files that are missing."""
+        self._change(one.id, state="converting", share=1)
+        await self._save_cover(one.id, work / "media.jpg")
+        self.folder.mkdir(parents=True, exist_ok=True)
+        made: dict[str, Path] = {}
+        if one.video and not _here(one.mp4):
+            made["mp4"] = await self._write(one, source, work, "mp4")
+        if one.sound and not _here(one.mp3):
+            made["mp3"] = await self._write(one, source, work, "mp3")
+        return one.model_copy(update={**made, "state": "done", "share": 1, "problem": None})
 
     def _fetch(self, one: Download, work: Path) -> tuple[dict[str, Any], Path]:
         """Ask YouTube for the video (blocking)."""
@@ -277,8 +297,11 @@ class Downloads:
             if seconds > MAX_DURATION_S:
                 raise Refused(f"This is longer than {MAX_DURATION_S // 3600} hours.")
             size = info.get("filesize") or info.get("filesize_approx") or (info.get("tbr") or 0) * 125 * seconds
-            if shutil.disk_usage(work).free - 2 * size < KEEP_FREE:  # it is written twice before the first copy goes
-                raise Refused(f"The disk is too full for this: it needs about {2 * size / 1024**3:.1f} GB more.")
+            needs = 2 * size  # it is written twice before the first copy goes
+            with self._claiming:
+                if shutil.disk_usage(work).free - sum(self._claimed.values()) - needs < KEEP_FREE:
+                    raise Refused(f"The disk is too full for this: it needs about {needs / 1024**3:.1f} GB more.")
+                self._claimed[one.id] = needs
             title, artist = names.of_video(info)
             height = info.get("height") if one.video else None
             self._change(one.id, state="downloading", title=title, artist=artist, duration_s=seconds, height=height)

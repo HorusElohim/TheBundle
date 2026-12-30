@@ -34,7 +34,7 @@ from bundle.core.data import Data, Field
 from bundle.studio.audio import AudioError, AudioService, Cue
 from bundle.studio.audio.coach import Check
 from bundle.studio.audio.discogs import Filed
-from bundle.studio.audio.downloads import MOST, videos
+from bundle.studio.audio.downloads import MOST, MOST_WAITING, videos
 from bundle.studio.audio.exports import FILE, PREPARED, file_name
 from bundle.studio.audio.library import AudioConflict, Chosen, Seed
 from bundle.studio.audio.pipeline import Item, Step
@@ -107,13 +107,18 @@ class DownloadRequest(Data):
 
 
 class ListRequest(Data):
-    """The songs to take to rekordbox: a Spotify playlist, or links to videos the owner may download."""
+    """A Spotify playlist to take to rekordbox."""
 
-    playlist: str | None = Field(default=None, max_length=80)
-    links: str = Field(default="", max_length=10_000)
+    playlist: str = Field(max_length=80)
     name: str = Field(min_length=1, max_length=100)
     file: str = Field(default=FILE, max_length=100)
     auto: bool = True
+
+
+class GetRequest(Data):
+    links: str = Field(min_length=1, max_length=10_000)  # any text with links to videos the owner may download
+    video: bool = True  # keep the MP4 beside the MP3
+    file: str = Field(default=FILE, max_length=100)  # for rekordbox, where a new list starts
 
 
 class AutoRequest(Data):
@@ -313,6 +318,13 @@ def linked(text: str) -> list[str]:
     return found
 
 
+def waiting(service: AudioService, found: list[str]) -> list[str]:
+    """The same videos, unless too many wait already."""
+    if service.downloads.active + len(found) > MOST_WAITING:
+        raise AudioConflict(f"{service.downloads.active} videos are still waiting. Add more when some are done.")
+    return found
+
+
 @page.router.websocket("/ws/pipeline")
 async def pipeline_events(websocket: WebSocket) -> None:
     """The whole list when a page connects, then each song and step as it changes."""
@@ -326,20 +338,31 @@ async def pipeline_events(websocket: WebSocket) -> None:
         await stream(websocket, watcher, lambda event: event.model_dump_json())
 
 
+def checked(file: str) -> str:
+    if not file_name(file):
+        raise AudioError("Give the file a name with letters or numbers.")
+    return file
+
+
 @page.router.post("/api/audio/pipeline", status_code=202, dependencies=guarded)
 async def start_pipeline(service: Service, body: ListRequest) -> None:
-    if not file_name(body.file):
-        raise AudioError("Give the file a name with letters or numbers.")
-    if body.playlist is not None:
-        songs = await service.playlist(body.playlist)
-        shared = ("title", "artist", "duration_s", "spotify_id")
-        items = [Item(key=song["spotify_id"], **{name: song[name] or "" for name in shared}) for song in songs]
-        items = list({item.key: item for item in items}.values())
-    else:
-        items = [Item(key=video, title="", video=video) for video in linked(body.links)]
+    shared = ("title", "artist", "duration_s", "spotify_id")
+    songs = await service.playlist(body.playlist)
+    items = {song["spotify_id"]: Item(key=song["spotify_id"], **{name: song[name] or "" for name in shared}) for song in songs}
     if not items:
         raise AudioError("This playlist is empty.")
-    await service.pipeline.start("links" if body.playlist is None else "spotify", body.name, body.file, body.auto, items)
+    await service.pipeline.start(body.name, checked(body.file), body.auto, list(items.values()))
+
+
+@page.router.post("/api/audio/pipeline/get", status_code=202, dependencies=guarded)
+async def get_videos(service: Service, body: GetRequest) -> None:
+    """Add videos to the list, at any time: they are fetched and go on to rekordbox."""
+    await service.pipeline.get(waiting(service, linked(body.links)), body.video, checked(body.file))
+
+
+@page.router.delete("/api/audio/pipeline", status_code=204, dependencies=guarded)
+async def clear_pipeline(service: Service) -> None:
+    await service.pipeline.clear()
 
 
 @page.router.put("/api/audio/pipeline/auto", status_code=204, dependencies=guarded)
@@ -350,7 +373,7 @@ async def set_auto(service: Service, body: AutoRequest) -> None:
 @page.router.post("/api/audio/pipeline/steps/{step}", status_code=202, dependencies=guarded)
 async def run_step(service: Service, step: Step) -> None:
     if not await service.pipeline.do(step):
-        raise AudioConflict("Another step is still running.")
+        raise AudioConflict("Your last step is still running.")
 
 
 @page.router.put("/api/audio/pipeline/songs/{key}", status_code=204, dependencies=guarded)
@@ -375,8 +398,8 @@ async def downloads(service: Service):
 
 @page.router.post("/api/audio/downloads", status_code=202, dependencies=guarded)
 async def download(service: Service, body: DownloadRequest):
-    """Fetch the linked videos from YouTube, one after the other."""
-    found = linked(body.links)
+    """Fetch the linked videos from YouTube, without taking them further."""
+    found = waiting(service, linked(body.links))
     if not (body.video or body.sound):
         raise AudioError("Choose MP3, MP4 or both.")
     service.downloads.add(found, body.video, body.sound)

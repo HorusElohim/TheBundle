@@ -585,12 +585,12 @@ this computer or of an HTTPS site. FFmpeg decodes and writes sound.
   rekordbox. It holds the playlists they choose (`exports.py`): all music with cues, those made in Studio, rekordbox's
   own, and folders of five songs or more. Each song goes with its cues, style and notes; a style only guessed from its
   artist stays out. Spotify's songs do too, because rekordbox takes files only.
-- **Export** (`/audio/export`) takes a list of songs to rekordbox in four steps: *Files*, *Beat*, *Cues*, *rekordbox*. The
-  list is a Spotify playlist or links to videos the owner may download. It goes through by itself, or a step at a time.
-  Songs without a file link to Beatport and Bandcamp; a file put into `New songs` in the music folder is recognised by its
-  tags or name and carries on. *Export other music* writes any other playlists, and
-  *Get from YouTube* takes one link or many, also pasted or dropped anywhere on the page, and writes the song as MP3, the
-  video as MP4 (H.264, up to 1080p), or both, named and with their cover, to `YouTube` in the music folder.
+- **Export** (`/audio/export`) takes songs to rekordbox in five steps: *Get*, *Files*, *Beat*, *Cues*, *rekordbox*. *Get*
+  takes one link or many to videos the owner may download, at any time, also pasted or dropped anywhere on the page, and
+  writes MP4 (H.264, up to 1080p) and MP3, named and with their cover, to `YouTube` in the music folder. A list can also
+  start from a Spotify playlist: its songs without a file link to Beatport and Bandcamp, and a file put into `New songs` in
+  the music folder is recognised by its tags or name. By itself each song goes on alone as soon as it can; with *Automatic*
+  off the owner runs the steps. *Export other music* writes any other playlists.
 - **A track** (`/audio/tracks/{id}`): its waveform in rekordbox's colours, its hot cues, what mixes after it, and *Make an
   edit*: parts left out or repeated, cut on the beat into a new AIFF with its own grid, phrases and cues.
 - **Sets** (`/audio/sets`): rekordbox's histories, each step judged on tempo (within 6%) and key, with a track of the
@@ -635,14 +635,16 @@ What it stands on:
 - **Listening** (`player.js`): one bar for all audio pages. The list a song was started from is its queue, and both follow
   the owner from page to page, except to Practice, whose decks are music enough. It plays the file, or Spotify's own player
   in a frame: the audio pages allow that one address in their policy, and none of Spotify's code runs in Studio.
-- **The way to rekordbox** (`pipeline.py`) keeps one list, goes on after a restart, and tells the pages every change over
+- **The way to rekordbox** (`pipeline.py`) keeps one list, takes new links while it works, goes on after a restart, and tells the pages every change over
   `/ws/pipeline` as `RunEvent`, `SongEvent` or `StepEvent`. `matching.py` finds a song's file by title, artist and remix, and
   the owner can choose another. A playlist's songs are never searched for or fetched elsewhere: Spotify's terms forbid
   making copies from what it tells (Developer Terms, IV.2), and its list goes when the owner disconnects.
+- **Workers** (`workers.py`) bound the heavy work whoever asks for it: 3 downloads, and by the processor's cores 1 or 2
+  conversions and 1 to 3 beat searches at once. The rest waits in order, at most 200 videos, and downloads reserve the disk
+  space they will need, so that together they still leave 2 GB free.
 - **Sections** (`sections.py`) give cues to songs rekordbox has not analysed, from where the bass comes and goes. 6 of 10 of
   these cues sit on a section start of rekordbox's, 1 of 10 by chance, so the page says to check them by ear.
-- **Downloads** (`downloads.py`) run one after the other through `bundle.youtube.ytdlp`, and a restart goes on with the
-  queue. No account, cookie or token is used: where YouTube asks yt-dlp's usual clients to sign in, the player it lets other
+- **Downloads** (`downloads.py`) run through `bundle.youtube.ytdlp`, and a restart goes on with the queue. No account, cookie or token is used: where YouTube asks yt-dlp's usual clients to sign in, the player it lets other
   sites embed often still answers. That can end any day; then the video says why it failed, and nothing is tried again by
   itself. It needs Node or Deno beside `yt-dlp[default]`, and keeps 2 GB of the disk free. The sound is YouTube's, about 128
   kbps, whatever the MP3 says. Download what you have the right to.

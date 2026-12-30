@@ -29,6 +29,7 @@ import socket
 import stat
 import struct
 import subprocess
+import sys
 import time
 import wave
 import xml.etree.ElementTree as ET
@@ -1169,34 +1170,90 @@ def test_a_playlist_waits_for_a_missing_file_and_then_goes_to_rekordbox_by_itsel
     assert root.find(".//NODE[@Name='Party']") is not None
 
 
-@needs_ffmpeg
-def test_links_go_the_same_way_a_step_at_a_time(tmp_path, library, youtube):
-    def ran(socket, step: str) -> dict:
-        assert app.post(f"/api/audio/pipeline/steps/{step}").status_code == 202
-        until(socket, lambda event: event["type"] == "run" and event["busy"])
-        return until(socket, lambda event: event["type"] == "run" and not event["busy"])[0]
+def settled(event: dict) -> bool:
+    return event["type"] == "run" and bool(event["source"]) and not event["busy"]
 
+
+@needs_ffmpeg
+def test_links_are_fetched_together_by_a_few_workers_and_end_in_rekordbox(tmp_path, library, youtube, monkeypatch):
+    fetch, running, most = sys.modules["bundle.youtube.ytdlp"].fetch, [], []
+
+    def counted(url, folder, **more):
+        running.append(url)
+        most.append(len(running))
+        time.sleep(0.4)
+        try:
+            return fetch(url, folder, **more)
+        finally:
+            running.remove(url)
+
+    monkeypatch.setattr("bundle.youtube.ytdlp.fetch", counted)
+    ids = [f"video-{number:05d}" for number in range(5)]
     with studio(tmp_path) as app, app.websocket_connect("/ws/pipeline") as socket:
-        ask = {"links": f"youtu.be/{VIDEO} youtu.be/bot12345678", "name": "Mine", "auto": False}
-        app.post("/api/audio/pipeline", json=ask)
-        files, seen = until(socket, lambda event: event["type"] == "run" and event["source"] and not event["busy"])
-        beat = ran(socket, "beat")
-        app.put("/api/audio/pipeline/songs/bot12345678", json={"track": "kicks"})
-        until(socket, lambda event: event["type"] == "run" and event["songs"][1]["track"] == "kicks")
-        ran(socket, "cues")
-        done = ran(socket, "rekordbox")
-        app.put("/api/audio/pipeline/songs/bot12345678", json={"track": None})
-        refused, _ = until(socket, lambda event: event["type"] == "run" and event["songs"][1]["track"] is None)
+        first = app.post("/api/audio/pipeline/get", json={"links": " ".join(f"youtu.be/{key}" for key in ids[:4])})
+        until(socket, lambda event: any(step["busy"] > 1 for step in event.get("steps", [event.get("step", {"busy": 0})])))
+        second = app.post(
+            "/api/audio/pipeline/get", json={"links": f"youtu.be/bot12345678 youtu.be/{ids[4]} youtu.be/{ids[0]}"}
+        )
+        done, _ = until(socket, lambda event: settled(event) and len(event["songs"]) == 6 and event["written"])
+    assert first.status_code == second.status_code == 202 and max(most) == 3 and len(most) == 6  # each once
+    states = {song["key"]: song["state"] for song in done["songs"]}
+    assert states.pop("bot12345678") == "failed" and set(states) == set(ids) and "failed" not in states.values()
+    get = done["steps"][0]
+    assert (get["step"], get["done"], get["total"], get["workers"], get["busy"]) == ("get", 5, 6, 3, 0)
+    assert done["written"]["tracks"] == 5 and done["name"] == "My songs"
+    assert len(list((tmp_path / "music" / "YouTube").iterdir())) == 10  # an MP4 and an MP3 each
+
+
+def now(app, wanted) -> dict:
+    """The whole list, as a page that connects gets it, once `wanted` agrees and nothing is under way."""
+    for _ in range(300):
+        with app.websocket_connect("/ws/pipeline") as socket:
+            event = socket.receive_json()
+        if wanted(event) and not event["busy"]:
+            return event
+        time.sleep(0.05)
+    raise AssertionError(event)
+
+
+@needs_ffmpeg
+def test_the_owner_can_run_each_step_by_hand(tmp_path, library, youtube):
+    own = "/api/audio/pipeline/songs/bot12345678"
+    with studio(tmp_path) as app:
+        app.post("/api/audio/pipeline/get", json={"links": "youtu.be/bot12345678"})
+        app.put("/api/audio/pipeline/auto", json={"auto": False})
+        app.post("/api/audio/pipeline/get", json={"links": f"youtu.be/{VIDEO}", "video": False})
+        here = now(app, lambda event: event["songs"][0]["track"])
+        app.post("/api/audio/pipeline/steps/beat")
+        beat = now(app, lambda event: event["songs"][0]["state"] == "beat")
+        app.put(own, json={"track": "kicks"})
+        app.post("/api/audio/pipeline/steps/cues")
+        now(app, lambda event: event["songs"][1]["state"] == "cued")
+        app.post("/api/audio/pipeline/steps/rekordbox")
+        done = now(app, lambda event: event["written"])
+        app.put(own, json={"track": None})
+        refused = now(app, lambda event: event["songs"][1]["track"] is None)
+        app.delete("/api/audio/pipeline")
+        now(app, lambda event: event["source"] is None)
         wrong = [
-            app.put(f"/api/audio/pipeline/songs/{VIDEO}", json={"track": "stream"}).status_code,
-            app.post("/api/audio/pipeline", json={"links": "nothing", "name": "x"}).status_code,
+            app.post("/api/audio/pipeline/get", json={"links": "nothing"}).status_code,
+            app.post("/api/audio/pipeline/get", json={"links": f"youtu.be/{VIDEO}", "file": "../"}).status_code,
             app.post("/api/audio/pipeline/steps/other").status_code,
-            app.post("/api/audio/pipeline", json=ask, headers={"Origin": "http://evil"}).status_code,
+            app.post("/api/audio/pipeline/steps/beat").status_code,  # there is no list
+            app.post("/api/audio/pipeline/get", json={"links": VIDEO}, headers={"Origin": "http://evil"}).status_code,
         ]
-    assert [song["state"] for song in files["songs"]] == ["found", "failed"] and "sign-in" in files["songs"][1]["says"]
-    assert "fetching" in {event["song"]["state"] for event in seen if event["type"] == "song"}
-    assert beat["written"] is None and done["written"]["tracks"] == 2 and done["songs"][1]["state"] == "cued"
-    assert not done["songs"][1]["rough"] and refused["songs"][1]["state"] == "failed" and wrong == [422, 422, 422, 403]
+    assert [song["state"] for song in here["songs"]] == ["found", "failed"] and "sign-in" in here["songs"][1]["says"]
+    assert beat["written"] is None and done["written"]["tracks"] == 2 and not done["songs"][1]["rough"]
+    assert refused["songs"][1]["state"] == "failed" and wrong == [422, 422, 422, 409, 403]
+    assert [file.suffix for file in (tmp_path / "music" / "YouTube").iterdir()] == [".mp3"]
+
+
+def test_too_many_waiting_videos_are_refused(tmp_path, library, youtube, monkeypatch):
+    monkeypatch.setattr("bundle.website.sites.studio.pages.audio.MOST_WAITING", 2)
+    with studio(tmp_path) as app:
+        app.post("/api/audio/pipeline/get", json={"links": "youtu.be/slow1234567 youtu.be/slow7654321"})
+        full = app.post("/api/audio/pipeline/get", json={"links": f"youtu.be/{VIDEO}"})
+    assert full.status_code == 409 and "still waiting" in full.json()["detail"]
 
 
 def test_the_live_connection_is_refused_to_other_sites(tmp_path, library):
@@ -1209,12 +1266,19 @@ def test_the_live_connection_is_refused_to_other_sites(tmp_path, library):
     assert refused.value.code == 1008
 
 
-def test_disconnecting_spotify_forgets_its_list(tmp_path, radio):
+def test_disconnecting_spotify_forgets_its_list_but_not_the_owners_links(tmp_path, radio, youtube):
     with radio() as app:
-        app.post("/api/audio/pipeline", json={"playlist": "party", "name": "Party", "auto": False})
+        app.get("/api/audio")
+        asked = {"playlist": "party", "name": "Party", "auto": False}
+        assert app.post("/api/audio/pipeline", json=asked).status_code == 202
+        app.post("/api/audio/pipeline/get", json={"links": "youtu.be/bot12345678"})
+        with app.websocket_connect("/ws/pipeline") as socket:
+            both = socket.receive_json()
         app.delete("/api/audio/spotify")
         with app.websocket_connect("/ws/pipeline") as socket:
-            assert socket.receive_json()["source"] is None
+            left = socket.receive_json()
+    assert len(both["songs"]) == 61 and (both["source"], both["songs"][0]["key"]) == ("spotify", "bot12345678")
+    assert (left["source"], [song["key"] for song in left["songs"]]) == ("links", ["bot12345678"])
 
 
 def test_a_song_is_found_among_the_files_but_never_as_another_remix():
