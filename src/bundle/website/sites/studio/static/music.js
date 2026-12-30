@@ -1,5 +1,6 @@
 // The Music page: the library, what still needs cues, the way back to rekordbox, and Spotify's names.
 
+import { start } from "./downloads.js";
 import { lastFile, written } from "./exports.js";
 import { finder, title, trackRow } from "./tracks.js";
 import { api, element, plural, status } from "./ui.js";
@@ -200,4 +201,5 @@ part("spotify-form").addEventListener("submit", (event) => { event.preventDefaul
 part("allow").addEventListener("click", signIn);
 part("disconnect").addEventListener("click", async () => { await api("/api/audio/spotify", { method: "DELETE" }); await load(); });
 
+start(load);
 load().catch((error) => { part("problem").hidden = false; part("problem").textContent = error.message; });

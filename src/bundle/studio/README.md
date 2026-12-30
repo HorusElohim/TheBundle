@@ -585,6 +585,8 @@ this computer or of an HTTPS site. FFmpeg decodes and writes sound.
   rekordbox. It holds the playlists they choose (`exports.py`): all music with cues, those made in Studio, rekordbox's
   own, and folders of five songs or more. Each song goes with its cues, style and notes; a style only guessed from its
   artist stays out. Spotify's songs do too, because rekordbox takes files only.
+  *Get from YouTube* takes one link or many, also pasted or dropped anywhere on the page, and writes the song as MP3, the
+  video as MP4 (H.264, up to 1080p), or both, named and with their cover, to `YouTube` in the music folder.
 - **A track** (`/audio/tracks/{id}`): its waveform in rekordbox's colours, its hot cues, what mixes after it, and *Make an
   edit*: parts left out or repeated, cut on the beat into a new AIFF with its own grid, phrases and cues.
 - **Sets** (`/audio/sets`): rekordbox's histories, each step judged on tempo (within 6%) and key, with a track of the
@@ -629,6 +631,11 @@ What it stands on:
 - **Listening** (`player.js`): one bar for all audio pages. The list a song was started from is its queue, and both follow
   the owner from page to page, except to Practice, whose decks are music enough. It plays the file, or Spotify's own player
   in a frame: the audio pages allow that one address in their policy, and none of Spotify's code runs in Studio.
+- **Downloads** (`downloads.py`) run one after the other through `bundle.youtube.ytdlp`, and a restart goes on with the
+  queue. No account, cookie or token is used: where YouTube asks yt-dlp's usual clients to sign in, the player it lets other
+  sites embed often still answers. That can end any day; then the video says why it failed, and nothing is tried again by
+  itself. It needs Node or Deno beside `yt-dlp[default]`, and keeps 2 GB of the disk free. The sound is YouTube's, about 128
+  kbps, whatever the MP3 says. Download what you have the right to.
 - **Covers** are rekordbox's own copies, there even when the drive is not. Spotify's are loaded by the browser from Spotify,
   whole, uncovered and never kept, as its terms ask. A song without one shows a record in the colour of its key.
 - **Names** (`names.py`): a file whose artist is only in its file name gets both back from YouTube, by the video id in the

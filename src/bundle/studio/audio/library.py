@@ -32,6 +32,7 @@ import random
 import re
 import sqlite3
 import statistics
+import unicodedata
 import uuid
 from collections import Counter
 from collections.abc import Iterable
@@ -48,6 +49,7 @@ from bundle.core.data import Data, Field
 from ..analysis import AnalysisError
 from ..jobs import now
 from . import coach, exports, grid, keys, similar, waves
+from .downloads import PREFIX, Downloads
 from .listenbrainz import ListenBrainz
 from .model import SONG_S, Analysis, Collection, Cue, Track
 from .placing import Placing
@@ -175,6 +177,7 @@ class AudioStore:
         "filed",
         "crates",
         "started",
+        "downloads",
     )
 
     def __init__(self, path: Path) -> None:
@@ -218,6 +221,7 @@ class AudioService:
         self._store = AudioStore(data / "audio.sqlite3")
         self.placing = Placing(self._store, data, artists_url, *name_urls)
         self.radio = Radio(self._store, spotify, listenbrainz)
+        self.downloads = Downloads(self._store, data, music)
         self._sheets = {sheet.track: sheet for sheet in map(CueSheet.model_validate_json, self._store.records("sheets"))}
         self._edits = {edit.id: edit for edit in map(Edit.model_validate_json, self._store.records("edits"))}
         self._crates = {crate.id: crate for crate in map(Crate.model_validate_json, self._store.records("crates"))}
@@ -248,6 +252,7 @@ class AudioService:
     def close(self) -> None:
         if self._listener is not None:
             self._listener.cancel()
+        self.downloads.close()
         self.placing.close()
         self.radio.close()
         self._store.close()
@@ -264,12 +269,17 @@ class AudioService:
         return self._collection
 
     async def tracks(self) -> dict[str, Track]:
-        """Every track with its name and the owner's own cues: rekordbox's, then Studio's edits."""
+        """Every track with its name and the owner's own cues: rekordbox's, then Studio's edits and downloads."""
         try:
             read = (await self.collection()).tracks
         except RekordboxUnavailable:
             read = {}
-        return {track.id: self._named(track) for track in [*read.values(), *(edit.track() for edit in self._edits.values())]}
+        known = {unicodedata.normalize("NFC", str(track.path)) for track in read.values() if track.path is not None}
+        fetched = [
+            track for track in self.downloads.tracks() if unicodedata.normalize("NFC", str(track.path)) not in known
+        ]  # one imported in rekordbox is rekordbox's
+        edits = [edit.track() for edit in self._edits.values()]
+        return {track.id: self._named(track) for track in [*read.values(), *edits, *fetched]}
 
     def _named(self, track: Track) -> Track:
         changes: dict[str, Any] = dict(self.placing.named(track))
@@ -694,7 +704,9 @@ class AudioService:
         except RekordboxUnavailable:
             own = []
         found += [exports.Listed(id=f"rekordbox:{one.id}", name=one.name, kind="rekordbox", tracks=one.tracks) for one in own]
-        found += exports.folders(tracks.values())
+        fetched = [key for key in tracks if key.startswith(PREFIX)]
+        found.append(exports.Listed(id="youtube", name="From YouTube", kind="studio", tracks=fetched))
+        found += exports.folders(track for track in tracks.values() if not track.id.startswith(PREFIX))
         files = {track.id for track in tracks.values() if track.source != "spotify" and track.path is not None}
         kept = (one.model_copy(update={"tracks": [track for track in one.tracks if track in files]}) for one in found)
         return [one for one in kept if one.tracks]

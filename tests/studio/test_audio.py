@@ -28,6 +28,7 @@ import shutil
 import socket
 import stat
 import struct
+import subprocess
 import time
 import wave
 import xml.etree.ElementTree as ET
@@ -980,3 +981,124 @@ def test_a_spotify_cover_is_only_ever_shown_from_spotify(tmp_path, library, monk
         wrong = app.get("/api/audio/covers/nope").status_code
     assert (found.status_code, wrong) == (status, 422)
     assert found.headers.get("location") == (address if status == 307 else None)
+
+
+# From YouTube
+
+VIDEO = "aqz-KE-bpKQ"
+
+
+@pytest.fixture
+def youtube(monkeypatch):
+    """yt-dlp at YouTube's end: a short video with sound. Ids starting with "bot" are refused; "slow" ones wait."""
+    asked = []
+
+    def fetch(url, folder, *, sound_only, check, report):
+        from yt_dlp.utils import DownloadError
+
+        key = url[-11:]
+        asked.append((key, sound_only))
+        if key.startswith("bot"):
+            raise DownloadError(f"ERROR: [youtube] {key}: Sign in to confirm you're not a bot. Use --cookies")
+        info = {"id": key, "title": "Somebody - A song (Official Video)", "channel": "A label", "duration": 40, "tbr": 900}
+        info |= {"live": {"is_live": True}, "long": {"duration": 10**5}, "huge": {"filesize": 10**15}}.get(key[:4], {})
+        check({**info, "height": 1080})
+        while key.startswith("slow"):
+            report({"downloaded_bytes": 1, "total_bytes": 4})
+            time.sleep(0.01)
+        make = ["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=red:s=320x180:d=40:r=5", "-f", "lavfi"]
+        make += ["-i", "sine=f=440:r=44100:d=40", "-c:v", "mpeg4", "-c:a", "aac", "-y", str(folder / "media.mp4")]
+        subprocess.run(make, check=True)
+        subprocess.run([*make[:7], "-frames:v", "1", "-y", str(folder / "media.jpg")], check=True)
+        return {**info, "height": 1080}, folder / "media.mp4"
+
+    monkeypatch.setattr("bundle.youtube.ytdlp.fetch", fetch)
+    return asked
+
+
+def ended(app, count: int = 1) -> dict[str, dict]:
+    for _ in range(300):
+        found = {one["id"]: one for one in app.get("/api/audio/downloads").json()["downloads"]}
+        if len(found) >= count and all(one["state"] in ("done", "failed") for one in found.values()):
+            return found
+        time.sleep(0.1)
+    raise AssertionError(found)
+
+
+def tags(file: Path) -> dict:
+    show = ["ffprobe", "-v", "error", "-show_format", "-show_streams", "-of", "json", str(file)]
+    return json.loads(subprocess.run(show, check=True, capture_output=True).stdout)
+
+
+@needs_ffmpeg
+def test_a_youtube_video_becomes_named_files_and_a_song_of_the_library(tmp_path, library, youtube):
+    link = f"look: https://www.youtube.com/watch?v={VIDEO}&t=3 and https://youtu.be/{VIDEO}?si=x"
+    with studio(tmp_path) as app:
+        assert app.post("/api/audio/downloads", json={"links": link, "video": False}).status_code == 202
+        first = ended(app)[VIDEO]
+        app.post("/api/audio/downloads", json={"links": link})  # now the video too
+        time.sleep(0.05)
+        both = ended(app)[VIDEO]
+        app.post("/api/audio/downloads", json={"links": link})  # here already
+        song = next(track for track in app.get("/api/audio").json()["tracks"] if track["id"] == f"youtube-{VIDEO}")
+        sound = app.get(f"/api/audio/tracks/youtube-{VIDEO}/sound").status_code
+        art = app.get(song["cover"]).status_code
+        listed = {one["id"]: one["files"] for one in app.get("/api/audio/export").json()}
+    folder = tmp_path / "music" / "YouTube"
+    assert first["files"] == ["Somebody - A song.mp3"] and youtube == [(VIDEO, True), (VIDEO, False)]
+    assert sorted(file.name for file in folder.iterdir()) == ["Somebody - A song.mp3", "Somebody - A song.mp4"]
+    assert len(both["files"]) == 2 and both["height"] == 1080
+    assert (song["title"], song["artist"], song["available"], sound, art) == ("A song", "Somebody", True, 200, 200)
+    assert listed["youtube"] == 1 and not list((tmp_path / "studio" / "audio" / "youtube").glob("*/"))
+    for file in folder.iterdir():
+        known = tags(file)
+        assert known["format"]["tags"]["title"] == "A song" and known["format"]["tags"]["artist"] == "Somebody"
+        assert any(stream["disposition"]["attached_pic"] for stream in known["streams"])  # its cover is inside
+    mp3 = next(stream for stream in tags(folder / "Somebody - A song.mp3")["streams"] if stream["codec_type"] == "audio")
+    assert (mp3["codec_name"], mp3["bit_rate"]) == ("mp3", "320000")
+
+
+@needs_ffmpeg
+def test_a_refused_video_says_why_is_asked_for_once_and_the_next_one_comes(tmp_path, library, youtube):
+    ids = ["bot12345678", "live1234567", "long1234567", "huge1234567", VIDEO]
+    with studio(tmp_path) as app:
+        app.post("/api/audio/downloads", json={"links": " ".join(f"youtu.be/{key}" for key in ids)})
+        found = ended(app, 5)
+        app.delete(f"/api/audio/downloads/{ids[0]}")
+        left = app.get("/api/audio/downloads").json()["downloads"]
+    assert [found[key]["state"] for key in ids] == ["failed"] * 4 + ["done"]
+    said = [found[key]["problem"] for key in ids[:4]]
+    assert all(words in text for words, text in zip(("sign-in", "live stream", "4 hours", "disk"), said, strict=True))
+    assert [key for key, _ in youtube] == ids and len(left) == 4
+
+
+@needs_ffmpeg
+def test_a_download_can_be_stopped_and_wrong_requests_are_refused(tmp_path, library, youtube):
+    with studio(tmp_path) as app:
+        app.post("/api/audio/downloads", json={"links": "youtu.be/slow1234567"})
+        for _ in range(100):
+            (one,) = app.get("/api/audio/downloads").json()["downloads"]
+            if one["share"]:
+                break
+            time.sleep(0.02)
+        stopped = app.delete("/api/audio/downloads/slow1234567").json()["downloads"]
+        app.post("/api/audio/downloads", json={"links": f"youtu.be/{VIDEO}"})
+        after = ended(app)
+        refused = [
+            app.post("/api/audio/downloads", json={"links": "https://example.com/watch?v=aqz-KE-bpKQ"}).status_code,
+            app.post("/api/audio/downloads", json={"links": VIDEO, "video": False, "sound": False}).status_code,
+            app.delete("/api/audio/downloads/..%2F..%2Fsecret").status_code,
+        ]
+        link = {"links": f"youtu.be/{VIDEO}"}
+        cross = app.post("/api/audio/downloads", json=link, headers={"Origin": "http://evil"}).status_code
+    assert one["share"] == 0.25 and one["state"] == "downloading" and stopped == [] and after[VIDEO]["state"] == "done"
+    assert refused[0] == refused[1] == 422 and refused[2] in (404, 422) and cross == 403
+
+
+def test_a_video_is_named_by_youtube_then_by_its_title_then_by_its_channel():
+    found = [
+        names.of_video({"id": "a", "title": "x", "track": "Donna", "artists": ["One", "Two"], "channel": "One - Topic"}),
+        names.of_video({"id": "a", "title": "Kr!z \u2013 Nautilus [TOKEN112]", "channel": "Token"}),
+        names.of_video({"id": "a", "title": "Donna", "channel": "Wrong Assessment - Topic"}),
+    ]
+    assert found == [("Donna", "One, Two"), ("Nautilus", "Kr!z"), ("Donna", "Wrong Assessment")]

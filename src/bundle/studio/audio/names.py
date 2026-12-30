@@ -28,7 +28,7 @@ from __future__ import annotations
 
 import asyncio
 import re
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Mapping
 from typing import Any, Literal
 
 import httpx
@@ -63,6 +63,19 @@ class Name(Data):
     title: str = ""
     artist: str = ""
     basis: Basis = "none"
+
+
+def of_video(info: Mapping[str, Any]) -> tuple[str, str]:
+    """The title and artist of a YouTube video: YouTube's own where it knows the song, else "Artist - Title" as people
+    write it, else the channel as artist."""
+    artist = ", ".join(info.get("artists") or ()) or info.get("artist")
+    if info.get("track") and artist:
+        return str(info["track"]), str(artist)
+    words = str(info.get("title") or info["id"])
+    words = _NOISE.sub("", words).strip() or words
+    if len(parts := _DASH.split(words, maxsplit=1)) == 2:
+        return parts[1], parts[0]
+    return words, str(info.get("channel") or info.get("uploader") or "").removesuffix(TOPIC)
 
 
 def nameless(track: Track) -> bool:

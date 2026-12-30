@@ -34,6 +34,7 @@ from bundle.core.data import Data, Field
 from bundle.studio.audio import AudioError, AudioService, Cue
 from bundle.studio.audio.coach import Check
 from bundle.studio.audio.discogs import Filed
+from bundle.studio.audio.downloads import MOST, videos
 from bundle.studio.audio.exports import FILE, PREPARED
 from bundle.studio.audio.library import Chosen, Seed
 from bundle.studio.audio.spotify import Page, SpotifyError
@@ -97,6 +98,12 @@ class ExportRequest(Data):
     file: str = Field(default=FILE, max_length=100)
 
 
+class DownloadRequest(Data):
+    links: str = Field(min_length=1, max_length=10_000)  # any text with links to videos in it
+    video: bool = True  # the picture as MP4
+    sound: bool = True  # the sound as MP3
+
+
 class SpotifyRequest(Data):
     client_id: str = Field(default="", max_length=64)  # empty: the one already known
     page: Page = "/audio"
@@ -107,6 +114,7 @@ def audio(connection: HTTPConnection) -> AudioService:
 
 
 Service = Annotated[AudioService, Depends(audio)]
+VideoId = Annotated[str, PathParam(pattern=r"^[\w-]{11}$")]
 
 
 def render(request: Request, template: str, active: str, **context: str) -> HTMLResponse:
@@ -149,6 +157,7 @@ async def overview(service: Service, background: BackgroundTasks):
     """The library with what is connected; names still missing are asked of Spotify after this answer."""
     background.add_task(service.learn_names)
     service.start_hearing()
+    service.downloads.resume()
     return await service.overview()
 
 
@@ -268,6 +277,44 @@ async def similar(service: Service, body: SimilarRequest):
 async def make_crate(service: Service, body: CrateRequest):
     """Make a playlist in the owner's Spotify account, and one of its files for rekordbox."""
     return await service.make_crate(body.name, body.about, body.songs, body.file)
+
+
+@page.router.get("/api/audio/downloads", dependencies=guarded)
+async def downloads(service: Service):
+    return service.downloads.view()
+
+
+@page.router.post("/api/audio/downloads", status_code=202, dependencies=guarded)
+async def download(service: Service, body: DownloadRequest):
+    """Fetch the linked videos from YouTube, one after the other."""
+    if not (found := videos(body.links)):
+        raise AudioError("There is no link to a YouTube video in this. Open a video and copy its address.")
+    if len(found) > MOST:
+        raise AudioError(f"These are {len(found)} videos. Take at most {MOST} at once.")
+    if not (body.video or body.sound):
+        raise AudioError("Choose MP3, MP4 or both.")
+    service.downloads.add(found, body.video, body.sound)
+    return service.downloads.view()
+
+
+@page.router.delete("/api/audio/downloads/{video}", dependencies=guarded)
+async def remove_download(service: Service, video: VideoId):
+    """Stop it or take it off the list; finished files stay."""
+    service.downloads.remove(video)
+    return service.downloads.view()
+
+
+@page.router.get("/api/audio/downloads/{video}/cover", dependencies=guarded)
+async def download_cover(service: Service, video: VideoId) -> Response:
+    cover = service.downloads.cover(video)
+    return FileResponse(cover, headers=COVER_KEPT) if cover.is_file() else Response(status_code=404)
+
+
+@page.router.post("/api/audio/downloads/{video}/show", status_code=204, dependencies=guarded)
+async def show_download(service: Service, video: VideoId) -> None:
+    """Show its files in the Finder."""
+    if not await service.downloads.show(video):
+        raise AudioError("The file is no longer where Studio put it.")
 
 
 @page.router.get("/api/audio/styles", dependencies=guarded)

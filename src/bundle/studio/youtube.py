@@ -34,7 +34,7 @@ from pathlib import Path
 from bundle.core.data import Data
 
 LINK = re.compile(r"https://(?:(?:www|m|music)\.)?(?:youtube\.com/(?:watch\?v=|shorts/)|youtu\.be/)([A-Za-z0-9_-]{11})\S*")
-MAX_DURATION_S, MAX_BYTES, SOCKET_TIMEOUT_S = 900, 50 * 1024**2, 30
+MAX_DURATION_S, MAX_BYTES = 900, 50 * 1024**2
 
 
 class FetchRefused(Exception):
@@ -58,15 +58,13 @@ def _download(video: str, folder: Path) -> str:
     """Fetch the audio of `video` as `<folder>/<video>.m4a` (blocking: run it in a thread); its title."""
     try:
         import yt_dlp
+
+        from bundle.youtube.ytdlp import CLIENT_OPTIONS, SOUND_FORMAT
     except ImportError:
         raise FetchRefused("yt-dlp is not installed in Studio's environment.") from None
-    options = {
-        "quiet": True,
-        "no_warnings": True,
-        "noprogress": True,
+    options = CLIENT_OPTIONS | {
         "noplaylist": True,
-        "socket_timeout": SOCKET_TIMEOUT_S,
-        "format": "bestaudio[ext=m4a]/bestaudio",
+        "format": SOUND_FORMAT,
         "outtmpl": str(folder / f"{video}.%(ext)s"),
         "match_filter": yt_dlp.utils.match_filter_func(f"duration <= {MAX_DURATION_S}"),
         "max_filesize": MAX_BYTES,
