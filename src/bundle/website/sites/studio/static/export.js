@@ -162,12 +162,14 @@ function drawSource() {
   const none = !form.elements.playlist.options.length;
   part("from-spotify").hidden = none;
   part("no-spotify").hidden = !none;
-  part("go").disabled = none;
+  part("go").disabled = !form.elements.playlist.value;
 }
+form.elements.playlist.addEventListener("change", drawSource);
 form.elements.file.value = lastFile();
 form.addEventListener("submit", async (event) => {
   event.preventDefault();
   const { playlist, file } = form.elements;
+  if (!playlist.value) return;
   const body = { playlist: playlist.value, name: playlist.selectedOptions[0].dataset.name.slice(0, 100), file: file.value.trim(), auto: part("auto").checked };
   part("go").disabled = true;
   status(part("source-status"), "Reading the playlist…");
@@ -218,6 +220,13 @@ async function load() {
   if (!form.elements.playlist.options.length) {
     const option = ({ id, name, total }) => { const node = element("option", { value: id, textContent: total == null ? name : `${name} (${total})` }); node.dataset.name = name; return node; };
     form.elements.playlist.replaceChildren(...(spotify.connected ? spotify.playlists ?? [] : []).map(option));
+    const selected = new URLSearchParams(location.search).get("playlist");
+    if (selected) {
+      part("source-card").open = true;
+      form.elements.playlist.value = selected;
+      if (!form.elements.playlist.value) status(part("source-status"), "Playlist unavailable. Choose a playlist or reconnect Spotify.", true);
+      else part("source-card").scrollIntoView({ block: "center" });
+    }
     drawSource();
   }
   for (const item of part("songs").children) {

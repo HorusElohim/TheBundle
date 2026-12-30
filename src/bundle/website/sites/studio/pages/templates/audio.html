@@ -8,7 +8,7 @@
   <main class="page" data-music>
     <div class="page-head">
       <div><h1>Music</h1><p class="sub" data-summary></p></div>
-      <div class="actions"><button type="button" data-prep hidden></button><a class="button primary" href="/audio/export">Export</a><button type="button" data-spotify hidden></button></div>
+      <div class="actions"><button type="button" data-prep hidden></button><a class="button primary" href="/audio/export">Export</a><button type="button" data-spotify>Connect Spotify</button></div>
     </div>
     <p class="error" data-problem hidden></p>
 
@@ -27,6 +27,13 @@
         <div class="segments" role="group" aria-label="View" data-layout><button type="button" value="list" aria-pressed="true">List</button><button type="button" value="covers" aria-pressed="false">Covers</button></div>
       </div>
       <p class="status" data-playlist-status role="status"></p>
+      <div class="actions" data-recover hidden>
+        <a class="button primary" data-cue-export>Hot cues for rekordbox</a>
+        <a class="button" data-practise hidden>Open in Practice</a>
+        <button type="button" data-folder>Open New songs</button>
+        <button type="button" data-recheck>Check again</button>
+      </div>
+      <p class="status" data-folder-status role="status"></p>
       <ul class="track-list" data-tracks></ul>
       <p class="hint well" data-empty hidden>No track matches.</p>
       <div data-more aria-hidden="true"></div>

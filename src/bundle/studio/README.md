@@ -581,6 +581,10 @@ this computer or of an HTTPS site. FFmpeg decodes and writes sound.
 
 - **Music** (`/audio`): the library, by title, tempo (`128`) or Camelot key (`8A`). *Prepare cues* sets hot cues in every
   track that has none, from rekordbox's phrases: mix in, drop, break, second drop, and a mix out that leaves 16 bars.
+  Choosing a Spotify playlist checks the local library and `New songs` without starting an export. *Open New songs* and
+  *Check again* pick up audio you own. *Open in Practice* loads the first two distinct playable songs, and *Hot cues for
+  rekordbox* preselects the playlist on Export. Check the XML file name and choose *Start* with *Automatic* on, then import
+  the playlist from rekordbox xml in rekordbox. Spotify supplies the list, not the audio.
   Its *Export* leads to the page below, which writes an XML library, `rekordbox.xml` or another name the owner gives, which they import in
   rekordbox. It holds the playlists they choose (`exports.py`): all music with cues, those made in Studio, rekordbox's
   own, and folders of five songs or more. Each song goes with its cues, style and notes; a style only guessed from its

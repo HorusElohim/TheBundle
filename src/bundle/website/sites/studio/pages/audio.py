@@ -515,7 +515,7 @@ async def spotify_callback(service: Service, state: str = "", code: str = "") ->
 
 @page.router.get("/api/audio/spotify/playlists/{playlist_id}", dependencies=guarded)
 async def spotify_playlist(service: Service, playlist_id: str):
-    return await service.playlist(playlist_id)
+    return await service.playlist_files(playlist_id)
 
 
 @page.router.delete("/api/audio/spotify", dependencies=guarded)

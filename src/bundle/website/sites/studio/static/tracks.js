@@ -14,6 +14,7 @@ export const signed = (value, digits = 1) => {
 };
 export const title = (track) => track.title ?? (track.source === "spotify" ? "Name not known yet" : "Untitled");
 export const keyOf = (track) => track.id || track.spotify_id;
+export const forPractice = (track) => track.available && track.duration_s >= 30; // shorter files are samples
 export const RELATION = { same: "same key", relative: "relative key", neighbour: "next key on the wheel", clash: "keys clash", unknown: "key unknown" };
 
 // Neighbours on the wheel get neighbouring hues, so tracks that blend look alike.
@@ -41,7 +42,7 @@ export function trackRow(track, { note = "", action, queue = () => [] } = {}) {
   if (action) Object.assign(name, { type: "button", onclick: () => action(track) });
   else if (track.id) name.href = `/audio/tracks/${encodeURIComponent(track.id)}`;
   const facts = element("span", { className: "track-note" }, [note]);
-  if (track.source === "spotify") facts.append(" ", spotifyLink(track));
+  if (track.spotify_id) facts.append(" ", spotifyLink(track));
   const listen = element("button", { type: "button", className: "track-play", ariaLabel: `Play ${title(track)}`, disabled: !playable(track), onclick: () => play(track, queue()) });
   const row = element("li", { className: "track-row" }, [...(action ? [] : [listen]), cover(track), name, facts, keyChip(track), element("span", { className: "track-bpm", textContent: bpm(track.bpm) }), element("span", { className: "track-time", textContent: time(track.duration_s) })]);
   row.classList.toggle("listed", !action);

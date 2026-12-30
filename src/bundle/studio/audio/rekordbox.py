@@ -251,13 +251,16 @@ def library_xml(prepared: Iterable[tuple[Track, list[Cue], Analysis]], playlists
     root = ET.Element("DJ_PLAYLISTS", Version="1.0.0")
     ET.SubElement(root, "PRODUCT", Name="TheBundle Studio", Version="1", Company="TheBundle")
     collection = ET.SubElement(root, "COLLECTION")
-    for track, cues, analysis in prepared:
+    # XML links playlist entries by integer, even for files whose Studio IDs are strings.
+    keys: dict[str, str] = {}
+    for number, (track, cues, analysis) in enumerate(prepared, 1):
+        keys[track.id] = str(number)
         node = ET.SubElement(
             collection,
             "TRACK",
             {
                 **track.details,
-                "TrackID": track.id,
+                "TrackID": keys[track.id],
                 "TotalTime": str(round(track.duration_s)),
                 "Location": "file://localhost" + quote(str(track.path)),
                 **({"AverageBpm": f"{track.bpm:.2f}"} if track.bpm else {}),
@@ -278,6 +281,6 @@ def library_xml(prepared: Iterable[tuple[Track, list[Cue], Analysis]], playlists
     for name, ids in playlists.items():
         playlist = ET.SubElement(top, "NODE", Name=name, Type="1", KeyType="0", Entries=str(len(ids)))
         for track_id in ids:
-            ET.SubElement(playlist, "TRACK", Key=track_id)
+            ET.SubElement(playlist, "TRACK", Key=keys[track_id])
     ET.indent(root)
     return ET.tostring(root, encoding="UTF-8", xml_declaration=True)

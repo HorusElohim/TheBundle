@@ -141,8 +141,8 @@ small { font-size: .85rem; }
 button, .button { display: inline-flex; align-items: center; justify-content: center; min-height: 2.5rem; padding: .35rem 1rem; border: 1px solid var(--edge); border-radius: var(--radius-small); background: var(--raise); color: var(--text); font: inherit; font-weight: 550; text-decoration: none; cursor: pointer; }
 button:hover:not(:disabled), .button:hover { border-color: var(--muted); }
 button:disabled { opacity: .45; cursor: not-allowed; }
-button.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 650; }
-button.primary:hover:not(:disabled) { background: color-mix(in srgb, var(--accent) 85%, white); }
+button.primary, .button.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 650; }
+button.primary:hover:not(:disabled), .button.primary:hover { background: color-mix(in srgb, var(--accent) 85%, white); }
 button.link { display: inline; min-height: 0; padding: 0; border: 0; background: none; color: var(--text); text-decoration: underline; text-decoration-color: var(--muted); text-underline-offset: .2em; font-weight: inherit; }
 .actions { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; }
 .actions input { width: auto; flex: 1 1 14rem; }

@@ -49,7 +49,7 @@ from bundle.core.data import Data, Field
 
 from ..analysis import AnalysisError, run_tool
 from ..jobs import now
-from . import coach, exports, grid, keys, sections, similar, waves
+from . import coach, exports, grid, keys, matching, sections, similar, waves
 from .added import Added
 from .downloads import PREFIX, Downloads
 from .listenbrainz import ListenBrainz
@@ -387,6 +387,21 @@ class AudioService:
             return Track(id="", title=title, artist=artist, duration_s=seconds, source="spotify", spotify_id=spotify_id)
 
         return [self.view(known.get(key) or named(key, seconds)) for key, seconds in entries]
+
+    async def playlist_files(self, playlist_id: str) -> list[dict[str, Any]]:
+        """Keep the playlist intact and offer the owner's file beside each song, without starting an export."""
+        songs = await self.playlist(playlist_id)
+        await self.added.scan()
+        tracks = await self.tracks()
+
+        def recover() -> list[dict[str, Any]]:
+            files = matching.Files(tracks.values())
+            for song in songs:
+                track = files.find(song["title"] or "", song["artist"] or "", song["duration_s"])
+                song["local"] = self.view(track) if track else None
+            return songs
+
+        return await asyncio.to_thread(recover)
 
     async def disconnect_spotify(self) -> None:
         """Forget the account and all it gave, and what was looked up with it."""

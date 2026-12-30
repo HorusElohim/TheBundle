@@ -362,16 +362,20 @@ class Pipeline:
         looked = (run.token, frozenset(tracks), tuple((item.key, item.track, len(item.refused)) for item in run.items))
         if looked == self._looked:  # nothing came since
             return
+        files = None
         taken = {item.track for item in run.items if item.track} | {f"{PREFIX}{item.video}" for item in run.items if item.video}
         for item in run.items:
             if item.track in tracks:
                 continue
             item.track = f"{PREFIX}{item.video}" if f"{PREFIX}{item.video}" in tracks else None
             if item.track is None and item.title:
-                free = (track for track in tracks.values() if track.id not in taken and track.id not in item.refused)
-                match = matching.find(item.title, item.artist, item.duration_s, free)
-                item.track = match.id if match else None
-                taken.add(item.track)
+                if files is None:
+                    files = matching.Files(tracks.values())
+                skip = taken.union(item.refused) if item.refused else taken
+                match = files.find(item.title, item.artist, item.duration_s, skip)
+                if match:
+                    item.track = match.id
+                    taken.add(item.track)
         self._looked = (run.token, frozenset(tracks), tuple((item.key, item.track, len(item.refused)) for item in run.items))
 
     async def _files(self, run: Run) -> None:

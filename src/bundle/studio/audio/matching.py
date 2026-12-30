@@ -22,6 +22,7 @@
 from __future__ import annotations
 
 import re
+from collections import defaultdict
 from collections.abc import Iterable
 
 from .artists import plain
@@ -50,16 +51,33 @@ def _artists(names: str) -> set[str]:
     return {plain(name) for name in _SPLIT.split(names) if plain(name)}
 
 
-def _is(track: Track, title: str, artist: str) -> bool:
-    wanted = core(title)
-    if track.artist:
-        same = core(track.title or "") == wanted and bool(_artists(track.artist) & _artists(artist))
-        return same and version(track.title or "") == version(title)
-    name = plain(track.path.stem if track.path else track.title or "")  # nameless: both must be in its file name
-    return len(wanted) > 3 and wanted in name and any(one in name for one in _artists(artist)) and version(title) in name
+class Files:
+    """Index a library once per playlist, not once per song."""
 
+    def __init__(self, tracks: Iterable[Track]) -> None:
+        self._tagged: dict[tuple[str, str], list[Track]] = defaultdict(list)
+        self._untagged: list[tuple[str, str, Track]] = []
+        for track in tracks:
+            if track.source != "file" or track.path is None:
+                continue
+            if track.artist:
+                title = track.title or ""
+                self._tagged[core(title), version(title)].append(track)
+            else:
+                stem = track.path.stem
+                self._untagged.append((plain(stem), version(stem), track))
 
-def find(title: str, artist: str, duration_s: float, tracks: Iterable[Track]) -> Track | None:
-    """The owner's file of a song: one that is here before one on a drive, then the one closest in length."""
-    found = [track for track in tracks if track.source == "file" and track.path is not None and _is(track, title, artist)]
-    return min(found, key=lambda track: (not track.available, abs(track.duration_s - duration_s)), default=None)
+    def find(self, title: str, artist: str, duration_s: float, skip: set[str] | None = None) -> Track | None:
+        """Prefer a file here, then the closest length. Without tags both names must be in the filename."""
+        wanted, mix, artists = core(title), version(title), _artists(artist)
+        if not wanted or not artists:
+            return None
+        found = [track for track in self._tagged.get((wanted, mix), ()) if _artists(track.artist or "") & artists]
+        if len(wanted) > 3:
+            found.extend(
+                track
+                for name, remix, track in self._untagged
+                if mix == remix and wanted in name and any(one in name for one in artists)
+            )
+        free = (track for track in found if not skip or track.id not in skip)
+        return min(free, key=lambda track: (not track.available, abs(track.duration_s - duration_s)), default=None)

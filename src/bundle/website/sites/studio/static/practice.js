@@ -4,7 +4,7 @@
 import { Booth, compare } from "./deck.js";
 import { EFFECTS, PAD_EFFECTS, lengthName } from "./effects.js";
 import { allowed, connect } from "./midi.js";
-import { bpm, cover, finder, keyChip, signed, time, title, trackRow } from "./tracks.js";
+import { bpm, cover, finder, forPractice, keyChip, signed, time, title, trackRow } from "./tracks.js";
 import { api, element, plural, status } from "./ui.js";
 import { Wave, cueColor } from "./wave.js";
 
@@ -13,7 +13,6 @@ const CHECK_S = 10;
 const PADS = "ABCDEFGH";
 const JUMPS = [-1, 1, -2, 2, -4, 4, -8, 8]; // the BEAT JUMP pads, as in rekordbox
 const SILENT = "Click anywhere on this page once to turn the sound on.";
-const SONG_S = 30; // shorter files are samples
 const HOT_CUE = 0;
 const PAD_FX = [1, 5];
 const BEAT_JUMP = 2;
@@ -177,7 +176,7 @@ async function load(deck, track) {
 }
 
 function drawCrate() {
-  crate = library.filter((track) => track.available && track.duration_s >= SONG_S).filter(finder(part("search").value));
+  crate = library.filter(forPractice).filter(finder(part("search").value));
   chosen = Math.min(chosen, Math.max(0, crate.length - 1));
   part("crate-empty").hidden = crate.length > 0;
   part("crate").replaceChildren(...crate.slice(0, 200).map((track, index) => {

@@ -222,6 +222,13 @@ def test_without_rekordbox_the_section_says_so_and_still_opens(tmp_path):
     assert found["tracks"] == []
 
 
+def xml_playlists(root: ET.Element) -> dict:
+    names = {node.get("TrackID"): node.get("Name") for node in root.find("COLLECTION")}
+    return {
+        node.get("Name"): [names[entry.get("Key")] for entry in node] for node in root.iter("NODE") if node.get("Type") == "1"
+    }
+
+
 def test_the_owner_chooses_the_playlists_and_the_name_of_the_export(tmp_path, library):
     with studio(tmp_path) as app:
         listed = app.get("/api/audio/export").json()
@@ -237,12 +244,11 @@ def test_the_owner_chooses_the_playlists_and_the_name_of_the_export(tmp_path, li
     assert (nameless.status_code, gone.status_code, cross.status_code) == (422, 404, 403)
     assert [file.name for file in (tmp_path / "music").iterdir()] == ["Friday warm-up.xml"]
     root = ET.parse(made["path"]).getroot()
-    tracks = {node.get("TrackID"): node for node in root.find("COLLECTION")}
-    assert set(tracks) == {"kicks", "far"} and all(track.find("POSITION_MARK") is not None for track in tracks.values())
-    assert (tracks["kicks"].get("Genre"), tracks["kicks"].get("Comments")) == ("House", "mine")
-    assert [
-        [node.get("Name"), *(entry.get("Key") for entry in node)] for node in root.iter("NODE") if node.get("Type") == "1"
-    ] == [["Warm-up", "far", "kicks"]]
+    tracks = {node.get("Name"): node for node in root.find("COLLECTION")}
+    assert set(tracks) == {"Kicks & co", "Far"} and all(track.find("POSITION_MARK") is not None for track in tracks.values())
+    kicks = tracks["Kicks & co"]
+    assert (kicks.get("Genre"), kicks.get("Comments")) == ("House", "mine")
+    assert xml_playlists(root) == {"Warm-up": ["Far", "Kicks & co"]}
 
 
 def test_folders_are_playlists_and_names_stay_apart():
@@ -270,14 +276,11 @@ def test_prepared_cues_reach_the_rekordbox_xml_with_the_grid_and_the_details_alr
         }  # fmt: skip
 
     root = ET.parse(exported["path"]).getroot()
-    tracks = {node.get("TrackID"): node for node in root.iter("TRACK") if node.get("TrackID")}
-    assert set(tracks) == {"kicks", "bridge", "far", "clash"} and exported["tracks"] == 4
-    playlists = {
-        node.get("Name"): [entry.get("Key") for entry in node] for node in root.iter("NODE") if node.get("Type") == "1"
-    }
-    assert playlists == {"Studio: on this computer": ["kicks"], "Studio: on DJ": ["bridge", "far", "clash"]}
+    tracks = {node.get("Name"): node for node in root.find("COLLECTION")}
+    assert set(tracks) == {"Kicks & co", "Between", "Far", "Clash"} and exported["tracks"] == 4
+    assert xml_playlists(root) == {"Studio: on this computer": ["Kicks & co"], "Studio: on DJ": ["Between", "Far", "Clash"]}
     assert exported["drives"] == {"DJ": 3}
-    kicks = tracks["kicks"]
+    kicks = tracks["Kicks & co"]
     assert kicks.get("Location").startswith("file://localhost/") and kicks.get("Location").endswith("/kicks%20%26%20co.wav")
     assert [kicks.get(name) for name in ("Name", "Artist", "Rating", "Comments", "Tonality")] == [
         "Kicks & co", "The Artist", "204", "mine", "Am",
@@ -287,7 +290,7 @@ def test_prepared_cues_reach_the_rekordbox_xml_with_the_grid_and_the_details_alr
     ]
     marks = [(mark.get("Name"), mark.get("Type"), mark.get("Start"), mark.get("Num")) for mark in kicks.iter("POSITION_MARK")]
     assert marks == [("My drop", "0", "16.000", "1"), ("Hold", "4", "20.000", "-1")]
-    suggested = [(mark.get("Name"), float(mark.get("Start"))) for mark in tracks["far"].iter("POSITION_MARK")]
+    suggested = [(mark.get("Name"), float(mark.get("Start"))) for mark in tracks["Far"].iter("POSITION_MARK")]
     assert suggested == [("Mix in", 0.0), ("Drop", 16.0), ("Break", 48.0), ("Drop 2", 72.0)]  # the last phrases are too short
 
 
@@ -328,7 +331,8 @@ def test_an_edit_is_cut_on_the_beats_that_are_heard_and_joins_the_library(tmp_pa
     assert edit["analysis"]["numbers"][:96] == [1, 2, 3, 4] * 24
     assert edit["cues"][0]["t"] == pytest.approx(grid[64], abs=0.001)  # the cue moved with its part
     assert len(wave_bytes) == 3 * round(48.005 * 150)
-    assert exported.find(f".//TRACK[@TrackID='{edit['id']}']/TEMPO").get("Bpm") == "120.00"
+    exported_edit = next(node for node in exported.find("COLLECTION") if node.get("Location").endswith("/Long%20mix.aiff"))
+    assert exported_edit.find("TEMPO").get("Bpm") == "120.00"
     assert away.status_code == 409 and "Plug in the drive" in away.json()["detail"]
     assert stream.status_code == 409
     assert (tmp_path / "kicks & co.wav").read_bytes() == original
@@ -612,7 +616,7 @@ def test_a_song_rekordbox_has_not_analysed_gets_its_beat_from_studio(tmp_path):
     kicks = np.arange(1, 250) * 60 / BPM + 0.13
     assert np.abs(beats[None] - kicks[:, None]).min(axis=1).max() < 0.015  # on the kicks, all the way through
     assert len(drawn) == 3 * 150 * round((BEATS * 60 / BPM + 1) * 2) // 2
-    track = exported.find(".//TRACK[@TrackID='new']")
+    track = exported.find(".//TRACK[@Name='New']")
     assert track.find("TEMPO") is None and track.get("AverageBpm") is None  # rekordbox makes its own grid
     with studio(tmp_path) as app:  # kept across a restart
         assert app.get("/api/audio").json()["listening"] == 0
@@ -941,9 +945,8 @@ def test_a_playlist_goes_to_spotify_whole_and_to_rekordbox_with_its_notes(radio,
     assert spotify.made[1]["uris"] == [f"spotify:track:{track}" for track in (SPOTIFY_ID, "f" * 22, "n" * 22)]
     assert made["problem"] is None and cross.status_code == 403
     root = ET.parse(made["rekordbox"]["path"]).getroot()
-    playlist = root.find(".//NODE[@Name='Night & day']")
-    assert [track.get("Key") for track in playlist] == ["kicks"]  # rekordbox takes no notes for Spotify's songs
-    assert root.find(".//TRACK[@TrackID='kicks']").get("Comments").startswith("Like Real name: also House")
+    assert xml_playlists(root) == {"Night & day": ["Kicks & co"]}  # rekordbox takes no notes for Spotify's songs
+    assert root.find(".//TRACK[@Name='Kicks & co']").get("Comments").startswith("Like Real name: also House")
 
 
 # Covers
@@ -1137,6 +1140,30 @@ def until(socket, wanted, most: int = 400) -> tuple[dict, list[dict]]:
 
 
 @needs_ffmpeg
+def test_selecting_a_playlist_recovers_local_sound_in_order_without_starting_an_export(tmp_path, radio, monkeypatch):
+    monkeypatch.setattr(added, "SETTLED_S", 0)
+    song = {"id": "own", "name": "Kicks & co", "artists": [{"name": "The Artist"}]}
+    monkeypatch.setattr(FakeSpotify, "PLAYLIST", [song, *FakeSpotify.PLAYLIST[:2], song])
+    folder = tmp_path / "music" / "New songs" / "Course"
+    folder.mkdir(parents=True)
+    bought = folder / "song.mp3"
+    write_song(bought, "Never loaded (Extended Mix)", "One")
+    with radio() as app:
+        app.get("/api/audio")
+        url = "/api/audio/spotify/playlists/party"
+        first, stream, found, repeat = app.get(url).json()
+        assert first["local"]["id"] == repeat["local"]["id"] == "kicks"
+        assert stream["local"] is None and stream["id"] == "stream"
+        assert found["spotify_id"] == "new" and found["local"]["available"]
+        sound = app.get(f"/api/audio/tracks/{found['local']['id']}/sound")
+        assert sound.content == bought.read_bytes()
+        with app.websocket_connect("/ws/pipeline") as socket:
+            assert socket.receive_json()["source"] is None
+        bought.unlink()
+        assert app.get(url).json()[2]["local"] is None
+
+
+@needs_ffmpeg
 def test_a_playlist_waits_for_a_missing_file_and_then_goes_to_rekordbox_by_itself(tmp_path, radio, spotify, monkeypatch):
     monkeypatch.setattr(pipeline, "WATCH_S", 0.1)
     monkeypatch.setattr(added, "SETTLED_S", 0)
@@ -1162,6 +1189,12 @@ def test_a_playlist_waits_for_a_missing_file_and_then_goes_to_rekordbox_by_itsel
     song = last["songs"][1]
     assert (song["state"], round(song["bpm"]), song["rough"], song["title"]) == ("cued", 128, True, "Never loaded")
     assert {event["type"] for event in seen} == {"run", "song", "step"} and whole["written"] == last["written"]
+    from pyrekordbox.rbxml import RekordboxXml
+
+    imported = RekordboxXml(last["written"]["path"])
+    (recovered,) = imported.get_tracks()
+    assert imported.get_playlist("Party").get_tracks() == [recovered.TrackID]
+    assert [(mark.Name, mark.Num) for mark in recovered.marks[:3]] == [("Mix in", 0), ("Drop", 1), ("Break", 2)]
     root = ET.parse(last["written"]["path"]).getroot()
     (track,) = root.find("COLLECTION")
     marks = {mark.get("Name"): float(mark.get("Start")) for mark in track.findall("POSITION_MARK")}
@@ -1295,7 +1328,7 @@ def test_a_song_is_found_among_the_files_but_never_as_another_remix():
     ]
 
     def found(title: str, artist: str) -> str | None:
-        track = matching.find(title, artist, 200, files)
+        track = matching.Files(files).find(title, artist, 200)
         return track.id if track else None
 
     assert found("Broken - Original Mix", "Evil Activities, Endymion, E-Life") == "here"

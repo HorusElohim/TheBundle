@@ -1,6 +1,6 @@
 // The Music page: the library, what still needs cues, the way back to rekordbox, and Spotify's names.
 
-import { finder, title, trackRow } from "./tracks.js";
+import { finder, forPractice, title, trackRow } from "./tracks.js";
 import { api, element, plural, status } from "./ui.js";
 
 const PAGE = 60;
@@ -19,7 +19,7 @@ const FILTERS = {
   all: () => true,
   available: (track) => track.available,
   bare: (track) => track.source === "file" && track.cues === 0,
-  spotify: (track) => track.source === "spotify",
+  spotify: (track) => Boolean(track.spotify_id),
   edit: (track) => track.source === "edit",
 };
 const wheel = (track) => (track.camelot ? parseInt(track.camelot, 10) * 2 + track.camelot.endsWith("B") : 99);
@@ -31,6 +31,8 @@ const SORTS = {
 };
 
 const note = (track) => {
+  if (track.local?.drive) return `Plug in ${track.local.drive} ·`;
+  if (track.source === "spotify" && playlist) return "No local file ·";
   if (track.source === "spotify") return track.id ? "" : "Not in rekordbox yet ·";
   const cues = track.cues ? plural(track.cues, "cue") : "No cues";
   if (track.available) return track.estimated && track.bpm ? `${cues} · tempo found by Studio` : cues;
@@ -43,7 +45,7 @@ function draw() {
   part("sort").disabled = Boolean(playlist);
   list = found;
   part("tracks").replaceChildren();
-  part("empty").hidden = found.length > 0;
+  part("empty").hidden = found.length > 0 || playlist?.length === 0;
   grow();
 }
 
@@ -75,7 +77,6 @@ function drawPrep({ to_prepare: waiting, prepared }) {
 
 function drawSpotify({ connected, problem, client_id: clientId, reads_playlists: allowed, makes_playlists: makes, playlists = [] }) {
   const own = tracks.filter(FILTERS.spotify);
-  part("spotify").hidden = !own.length && !connected;
   part("spotify").textContent = problem ? "Spotify needs you" : connected ? "Spotify" : "Connect Spotify";
   part("spotify").classList.toggle("attention", Boolean(problem));
   part("spotify-form").hidden = connected;
@@ -85,7 +86,7 @@ function drawSpotify({ connected, problem, client_id: clientId, reads_playlists:
   part("allow").textContent = allowed ? "Allow new playlists" : "Allow playlists";
   part("spotify-title").textContent = connected ? "Spotify is connected" : "Connect your Spotify";
   const state = allowed === undefined ? "Studio was updated after it started. Restart it to see your playlists."
-    : allowed ? "Choose a playlist in the list below. You can listen here; to mix these tracks, load them in rekordbox."
+    : allowed ? "Choose a playlist. Studio looks for your own files for Practice and rekordbox hot cues."
       : "Your tracks have their names. One more click lets Studio read your playlists and Liked Songs, and make new ones from the Radio page.";
   part("spotify-text").textContent = connected ? state
     : `Bring in your playlists and Liked Songs, and the artists of the ${plural(own.length, "Spotify track")} you use in rekordbox. You do this once.`;
@@ -94,20 +95,42 @@ function drawSpotify({ connected, problem, client_id: clientId, reads_playlists:
   const chosen = part("playlist").value;
   part("playlist").replaceChildren(element("option", { value: "", textContent: "All my music" }), ...playlists.map(({ id, name, total }) => element("option", { value: id, textContent: total == null ? name : `${name} (${total})` })));
   part("playlist").value = chosen;
+  if (chosen && !part("playlist").value) openPlaylist();
   // Names and playlists arrive while the page is open.
   const waiting = own.some((track) => track.title == null) || (allowed && !playlists.length);
   if (!problem && waits < 30 && waiting) { waits += 1; setTimeout(load, 2000); }
 }
 
+let reading = 0; // A slower, earlier selection must not replace the current one.
 async function openPlaylist() {
   const { value } = part("playlist");
-  status(part("playlist-status"), value ? "Reading the playlist from Spotify…" : "");
-  try {
-    playlist = value ? await api(`/api/audio/spotify/playlists/${encodeURIComponent(value)}`) : null;
-    const ready = playlist?.filter((track) => track.bpm).length;
-    status(part("playlist-status"), playlist ? `${ready} of ${plural(playlist.length, "track")} have their tempo and key from rekordbox. Load the others there once to get theirs.` : "");
-  } catch (error) { status(part("playlist-status"), error.message, true); }
+  const request = ++reading;
+  playlist = value ? [] : null;
+  part("recover").hidden = true;
+  status(part("folder-status"), "");
+  status(part("playlist-status"), value ? "Checking your library and New songs…" : "");
   draw();
+  if (!value) return;
+  try {
+    const songs = await api(`/api/audio/spotify/playlists/${encodeURIComponent(value)}`);
+    if (request !== reading) return;
+    if (songs.length && !("local" in songs[0])) throw new Error("Restart Studio to check your files.");
+    playlist = songs.map((song) => song.local?.available ? { ...song.local, spotify_id: song.spotify_id } : song);
+    const ready = playlist.filter(FILTERS.available);
+    const missing = ready.length < playlist.length;
+    const hint = missing ? " Add your audio files to New songs, then check again." : "";
+    status(part("playlist-status"), playlist.length ? `${ready.length} of ${plural(playlist.length, "track")} on this computer.${hint}` : "This playlist is empty.");
+    part("recover").hidden = !playlist.length;
+    part("folder").hidden = !missing;
+    part("cue-export").href = `/audio/export?playlist=${encodeURIComponent(value)}`;
+    const pair = [...new Set(ready.filter(forPractice).map((track) => track.id))].slice(0, 2);
+    part("practise").hidden = !pair.length;
+    part("practise").href = `/audio/practice?${new URLSearchParams(pair.map((id, i) => [`deck${i + 1}`, id]))}`;
+    draw();
+    await load(); // Keep All my music and its counts in step with newly indexed files.
+  } catch (error) {
+    if (request === reading) status(part("playlist-status"), error.message, true);
+  }
 }
 
 async function load() {
@@ -131,6 +154,13 @@ async function run(button, work) {
 part("search").addEventListener("input", draw);
 part("sort").addEventListener("change", draw);
 part("playlist").addEventListener("change", openPlaylist);
+part("recheck").addEventListener("click", openPlaylist);
+part("folder").addEventListener("click", async () => {
+  try {
+    await api("/api/audio/folder", { method: "POST" });
+    status(part("folder-status"), "Once your files have finished copying, wait two seconds and check again.");
+  } catch (error) { status(part("folder-status"), error.message, true); }
+});
 part("copy").addEventListener("click", async () => { await navigator.clipboard.writeText(part("redirect").textContent); part("copy").textContent = "Copied"; });
 part("layout").addEventListener("click", ({ target }) => { if (target.value) lay(target.value); });
 lay(localStorage.getItem(LAYOUT) ?? "list");
