@@ -5,6 +5,7 @@ import { look, start } from "./downloads.js";
 import { syncRows, updateRow } from "./rows.js";
 import { lastFile, written } from "./exports.js";
 import { finder, trackRow } from "./tracks.js";
+import { shape } from "./viewport.js";
 import { api, element, follow, plural, status } from "./ui.js";
 
 const page = document.querySelector("[data-export-page]");
@@ -35,18 +36,33 @@ function forPlayer(song) {
   const file = byId.get(song.track);
   return { ...file, ...song, id: song.track, title: song.title || "…", spotify_id: song.spotify_id || file?.spotify_id };
 }
-function row(song) {
-  const button = (text, label, onclick) => element("button", { type: "button", className: "link", textContent: text, ariaLabel: label, onclick });
-  const says = song.says || (song.cues ? `${plural(song.cues, "cue")}${song.rough ? ", check by ear" : ""}` : "");
+
+function icon(id) {
+  return shape("svg", { "aria-hidden": "true", viewBox: "0 0 24 24" }, [shape("use", { href: `#${id}` })]);
+}
+
+function fileActions(song) {
   const tools = [];
-  if (song.track) tools.push(button("Another file", `Choose another file for ${song.title}`, () => choose(song)));
   if (song.state === "missing") {
-    tools.push(...Object.entries(song.stores).map(([name, href]) => element("a", { href, target: "_blank", rel: "noopener", textContent: name, ariaLabel: `Find ${song.title} on ${name}` })));
-    tools.push(button("I have it", `Choose your file of ${song.title}`, () => choose(song)));
+    for (const [name, href] of Object.entries(song.stores)) {
+      const label = `Find ${song.title} on ${name}`;
+      const id = name.toLowerCase();
+      tools.push(element("a", { className: `button file-action ${id}`, href, target: "_blank", rel: "noopener", title: label, ariaLabel: label }, [icon(id)]));
+    }
   }
+  if (song.track || song.state === "missing") {
+    const label = song.track ? `Change file for ${song.title}` : `Match ${song.title} to a file`;
+    tools.push(element("button", { type: "button", className: "file-action match-file", title: label, ariaLabel: label,
+      onclick: () => choose(song) }, [icon("match-file")]));
+  }
+  return tools;
+}
+
+function row(song) {
+  const says = song.says || (song.cues ? `${plural(song.cues, "cue")}${song.rough ? ", check by ear" : ""}` : "");
   const detail = element("span", { className: "pipe-state" }, [element("strong", { textContent: STATES[song.state] }),
     element("small", { textContent: [says, song.other_length ? "another length than on Spotify" : ""].filter(Boolean).join(" · ") })]);
-  const item = trackRow(forPlayer(song), { variant: "pipe-song", tools, queue: () => [...songs.values()].map(forPlayer) });
+  const item = trackRow(forPlayer(song), { variant: "pipe-song", tools: fileActions(song), queue: () => [...songs.values()].map(forPlayer) });
   item.querySelector(".track-note").replaceWith(detail);
   item.querySelector(".track-time").remove();
   item.querySelector(".youtube-link").classList.add("pipe-tools");

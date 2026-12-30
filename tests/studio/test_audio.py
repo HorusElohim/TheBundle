@@ -1147,6 +1147,7 @@ def audio_page(radio):
         if not Path(chrome).is_file():
             pytest.skip("needs Chrome or Playwright Chromium")
         listener.bind(("127.0.0.1", 0))
+        listener.listen()  # Queue Chrome's first connection while Studio starts.
         url = f"http://127.0.0.1:{listener.getsockname()[1]}"
         server = uvicorn.Server(uvicorn.Config(radio().app, log_level="warning"))
         thread = Thread(target=server.run, kwargs={"sockets": [listener]}, daemon=True)
@@ -1460,6 +1461,33 @@ def test_first_video_refuses_empty_or_invalid_results_and_cross_site_search(tmp_
             assert app.post(endpoint, json={"query": "no match"}).status_code == 404
         assert app.post(endpoint, json={"query": "  "}).status_code == 422
         assert app.post(endpoint, json={"query": "anything"}, headers={"Origin": "https://elsewhere.test"}).status_code == 403
+
+
+def test_export_store_icons_and_file_matching_on_a_phone(audio_page):
+    page, url = audio_page
+    page.set_viewport_size({"width": 390, "height": 860})
+    page.goto(f"{url}/audio/export?playlist=party")
+    page.locator("[data-go]").click()
+    row = page.locator('[data-song][data-state="missing"]').first
+    row.wait_for()
+    for store, host in [("Beatport", "www.beatport.com"), ("Bandcamp", "bandcamp.com")]:
+        link = row.get_by_role("link", name=f"Find Real name on {store}")
+        address = urlsplit(link.get_attribute("href"))
+        assert address.hostname == host and parse_qs(address.query)["q"] == ["One Real name"]
+        assert link.get_attribute("title") == f"Find Real name on {store}"
+        assert link.locator("svg").is_visible()
+    match = row.get_by_role("button", name="Match Real name to a file")
+    assert match.locator("svg").is_visible()
+    assert row.locator(".pipe-tools").evaluate("bar => bar.scrollWidth <= bar.clientWidth && bar.clientHeight <= 48")
+    match.press("Enter")
+    assert page.locator("[data-file-title]").inner_text() == "Real name"
+    with page.expect_response(
+        lambda response: "/api/audio/pipeline/songs/" in response.url and response.request.method == "PUT"
+    ) as saved:
+        page.locator("[data-file-list] [data-id=kicks] .track-name").click()
+    assert saved.value.ok and saved.value.request.post_data_json == {"track": "kicks"}
+    page.locator("[data-song][data-id=kicks]").get_by_role("button", name="Change file for Real name").click()
+    page.locator("[data-file-none]").wait_for()
 
 
 def test_export_offers_youtube_and_a_usable_get_step_before_any_links(audio_page, spotify, monkeypatch):

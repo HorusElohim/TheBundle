@@ -646,8 +646,8 @@ this computer or of an HTTPS site. FFmpeg decodes and writes sound.
 - **Export** (`/audio/export`) takes songs to rekordbox in five steps: *Get*, *Files*, *Beat*, *Cues*, *rekordbox*. *Get*
   takes one link or many to videos the owner may download, at any time, also pasted or dropped anywhere on the page, and
   writes MP4 (H.264, up to 1080p) and MP3, named and with their cover, to `YouTube` in the music folder. A list can also
-  start from a Spotify playlist: its songs without a file link to Beatport and Bandcamp, and a file put into `New songs` in
-  the music folder is recognised by its tags or name. By itself each song goes on alone as soon as it can; with *Automatic*
+  start from a Spotify playlist. The Beatport and Bandcamp icons open store searches. The checkmark between two arrows
+  matches a song to a library file or changes the match. Studio recognises files in `New songs` by their tags or name. By itself each song goes on alone as soon as it can; with *Automatic*
   off the owner runs the steps. *Export other music* writes any other playlists.
 - **A track** (`/audio/tracks/{id}`): its waveform in rekordbox's colours, its hot cues, what mixes after it, and *Make an
   edit*: parts left out or repeated, cut on the beat into a new AIFF with its own grid, phrases and cues.
