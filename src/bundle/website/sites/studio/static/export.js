@@ -3,7 +3,7 @@
 
 import { look, start } from "./downloads.js";
 import { lastFile, written } from "./exports.js";
-import { cover, finder, keyChip, bpm, title, trackRow } from "./tracks.js";
+import { cover, finder, keyChip, bpm, trackRow, youtubeLink } from "./tracks.js";
 import { play } from "./player.js";
 import { api, element, follow, plural, status } from "./ui.js";
 
@@ -14,7 +14,7 @@ const PIPELINE = "/api/audio/pipeline";
 const VIDEO = "studio-get-video";
 const LINK = /(?:youtube\.com\/|youtu\.be\/)\S+/;
 const STEPS = {
-  get: ["Get", "Download MP4 and MP3"],
+  get: ["Get", "Use your own video links"],
   files: ["Files", "Find each song among your files"],
   beat: ["Beat", "Tempo and beat grid"],
   cues: ["Cues", "Mix in, drop, break, mix out"],
@@ -33,7 +33,7 @@ let asked; // the song whose file is being chosen
 function row(song) {
   const button = (text, label, onclick) => element("button", { type: "button", className: "link", textContent: text, ariaLabel: label, onclick });
   const says = song.says || (song.cues ? `${plural(song.cues, "cue")}${song.rough ? ", check by ear" : ""}` : "");
-  const tools = [];
+  const tools = [youtubeLink(song)];
   if (song.track) tools.push(button("Another file", `Choose another file for ${song.title}`, () => choose(song)));
   if (song.state === "missing") {
     tools.push(...Object.entries(song.stores).map(([name, href]) => element("a", { href, target: "_blank", rel: "noopener", textContent: name, ariaLabel: `Find ${song.title} on ${name}` })));
@@ -64,6 +64,7 @@ function drawSong(song) {
   songs.set(song.key, song);
   page.querySelector(`[data-song="${CSS.escape(song.key)}"]`)?.replaceWith(row(song));
   if (known?.track !== song.track) learn();
+  if ((known?.state === "failed") !== (song.state === "failed")) drawSteps();
   drawMissing();
 }
 
@@ -77,13 +78,30 @@ function drawMissing() {
 
 const team = ({ workers, busy }) => element("span", { className: "team", title: `${busy} of ${workers} workers busy`, ariaLabel: `${busy} of ${workers} workers busy`, role: "img" }, Array.from({ length: workers }, (_, index) => element("i", { className: index < busy ? "on" : "" })));
 
+function getButton(running) {
+  const button = (textContent, onclick) => element("button", { type: "button", textContent, onclick });
+  const links = getting.elements.links;
+  if (links.value.trim()) return button("Get links", () => getting.requestSubmit());
+  if (running) return button("View downloads", () => { look(); part("youtube-sheet").showModal(); });
+  if ([...songs.values()].some((song) => song.state === "failed")) {
+    return button("Retry failed", () => act(() => api(`${PIPELINE}/steps/get`, { method: "POST" })));
+  }
+  return button("Add links", () => {
+    links.focus();
+    getting.scrollIntoView({ block: "center" });
+  });
+}
+
 function drawSteps() {
   const byHand = [...steps.values()].some(({ step, state }) => step !== "get" && state === "running");
   part("steps").replaceChildren(...Object.keys(STEPS).map((key) => {
     const { state, done, total, workers, busy } = steps.get(key) ?? { state: "idle", done: 0, total: 0, workers: 0, busy: 0 };
     const [name, what] = STEPS[key];
-    const go = element("button", { type: "button", textContent: state === "running" ? "Working…" : key === "get" ? "Retry failed" : done ? "Run again" : "Run", ariaLabel: `Run ${name}`, onclick: () => act(() => api(`${PIPELINE}/steps/${key}`, { method: "POST" })) });
-    go.disabled = !total || state === "running" || (key === "get" ? ![...songs.values()].some((song) => song.state === "failed") : byHand);
+    const go = key === "get" ? getButton(state === "running") : element("button", {
+      type: "button", textContent: state === "running" ? "Working…" : done ? "Run again" : "Run",
+      ariaLabel: `Run ${name}`, disabled: !total || state === "running" || byHand,
+      onclick: () => act(() => api(`${PIPELINE}/steps/${key}`, { method: "POST" })),
+    });
     const item = element("li", { className: "pipe-step" }, [
       element("span", { className: "pipe-dot", ariaHidden: "true" }),
       element("strong", { textContent: name }), element("small", { textContent: what }),
@@ -136,21 +154,24 @@ const getting = part("get-form");
 async function get() {
   const { links, video } = getting.elements;
   const asked = links.value;
-  if (!asked.trim()) return;
+  if (!asked.trim()) { links.focus(); return; }
   links.value = ""; // free for the next ones at once
+  drawSteps();
   const taken = await act(() => api(`${PIPELINE}/get`, { method: "POST", body: JSON.stringify({ links: asked, video: video.checked, file: form.elements.file.value.trim() || "rekordbox" }) }));
-  if (!taken && !links.value) links.value = asked;
+  if (!taken && !links.value) { links.value = asked; drawSteps(); }
   look();
 }
 getting.elements.video.checked = localStorage.getItem(VIDEO) !== "no";
 getting.elements.video.addEventListener("change", ({ target }) => localStorage.setItem(VIDEO, target.checked ? "yes" : "no"));
 getting.addEventListener("submit", (event) => { event.preventDefault(); get(); });
+getting.elements.links.addEventListener("input", drawSteps);
 getting.elements.links.addEventListener("keydown", (event) => { if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); get(); } });
 
 // A link pasted or dropped anywhere on the page lands in the field.
 function take(text) {
   if (!LINK.test(text)) return false;
   getting.elements.links.value = `${getting.elements.links.value} ${text}`.trim().replace(/\s+/g, " ");
+  drawSteps();
   part("get").focus();
   return true;
 }

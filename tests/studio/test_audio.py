@@ -1139,6 +1139,53 @@ def until(socket, wanted, most: int = 400) -> tuple[dict, list[dict]]:
     raise AssertionError(seen[-1])
 
 
+def test_export_offers_youtube_and_a_usable_get_step_before_any_links(radio, spotify, monkeypatch):
+    sync_playwright = pytest.importorskip("playwright.sync_api").sync_playwright
+
+    title = "First & Last #1 (Club Mix)"
+    monkeypatch.setattr(spotify, "PLAYLIST", [{"id": "first", "name": title}, *spotify.PLAYLIST[:29]])
+    with sync_playwright() as browser, socket.socket() as listener:
+        chrome = shutil.which("google-chrome") or browser.chromium.executable_path
+        if not Path(chrome).is_file():
+            pytest.skip("needs Chrome or Playwright Chromium")
+        listener.bind(("127.0.0.1", 0))
+        url = f"http://127.0.0.1:{listener.getsockname()[1]}"
+        server = uvicorn.Server(uvicorn.Config(radio().app, log_level="warning"))
+        thread = Thread(target=server.run, kwargs={"sockets": [listener]}, daemon=True)
+        thread.start()
+        try:
+            with browser.chromium.launch(executable_path=chrome) as session:
+                check_get_step(session.new_page(), url, title)
+        finally:
+            server.should_exit = True
+            thread.join(10)
+
+
+def check_get_step(page, url, title):
+    page.set_default_timeout(5000)
+    page.route("https://**/*", lambda route: route.abort())
+    page.goto(f"{url}/audio/export?playlist=party")
+    page.locator("[data-go]").click()
+    page.locator("[data-missing-title]").filter(has_text="30 songs").wait_for()
+    get = page.locator("[data-steps] button").first
+    assert get.is_enabled(), get.inner_text()
+    get.click()
+    assert page.locator("[name=links]:focus").count() == 1
+    links = page.locator("[data-song] a").filter(has_text="YouTube")
+    assert links.count() == 30
+    address = urlsplit(links.first.get_attribute("href"))
+    assert (address.hostname, address.path) == ("www.youtube.com", "/results")
+    assert parse_qs(address.query) == {"search_query": [f"One, Two {title}"]}
+    page.locator("[name=links]").fill("https://youtu.be/example1234")
+    assert get.inner_text() == "Get links"
+    page.goto(f"{url}/audio")
+    page.locator("[data-playlist]").select_option("party")
+    matches = page.locator("[data-tracks] a").filter(has_text="YouTube")
+    matches.last.wait_for()
+    assert matches.count() == 30
+    assert urlsplit(matches.first.get_attribute("href")) == address
+
+
 @needs_ffmpeg
 def test_selecting_a_playlist_recovers_local_sound_in_order_without_starting_an_export(tmp_path, radio, monkeypatch):
     monkeypatch.setattr(added, "SETTLED_S", 0)

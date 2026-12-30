@@ -27,6 +27,18 @@ export function keyChip(track) {
 
 export const spotifyLink = (track) => element("a", { href: `https://open.spotify.com/track/${track.spotify_id}`, target: "_blank", rel: "noopener", textContent: "Open in Spotify" });
 
+// Follow a known source; otherwise let the listener choose a version on YouTube. No lookup until clicked.
+export function youtubeLink(track) {
+  const id = track.id ?? track.track;
+  const video = id?.match(/^youtube-([\w-]{11})$/)?.[1] ?? (["fetching", "failed"].includes(track.state) ? track.key : null);
+  const words = [track.artist, track.title].filter(Boolean).join(" ").trim();
+  if (!video && !words) return element("span", { className: "youtube-link", textContent: "Title unknown" });
+  const href = video ? `https://www.youtube.com/watch?v=${encodeURIComponent(video)}`
+    : `https://www.youtube.com/results?${new URLSearchParams({ search_query: words })}`;
+  const label = `${video ? "Watch" : "Find"} ${words || video} on YouTube`;
+  return element("a", { className: "youtube-link", href, target: "_blank", rel: "noopener noreferrer", textContent: "YouTube", ariaLabel: label, title: label });
+}
+
 // The cover, or a record in the colour of the key. Spotify's covers stay whole and uncovered, as its terms ask.
 export function cover(track, large = false) {
   const art = element("span", { className: "art", ariaHidden: "true" });

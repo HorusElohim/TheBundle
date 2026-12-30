@@ -641,8 +641,10 @@ What it stands on:
   in a frame: the audio pages allow that one address in their policy, and none of Spotify's code runs in Studio.
 - **The way to rekordbox** (`pipeline.py`) keeps one list, takes new links while it works, goes on after a restart, and tells the pages every change over
   `/ws/pipeline` as `RunEvent`, `SongEvent` or `StepEvent`. `matching.py` finds a song's file by title, artist and remix, and
-  the owner can choose another. A playlist's songs are never searched for or fetched elsewhere: Spotify's terms forbid
-  making copies from what it tells (Developer Terms, IV.2), and its list goes when the owner disconnects.
+  the owner can choose another. On Music and Export, *YouTube* opens the known video or a search for the artist and
+  title in a separate tab, only on click. It never queues the result. *Automatic* processes files, not search results.
+  *Get* offers *Add links* until the owner supplies links, *View downloads* during a transfer and *Retry failed* after a
+  failure. Disconnecting Spotify clears its list.
 - **Workers** (`workers.py`) bound the heavy work whoever asks for it: 3 downloads, and by the processor's cores 1 or 2
   conversions and 1 to 3 beat searches at once. The rest waits in order, at most 200 videos, and downloads reserve the disk
   space they will need, so that together they still leave 2 GB free.

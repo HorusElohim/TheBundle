@@ -1,6 +1,6 @@
 // The Music page: the library, what still needs cues, the way back to rekordbox, and Spotify's names.
 
-import { finder, forPractice, title, trackRow } from "./tracks.js";
+import { finder, forPractice, title, trackRow, youtubeLink } from "./tracks.js";
 import { api, element, plural, status } from "./ui.js";
 
 const PAGE = 60;
@@ -52,7 +52,11 @@ function draw() {
 // The next rows, whenever the end of the list comes near.
 function grow() {
   const from = part("tracks").children.length;
-  part("tracks").append(...list.slice(from, from + PAGE).map((track) => trackRow(track, { note: note(track), queue: () => list })));
+  part("tracks").append(...list.slice(from, from + PAGE).map((track) => {
+    const row = trackRow(track, { note: note(track), queue: () => list });
+    row.append(youtubeLink(track));
+    return row;
+  }));
   if (part("tracks").children.length < list.length && part("more").getBoundingClientRect().top < innerHeight + AHEAD) requestAnimationFrame(grow);
 }
 new IntersectionObserver(([end]) => { if (end.isIntersecting) grow(); }, { rootMargin: `${AHEAD}px` }).observe(part("more"));
