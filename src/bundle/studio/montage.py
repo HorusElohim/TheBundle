@@ -48,7 +48,7 @@ from __future__ import annotations
 import asyncio
 import sqlite3
 import uuid
-from collections.abc import AsyncIterator, Callable, Iterator
+from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager, contextmanager, suppress
 from datetime import datetime
 from pathlib import Path
@@ -62,6 +62,7 @@ from bundle.core.data import Data, Field, model_validator
 from . import director, media, moments, youtube
 from .analysis import MANIFEST_VERSION, AnalysisError, Manifest, Stages, probe_key
 from .assets import inside
+from .exchange import LINK_LENGTH, NAME_LENGTH, STARTING, CollectionFacts, EntryFacts, ExchangeService, Receiver
 from .hub import StudioSettings
 from .jobs import Job, now
 from .production import Productions
@@ -72,39 +73,9 @@ from .timeline import RENDERABLE_VERSIONS, TITLE_TEXT, Timeline
 
 log = logger.get_logger(__name__)
 
-Phase = Literal[
-    "resolving_metadata",
-    "waiting_for_sender",
-    "retrying_metadata",
-    "metadata_ready",
-    "download_requested",
-    "downloading",
-    "checking",
-    "available",
-    "paused",
-    "failed",
-]
-PHASES: tuple[str, ...] = get_args(Phase)
-# The binding's `Phase` members, in the order of `PHASES`.
-BINDING_PHASES = (
-    "ResolvingMetadata",
-    "WaitingForSender",
-    "RetryingMetadata",
-    "MetadataReady",
-    "DownloadRequested",
-    "Downloading",
-    "Checking",
-    "Available",
-    "Paused",
-    "Failed",
-)
 POLL_S = 0.5
 RATE_PERIOD_S = 2.0  # verified bytes arrive a piece at a time: a rate needs a few pieces to mean anything
 WATCHER_BACKLOG = 512
-LINK_LENGTH, NAME_LENGTH = 4096, 120
-NOT_CONFIGURED = "Montage is off: set BUNDLE_STUDIO_PORTALIS to the Portalis receiver's private folder."
-NOT_INSTALLED = "The Portalis receiver (portalis-peer) is not installed in Studio's environment."
-STARTING = "The Portalis receiver is starting; try again in a moment."
 DETACHED = "The receiver no longer holds this collection: paste its link again to reopen it."
 NO_JOBS = "Media analysis needs Studio's job runtime."
 ANALYSABLE = frozenset({"video", "image", "audio"})
@@ -159,85 +130,6 @@ class ReceiverUnavailable(MontageError):
 
 class ReceiverFailed(MontageError):
     status = 502
-
-
-# What the receiver reports
-
-
-class EntryFacts(Data):
-    """One file of a collection as the receiver reports it."""
-
-    id: int
-    name: str
-    bytes: int
-    selected: bool
-    verified_bytes: int  # bytes in pieces the receiver has verified
-    verified_path: str | None  # set once every piece of this selected file is verified, inside its output folder
-
-
-class CollectionFacts(Data):
-    key: str  # the collection's durable identity in this receiver: the same for every invitation to it
-    phase: Phase
-    entries: list[EntryFacts]
-
-
-class Receiver(Protocol):
-    """The Portalis receiver Studio drives. Each call blocks: Studio makes them from a worker thread."""
-
-    output: Path  # where verified files are
-    version: str
-
-    def resolve(self, invitation: str) -> int: ...
-    def download(self, collection: int, entries: list[int]) -> None: ...
-    def collections(self) -> list[int]: ...
-    def snapshot(self, collection: int) -> CollectionFacts: ...
-    def close(self) -> None: ...
-
-
-class PortalisReceiver:
-    """`portalis_peer.Peer` on `root`, its answers as Studio's types. One per process: the binding refuses a second."""
-
-    def __init__(self, root: Path) -> None:
-        import portalis_peer  # the optional binding, loaded only when Montage is on
-
-        self._peer = portalis_peer.Peer(root)
-        self._phases = [(getattr(portalis_peer.Phase, name), phase) for name, phase in zip(BINDING_PHASES, PHASES, strict=True)]
-        self.output = root / "output"
-        self.version = portalis_peer.BACKEND_VERSION
-
-    def resolve(self, invitation: str) -> int:
-        return self._peer.resolve(invitation)
-
-    def download(self, collection: int, entries: list[int]) -> None:
-        self._peer.download(collection, entries)
-
-    def collections(self) -> list[int]:
-        return self._peer.collections()
-
-    def snapshot(self, collection: int) -> CollectionFacts:
-        snapshot = self._peer.snapshot(collection)
-        phase = next(phase for member, phase in self._phases if snapshot.phase == member)
-        entries = [
-            EntryFacts(
-                id=entry.id,
-                name=entry.name,
-                bytes=entry.bytes,
-                selected=entry.selected,
-                verified_bytes=entry.verified_bytes,
-                verified_path=entry.verified_path,
-            )
-            for entry in snapshot.entries
-        ]
-        return CollectionFacts(key=snapshot.key, phase=phase, entries=entries)
-
-    def close(self) -> None:
-        self._peer.close()
-
-
-def open_receiver(root: Path) -> Receiver:
-    """The receiver kept in `root`, created private (mode 0700) when missing; its downloads resume."""
-    root.mkdir(mode=0o700, parents=True, exist_ok=True)
-    return PortalisReceiver(root)
 
 
 # Studio's records
@@ -497,22 +389,19 @@ class MontageService:
     def __init__(
         self,
         store: MontageStore,
-        root: Path | None,
+        exchange: ExchangeService,
         derived: Path,
-        opener: Callable[[Path], Receiver] | None = None,
         poll_s: float = POLL_S,
         jobs: JobService | None = None,
         fetched: Path | None = None,
     ) -> None:
-        self.store, self.root, self.poll_s, self.jobs = store, root, poll_s, jobs
+        self.store, self.exchange, self.poll_s, self.jobs = store, exchange, poll_s, jobs
         self.fetched = fetched or derived / "fetched"  # soundtracks fetched from a YouTube link
         self._manifests: dict[str, Manifest] = {}  # analysis job id -> the manifest it wrote
-        self._opener = opener or open_receiver
         self._thumbnails = derived / "thumbnails"
         self._rankings = derived / "moments"
         self.soundtracks = Soundtracks(derived / "soundtracks")
-        self.receiver: Receiver | None = None
-        self.unavailable: str | None = NOT_CONFIGURED if root is None else STARTING
+        self.unavailable: str | None = exchange.unavailable
         self._handles: dict[str, int] = {}  # project id -> its collection's handle in this receiver session
         self._facts: dict[str, CollectionFacts] = {}
         self._meters: dict[str, Meter] = {}
@@ -526,21 +415,27 @@ class MontageService:
         self.productions = Productions(self)
 
     @classmethod
-    def from_settings(cls, settings: StudioSettings, jobs: JobService | None = None) -> MontageService:
+    def from_settings(
+        cls, settings: StudioSettings, exchange: ExchangeService, jobs: JobService | None = None
+    ) -> MontageService:
         data = settings.data_dir
         store = MontageStore(data / "montage.sqlite3")
-        return cls(store, settings.portalis_root, data / "montage", jobs=jobs, fetched=settings.fetched_dir)
+        return cls(store, exchange, data / "montage", jobs=jobs, fetched=settings.fetched_dir)
 
     @property
     def output(self) -> Path | None:
-        return self.root / "output" if self.root else None
+        return self.exchange.output
+
+    @property
+    def receiver(self) -> Receiver | None:
+        return self.exchange.receiver
 
     # Lifecycle
 
     @asynccontextmanager
     async def running(self) -> AsyncIterator[MontageService]:
-        """Open the receiver in the background, so Studio serves at once, then reconcile and follow every project;
-        verified files not described yet are described. Leaving closes the receiver, which keeps its state."""
+        """Once the exchange has opened the receiver, reconcile and follow every project; verified files not described
+        yet are described. The exchange closes the receiver after this."""
         self._tasks = [asyncio.create_task(self._open()), asyncio.create_task(self._derive_all())]
         if self.jobs is not None:
             self._tasks.append(asyncio.create_task(self._follow_analyses()))
@@ -549,24 +444,13 @@ class MontageService:
             yield self
         finally:
             await stop_tasks(*self._tasks)
-            if self.receiver is not None:
-                await asyncio.to_thread(self.receiver.close)
             self.store.close()
 
     async def _open(self) -> None:
-        if self.root is None:
+        await self.exchange.opened.wait()
+        if self.receiver is None:
+            self.unavailable = self.exchange.unavailable
             return
-        try:
-            self.receiver = await asyncio.to_thread(self._opener, self.root)
-        except ImportError:
-            self.unavailable = NOT_INSTALLED
-            log.warning("Montage is off: %s", NOT_INSTALLED)
-            return
-        except Exception as error:  # the binding's own refusal (a shared or public folder, a held lease)
-            self.unavailable = f"The Portalis receiver did not open: {error}"
-            log.warning("Montage is off: the Portalis receiver did not open: %s", error)
-            return
-        log.info("Portalis receiver %s open", self.receiver.version)
         try:
             await self._attach_known()
         except Exception:
@@ -1158,6 +1042,23 @@ class MontageService:
         self._publish(project)
         self._wake.set()
         return project, created
+
+    async def adopt(self, key: str) -> Project:
+        """The project of a collection received on the Portalis page, with every file of it wanted. The files already
+        here are not fetched again: the same receiver holds them."""
+        self._receiver()
+        handle, facts = await self.exchange.find(key)
+        if facts.owned:
+            raise InvalidLink("This collection is shared from this host: Montage works on received ones.")
+        async with self._reading:
+            project, _ = self.store.open(facts.key, facts.name[:NAME_LENGTH])
+            self._handles[project.id] = handle
+            await self._apply(project, facts)
+        project = self.request_import(project.id)
+        wanted = [entry for entry in facts.entries if entry.bytes > 0]
+        if facts.phase != "metadata_ready" and not all(entry.selected for entry in wanted):
+            await self.exchange.download(key, [entry.id for entry in wanted])
+        return project
 
     def request_import(self, project_id: str) -> Project:
         """The owner's Import: every non-empty file of the collection is wanted. Asked once; the follower asks the

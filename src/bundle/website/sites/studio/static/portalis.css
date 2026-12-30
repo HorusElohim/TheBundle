@@ -1,0 +1,18 @@
+/* The Portalis page: the files to choose, a collection's row, and the share link. */
+
+.picker { min-width: 0; margin: 0; padding: 0; border: 0; }
+.picker legend { padding: 0; margin-bottom: .3rem; color: var(--muted); }
+.choices-list { max-height: 15rem; overflow-y: auto; display: grid; gap: .1rem; }
+.form .choices-list label, .choices-list label, .file-row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: .2rem .7rem; align-items: center; min-height: 2.5rem; color: var(--text); overflow-wrap: anywhere; }
+.choices-list small, .file-row small { color: var(--muted); }
+.file-row { grid-template-columns: minmax(0, 1fr) auto; }
+
+.collection h3 { font-size: 1.05rem; }
+.collection .card-head > div { min-width: 0; }
+.collection .card-head .chip { flex: none; }
+
+.invite { width: min(28rem, calc(100vw - 2rem)); max-height: calc(100vh - 2rem); overflow-y: auto; border: 1px solid var(--edge); color: var(--text); }
+.invite:not([open]) { display: none; }
+.invite::backdrop { background: rgb(0 0 0 / .65); }
+.invite img { width: 100%; max-width: 22rem; justify-self: center; border-radius: var(--radius-small); background: white; image-rendering: pixelated; }
+.invite label { display: grid; gap: .3rem; }

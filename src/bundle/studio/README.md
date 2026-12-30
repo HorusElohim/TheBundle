@@ -15,7 +15,8 @@ bundle website site start studio --host 127.0.0.1 --port 8100
 ```
 
 Every page is reached from Studio's navigation: **Home** (`/`: where to start, the jobs under way, the latest results
-and this host's telemetry), **Montage** (`/montage`: make a montage from a Portalis share link; each link is a project
+and this host's telemetry), **Portalis** (`/portalis`: receive files from other devices and share this Studio's, see
+[Portalis](#portalis)), **Montage** (`/montage`: make a montage from a Portalis share link; each link is a project
 whose page goes step by step, Files, Scenes, Best moments, Edit, Video), **Storyboards** (`/storyboards`),
 **Workflows** (`/workflows`: ComfyUI's library with a run page per workflow, or the curated paid Higgsfield models),
 **Music**, **Practice** and **Sets** (`/audio`: the DJ library, see [Audio](#audio)), **Devices** (`/devices`),
@@ -39,7 +40,9 @@ which every source has answered, for scripts.
 | `HF_API_KEY_ID`, `HF_API_KEY_SECRET` | none | The Higgsfield API key; without both, Higgsfield is "not configured" and its models are disabled |
 | `BUNDLE_STUDIO_MODELS` | none | ComfyUI's models folder on this host (the pod's `data/models`); without it Studio shows the catalog but cannot check or install models, and runs workflows unchecked |
 | `HF_TOKEN`, `CIVITAI_TOKEN` | none | Optional download tokens for gated or rate-limited files; each is sent only to its own host (`huggingface.co`, `civitai.com`) |
-| `BUNDLE_STUDIO_PORTALIS` | none | The Portalis receiver's private folder (created mode `0700`); without it Montage is off. Needs the `portalis-peer` binding (see [Montage](#montage)) |
+| `BUNDLE_STUDIO_PORTALIS` | none | The Portalis receiver's private folder (created mode `0700`); without it Portalis and Montage are off. Needs the `portalis-peer` binding (see [Portalis](#portalis)) |
+| `BUNDLE_STUDIO_PORTALIS_OUTPUT` | the private folder's `output/` | Where received files are saved; only this user may write there. Choose it before the first download: a collection keeps the folder it started in, and Studio offers only files in the current one |
+| `BUNDLE_STUDIO_PORTALIS_SHARE` | off | `1` lets this host share too: it then listens on its local network (ports 6881-6999, TCP and UDP) |
 | `BUNDLE_STUDIO_REKORDBOX` | `~/Library/Pioneer/rekordbox` | rekordbox's library folder, read and never written |
 | `BUNDLE_STUDIO_MUSIC` | `~/Music/TheBundle Studio` | Where the audio section writes edits and the rekordbox XML |
 
@@ -193,6 +196,56 @@ the same shot. Removing a shot takes it off the board; its jobs stay on the Jobs
 | `PUT /api/storyboards/{id}/order` | `{"shots": [ids]}`: every shot once, in the new order; `409` otherwise |
 | `POST /api/storyboards/{id}/shots/{shot}/jobs` | Submit the saved shot: `201` with its new job; `409` without a workflow, and the job API's refusals |
 
+## Portalis
+
+The **Portalis** page exchanges files with other devices through [Portalis](https://portalis.live), directly and
+encrypted. The browser only shows it: the computer running Studio sends, receives and keeps the files.
+
+- **Receive**: paste a share link, choose files, **Download**. They are saved in the folder the page names. **Save to
+  this device** copies a verified file to the device showing the page; it is always a download, never opened by the
+  browser, because a sender chose its name and content. **Use in Montage** makes the collection a Montage project with
+  every file, without fetching again what is here.
+- **Share** (with `BUNDLE_STUDIO_PORTALIS_SHARE=1`): choose finished job results or received files, by their ids; no
+  request names a path. Files are read where they are and must stay there. **Show link and QR code** builds a link from
+  this host's addresses of that moment. Whoever holds it can download the collection, so Studio never stores or logs it.
+  Sharing stays on the local network and works while Studio runs; a restart resumes it.
+- **Stop sharing** and **Remove from list** forget a collection. No file is deleted.
+
+Studio has no login: whoever can open it can use this page, as they can already download its results.
+
+**Installing the binding.** `portalis-peer` 0.2.0 or later is not on PyPI and is not a dependency of `thebundle`: install
+the pinned wheel into Studio's environment and check its digest first. The wheels are built from PortalisApp
+`fd4b11ed9f71c8584530380da46b44593856be70` (backend 3.1.0) as its `portalis/rust/backend/crates/python/README.md` says:
+
+| Host | Wheel | SHA-256 |
+|---|---|---|
+| Linux x86_64 | `portalis_peer-0.2.0-cp310-abi3-linux_x86_64.whl` | `3ac91533a026a58d47ccdfa61650253cc5bb4807adb2083d9e204cb63458fffa` |
+| Linux arm64 | `portalis_peer-0.2.0-cp310-abi3-linux_aarch64.whl` | `5ada83f1c54ab21a76d447d20375b101817f997d7799b7227062baad51f02ee6` |
+
+```sh
+cd ~/.local/share/thebundle-studio && sha256sum wheels/portalis_peer-0.2.0-*.whl
+uv pip install -p venv/bin/python wheels/portalis_peer-0.2.0-*.whl
+```
+
+Reinstalling `thebundle` keeps it. Set `BUNDLE_STUDIO_PORTALIS` (for example `%h/.local/share/thebundle-studio/portalis`)
+in the unit. The peer is one per process and per folder; never point it at the Portalis app's own folder. For
+macOS, build the wheel on the Mac from PortalisApp `develop` (that README; its macOS port is new and not yet proven). `tests/studio/test_exchange_portalis.py` runs two Studios that exchange a file, and
+`tests/studio/test_montage_portalis.py` runs Montage against real Portalis senders (the backend's `python_test_seeder`
+fixture) when `PORTALIS_TEST_SEEDER` names it.
+
+| Route | Answer |
+|---|---|
+| `GET /api/portalis` | Whether the peer is open and why not, whether it may share, the download folder, every collection |
+| `POST /api/portalis/links` | `{link}`: its collection; `422` a text Portalis refuses, `503` without a receiver |
+| `POST /api/portalis/collections/<id>/download` | `{entries}`: download exactly these files |
+| `GET /api/portalis/collections/<id>/files/<entry>` | A verified file, as a download; `409` before it is verified |
+| `POST /api/portalis/collections/<id>/pause` | `{paused}` |
+| `POST /api/portalis/collections/<id>/montage` | The Montage project of a received collection |
+| `DELETE /api/portalis/collections/<id>` | Forget it; no file is deleted |
+| `GET /api/portalis/sources`, `POST /api/portalis/shares` | The files that can be shared; `{name, sources}` shares them, `403` when this host only receives |
+| `POST /api/portalis/collections/<id>/invitation` | `{link, qr}`, built for this answer; `409` until the files are ready |
+| `/ws/portalis` | Every collection, at each change |
+
 ## Montage
 
 The **Montage** page imports media shared with [Portalis](https://portalis.live) into a project on this host. Paste a
@@ -207,7 +260,8 @@ announces or uses the DHT), downloads, verifies every piece and, after a restart
 on its own. It keeps the invitation, its engine state and the received files in `BUNDLE_STUDIO_PORTALIS`
 (`state/`, `output/`, mode `0700`). Studio never stores, logs or returns a share link: the link travels only in the
 body of `POST /api/montage/links`, and a refusal quotes only the receiver's reason. Studio reads the receiver only
-from worker threads, so the web server never waits on it, and asks it to download once per collection.
+from worker threads, so the web server never waits on it, and asks it to download once per collection. The receiver is
+the one the [Portalis](#portalis) page uses, opened once by `exchange.py`.
 
 **One project per collection.** A project is keyed by the identity the receiver gives the collection, the same for
 every invitation to it, and unique in `montage.sqlite3`; each file of it is one media record, unique within its
@@ -227,24 +281,6 @@ photos with a depth map: their displayed size, their preview, and once per origi
 4096 px a side, `<data>/pictures/`) that analysis and rendering hand FFmpeg in their place, which reads only their coded
 tiles. The digest, the identity and the provenance stay the original's. A file nothing can preview stays in the
 library, with its facts and a "No preview" tile. An empty file has nothing to transfer: it is listed, never downloaded.
-
-**Installing the receiver.** `portalis-peer` is not on PyPI and is not a dependency of `thebundle`: install the
-pinned wheel into Studio's environment and check its digest first. The current pin is Portalis
-[PR #58](https://github.com/HorusElohim/PortalisApp/pull/58) at `75c2ce0cc27262c50ce7822dbb6c08a722624b06` (backend
-3.0.0), wheel `portalis_peer-0.1.0-cp310-abi3-linux_x86_64.whl` with SHA-256
-`c9c81fb2c58aed443859176e71eea825ff025773ee90a1ff9756b5be6e5e8355`, built in that checkout's `portalis/rust/backend` with
-`uvx --from maturin==1.16.0 maturin build --generate-stubs -m crates/python/Cargo.toml -i python3.12 -o dist`:
-
-```sh
-W=~/.local/share/thebundle-studio/wheels/portalis_peer-0.1.0-cp310-abi3-linux_x86_64.whl
-echo "c9c81fb2c58aed443859176e71eea825ff025773ee90a1ff9756b5be6e5e8355  $W" | sha256sum -c
-uv pip install -p ~/.local/share/thebundle-studio/venv/bin/python "$W"
-```
-
-Reinstalling `thebundle` keeps it. Set `BUNDLE_STUDIO_PORTALIS` (for example `%h/.local/share/thebundle-studio/portalis`)
-in the unit; `GET /api/montage` reports the receiver's backend version once it is open. The receiver is one per process:
-run one Studio per folder. `tests/studio/test_montage_portalis.py` runs Studio from its CLI against real Portalis
-senders (the backend's `python_test_seeder` fixture) when `PORTALIS_TEST_SEEDER` names it.
 
 | Route | Answer |
 |---|---|
@@ -569,9 +605,10 @@ originals or the containing directory. Open the MP4 locally for a final check.
    screenshots, or logs. If the LAN reach or the app versions are not compatible, stop. Do not enable forwarding or
    switch to Internet reach as a workaround for this handoff.
 
-The Python `portalis_peer` integration imports invitations; it has no sender API. The supported GUI share above
-needs no sender binding changes and Studio implements no network publication endpoint. A synthetic loopback
-Nexus-to-`portalis_peer` transfer can verify exact payload bytes without certifying iPhone or LAN reachability.
+Where Studio may share (`BUNDLE_STUDIO_PORTALIS_SHARE=1`), **Share** on the render's job page does step 1 without the app:
+it offers that MP4 on the [Portalis](#portalis) page and gives the link and QR code. It is still the owner's explicit act;
+no production publishes anything. A transfer between two test processes verifies exact payload bytes without certifying
+iPhone or LAN reachability.
 
 ## Audio
 

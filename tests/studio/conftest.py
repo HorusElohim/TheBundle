@@ -20,7 +20,7 @@
 import pytest
 from test_montage import FakeReceiver
 
-from bundle.studio import montage
+from bundle.studio import exchange
 
 
 @pytest.fixture(autouse=True)
@@ -37,5 +37,5 @@ def studio_home(tmp_path, monkeypatch):
 def receiver(tmp_path, monkeypatch) -> FakeReceiver:
     """Montage's receiver, as the fake the media tests transfer through."""
     fake = FakeReceiver(tmp_path / "receiver")
-    monkeypatch.setattr(montage, "open_receiver", lambda root: fake)
+    monkeypatch.setattr(exchange, "open_receiver", lambda root, output, share: fake)
     return fake

@@ -19,6 +19,7 @@
     <button type="button" class="menu" popovertarget="nav">Menu</button>
     <nav class="nav" id="nav" popover aria-label="Studio">
       <a href="/"{% if active == "dashboard" %} aria-current="page"{% endif %}>Home</a>
+      <a href="/portalis"{% if active == "portalis" %} aria-current="page"{% endif %}>Portalis</a>
       <p>Make</p>
       <a href="/montage"{% if active == "montage" %} aria-current="page"{% endif %}>Montage</a>
       <a href="/storyboards"{% if active == "storyboards" %} aria-current="page"{% endif %}>Storyboards</a>

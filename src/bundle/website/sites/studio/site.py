@@ -28,6 +28,7 @@ from fastapi.responses import JSONResponse
 
 from bundle.studio import StudioHub, StudioSettings
 from bundle.studio.audio import AudioError, AudioService
+from bundle.studio.exchange import ExchangeError, ExchangeService
 from bundle.studio.montage import MontageError, MontageService
 from bundle.studio.service import JobError, JobService
 from bundle.studio.storyboards import StoryboardError, StoryboardStore
@@ -35,7 +36,7 @@ from bundle.studio.workflows import WorkflowError
 
 from ...core import SiteManifest, initialize_pages
 from ...core.security import DEFAULT_SECURITY_HEADERS
-from .pages import audio, budget, comfy, dashboard, devices, jobs, models, montage, storyboards, workflows
+from .pages import audio, budget, comfy, dashboard, devices, jobs, models, montage, portalis, storyboards, workflows
 
 
 async def refusal(request: Request, error: Exception) -> JSONResponse:
@@ -45,14 +46,16 @@ async def refusal(request: Request, error: Exception) -> JSONResponse:
 
 @asynccontextmanager
 async def serve_jobs(app: FastAPI) -> AsyncIterator[None]:
-    """Jobs, storyboards, Montage and the audio library live while the server does: opened (jobs reconciled, the Portalis receiver
-    reopened) when it starts, closed when it stops."""
+    """Jobs, storyboards, the Portalis exchange, Montage and the audio library live while the server does: opened (jobs
+    reconciled, the Portalis receiver reopened) when it starts, closed when it stops."""
     settings = app.state.studio_hub.settings
     async with (
         JobService.from_settings(settings).running() as service,
-        MontageService.from_settings(settings, service).running() as montage_service,
+        ExchangeService.from_settings(settings, service).running() as exchange,
+        MontageService.from_settings(settings, exchange, service).running() as montage_service,
     ):
         app.state.studio_jobs = service
+        app.state.studio_exchange = exchange
         app.state.studio_montage = montage_service
         app.state.studio_storyboards = StoryboardStore(settings.data_dir / "storyboards.sqlite3")
         app.state.studio_audio = AudioService.from_settings(settings)
@@ -71,10 +74,12 @@ def site_manifest(settings: StudioSettings | None = None) -> SiteManifest:
         app.add_exception_handler(JobError, refusal)
         app.add_exception_handler(WorkflowError, refusal)
         app.add_exception_handler(StoryboardError, refusal)
+        app.add_exception_handler(ExchangeError, refusal)
         app.add_exception_handler(MontageError, refusal)
         app.add_exception_handler(AudioError, refusal)
         pages = [
             dashboard.page,
+            portalis.page,
             montage.page,
             storyboards.page,
             workflows.page,

@@ -30,6 +30,7 @@
   --icon-storyboard: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='3' y='4' width='8' height='7' rx='1'/%3E%3Crect x='13' y='4' width='8' height='7' rx='1'/%3E%3Crect x='3' y='13' width='8' height='7' rx='1'/%3E%3Cpath d='M13 15h8M13 19h5'/%3E%3C/svg%3E");
   --icon-workflow: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='6' cy='6' r='2.5'/%3E%3Ccircle cx='18' cy='12' r='2.5'/%3E%3Ccircle cx='6' cy='18' r='2.5'/%3E%3Cpath d='M8.5 6H12a3 3 0 0 1 3 3M8.5 18H12a3 3 0 0 0 3-3'/%3E%3C/svg%3E");
   --icon-jobs: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 6h2M4 12h2M4 18h2M10 6h10M10 12h10M10 18h10'/%3E%3C/svg%3E");
+  --icon-exchange: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 8h15M15 4l4 4-4 4M20 16H5M9 12l-4 4 4 4'/%3E%3C/svg%3E");
   --icon-download: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 4v11M7 10.5l5 5 5-5M4 20h16'/%3E%3C/svg%3E");
   --icon-budget: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='12' cy='12' r='8.5'/%3E%3Cpath d='M14.8 9.2c-.5-.9-1.500-1.400-2.800-1.400-1.600 0-2.800.8-2.800 2.100 0 2.900 5.800 1.300 5.800 4.200 0 1.300-1.300 2.100-3 2.100-1.400 0-2.500-.5-3-1.500M12 6v12'/%3E%3C/svg%3E");
   --icon-external: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M9 5H5v14h14v-4M13 4h7v7M20 4l-9 9'/%3E%3C/svg%3E");
@@ -57,6 +58,7 @@
 :is(.nav, .tabs) a[href="/devices"] { --icon: var(--icon-devices); }
 :is(.nav, .tabs) a[href="/jobs"] { --icon: var(--icon-jobs); }
 :is(.nav, .tabs) a[href="/models"] { --icon: var(--icon-models); }
+:is(.nav, .tabs) a[href="/portalis"] { --icon: var(--icon-exchange); }
 :is(.nav, .tabs) a[href="/budget"] { --icon: var(--icon-budget); }
 :is(.nav, .tabs) a[href="/comfy/"] { --icon: var(--icon-external); }
 [data-icon="video"] { --icon: var(--icon-video); }

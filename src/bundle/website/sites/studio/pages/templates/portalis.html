@@ -1,0 +1,50 @@
+{% extends "layout.html" %}
+{% block scripts %}
+  <link rel="stylesheet" href="{{ url_for('static', path='portalis.css') }}?v={{ asset_version }}">
+  <script type="module" src="{{ url_for('static', path='portalis.js') }}?v={{ asset_version }}"></script>
+{% endblock %}
+{% block title %}Portalis · TheBundle Studio{% endblock %}
+{% block main %}
+  <main class="page" data-portalis>
+    <div class="page-head"><div><h1>Portalis</h1><p class="sub">Send and receive files directly between your devices, encrypted, with no cloud in between.</p></div></div>
+    <p class="error" data-problem role="alert" hidden></p>
+
+    <div class="with-aside even">
+      <form class="card form" method="post" data-receive aria-labelledby="receive-title">
+        <h2 id="receive-title">Receive</h2>
+        <label>Portalis share link
+          <textarea name="link" rows="2" required autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="https://portalis.live/c#…"></textarea>
+        </label>
+        <p class="hint">You choose the files before anything downloads. They are saved on <strong>{{ request.app.state.studio_hub.settings.node_name }}</strong>, the computer running Studio<span data-folder></span>.</p>
+        <div class="actions"><button type="submit" class="primary" disabled>Open link</button><p class="status" data-status role="status"></p></div>
+      </form>
+
+      <form class="card form" method="post" data-share aria-labelledby="share-title">
+        <h2 id="share-title">Share</h2>
+        <p class="hint" data-share-off hidden></p>
+        <fieldset class="picker" data-share-on hidden><legend>Files from this Studio</legend>
+          <ul class="choices-list" data-sources></ul>
+          <p class="hint" data-no-sources hidden>Nothing to share yet. Finished results and the files you receive appear here.</p>
+        </fieldset>
+        <label data-share-on hidden>Collection name<input name="name" maxlength="120" required autocomplete="off" placeholder="Summer in Puglia"></label>
+        <div class="actions" data-share-on hidden><button type="submit" class="primary" disabled>Share</button><p class="status" data-status role="status"></p></div>
+      </form>
+    </div>
+
+    <section class="block" aria-labelledby="collections-title">
+      <div class="block-head"><h2 id="collections-title">Collections</h2></div>
+      <p class="notice failed" data-notice role="status"></p>
+      <ul class="stack" data-collections></ul>
+      <p class="hint well" data-empty hidden>Collections you receive or share appear here.</p>
+    </section>
+
+    <dialog class="card invite" data-invite aria-labelledby="invite-title">
+      <h2 id="invite-title">Share link</h2>
+      <img alt="QR code of the share link" data-qr>
+      <p class="hint">Scan it with Portalis on a device in the same local network, or send the link. Anyone who has it can download these files.</p>
+      <label>Link<textarea rows="3" readonly data-link></textarea></label>
+      <p class="hint">Sharing works while Studio is running on this computer.</p>
+      <div class="actions"><button type="button" class="primary" data-copy>Copy link</button><button type="button" data-close>Close</button><p class="status" data-status role="status"></p></div>
+    </dialog>
+  </main>
+{% endblock %}

@@ -33,7 +33,7 @@ from test_analysis import KEY, LINK, MODEL, FakeComfy, studio
 from test_montage import FakeReceiver, ffmpeg, ready, until
 from test_render import _probe, _sources
 
-from bundle.studio import montage, production, youtube
+from bundle.studio import exchange, montage, production, youtube
 from bundle.studio.service import JobService
 
 STAGES = list(production.STAGES)
@@ -100,7 +100,7 @@ def test_production_explains_why_an_import_cannot_resume(tmp_path, receiver, mon
         assert len(receiver.collections()) == 1
         reopened = FakeReceiver(receiver.output.parent) if failure == "missing-collection" else receiver
 
-        def reopen(root):
+        def reopen(root, output, share):
             if failure == "receiver-open":
                 raise RuntimeError("receiver lease unavailable")
             return reopened
@@ -111,7 +111,7 @@ def test_production_explains_why_an_import_cannot_resume(tmp_path, receiver, mon
         def unreadable_snapshot(handle):
             raise ValueError("retained collection could not be read")
 
-        monkeypatch.setattr(montage, "open_receiver", reopen)
+        monkeypatch.setattr(exchange, "open_receiver", reopen)
         if failure == "inventory":
             monkeypatch.setattr(receiver, "collections", unreadable_inventory)
         elif failure == "snapshot":

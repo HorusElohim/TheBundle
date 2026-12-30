@@ -232,8 +232,11 @@ function players(job) {
     const size = asset.size == null ? DASH : bytes(asset.size);
     const download = element("a", { className: "button", href: assetUrl(job, index, true), textContent: "Download" });
     download.toggleAttribute("hidden", asset.size == null);
+    const share = element("a", { className: "button", href: `/portalis?job=${job.id}/${index}`, textContent: "Share" });
+    share.toggleAttribute("hidden", asset.size == null || player === "" || job.provider === "production"); // a production's output is its render's
     const caption = element("figcaption", {}, [
       element("span", { textContent: `${name} · ${size}`, title: asset.sha256 ? `${asset.path} · sha256 ${asset.sha256}` : asset.path }),
+      share,
       download,
     ]);
     return element("figure", { className: "player" }, [player, caption]);

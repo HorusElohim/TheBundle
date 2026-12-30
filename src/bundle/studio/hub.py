@@ -81,6 +81,9 @@ class StudioSettings(Data):
     models_catalog: Path = CATALOG
     # The Portalis receiver's private directory (mode 0700): Montage imports shared collections into it. None: off.
     portalis_root: Path | None = None
+    # Where received files go: a folder of the owner's choice, or the private directory's own `output`.
+    portalis_output: Path | None = None
+    portalis_share: bool = False  # whether this host may share too: its peer then listens on the local network
     # The audio section: rekordbox's library folder (read, never written) and where Studio puts new music files.
     rekordbox_dir: Path = Field(default_factory=lambda: Path.home() / "Library" / "Pioneer" / "rekordbox")
     music_dir: Path = Field(default_factory=lambda: Path.home() / "Music" / "TheBundle Studio")
@@ -101,6 +104,13 @@ class StudioSettings(Data):
         receiver's files."""
         return self.data_dir / "montage" / "fetched"
 
+    @property
+    def received_dir(self) -> Path | None:
+        """Where the Portalis receiver puts verified files; None without a receiver."""
+        if self.portalis_root is None:
+            return None
+        return self.portalis_output or self.portalis_root / "output"
+
     @classmethod
     def from_env(cls) -> StudioSettings:
         overrides = {
@@ -113,6 +123,8 @@ class StudioSettings(Data):
             "higgsfield_key_secret": os.getenv("HF_API_KEY_SECRET"),
             "models_root": os.getenv("BUNDLE_STUDIO_MODELS"),
             "portalis_root": os.getenv("BUNDLE_STUDIO_PORTALIS"),
+            "portalis_output": os.getenv("BUNDLE_STUDIO_PORTALIS_OUTPUT"),
+            "portalis_share": os.getenv("BUNDLE_STUDIO_PORTALIS_SHARE"),
             "rekordbox_dir": os.getenv("BUNDLE_STUDIO_REKORDBOX"),
             "music_dir": os.getenv("BUNDLE_STUDIO_MUSIC"),
             "hf_token": os.getenv("HF_TOKEN"),

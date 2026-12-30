@@ -254,7 +254,7 @@ class JobService:
             httpx.AsyncClient(timeout=DOWNLOAD_TIMEOUT, follow_redirects=True),
             {"huggingface": settings.hf_token, "civitai": settings.civitai_token},
             Analyzer(settings.data_dir / "analysis", describer),
-            settings.portalis_root / "output" if settings.portalis_root else None,
+            settings.received_dir,
             Renderer(settings.data_dir / "renders", fetched=settings.fetched_dir),
         )
 

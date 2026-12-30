@@ -35,7 +35,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from bundle.studio import StudioSettings
-from bundle.studio.montage import NOT_CONFIGURED, CollectionFacts, EntryFacts
+from bundle.studio.exchange import NOT_CONFIGURED, CollectionFacts, EntryFacts
 from bundle.website.core import create_app
 from bundle.website.sites.studio import site_manifest
 
@@ -66,6 +66,7 @@ class FakeReceiver:
         self.collections_by_key: dict[str, FakeCollection] = {}
         self.handles: dict[int, str] = {}
         self.downloads: list[tuple[str, list[int]]] = []
+        self.shares: dict[str, tuple[str, list[Path]]] = {}  # key -> its name and originals, for shared collections
         self.closed = False
         self._next = 1
         self._lock = threading.Lock()
@@ -138,6 +139,32 @@ class FakeReceiver:
         with self._lock:
             return list(self.handles)
 
+    def share(self, name: str, files: list[Path]) -> int:
+        with self._lock:
+            key = f"{len(self.shares):040x}"
+            self.shares[key] = (name, files)
+            collection = FakeCollection(key, {path.name: path.read_bytes() for path in files})
+            collection.phase, collection.selected = "preparing", set(range(len(files)))
+            self.collections_by_key[key] = collection
+            handle, self._next = self._next, self._next + 1
+            self.handles[handle] = key
+            return handle
+
+    def invitation(self, collection: int) -> str | None:
+        with self._lock:
+            key = self.handles[collection]
+            ready = self.collections_by_key[key].phase == "seeding"
+            return f"https://portalis.live/c#secret-of-{key}" if ready else None
+
+    def set_paused(self, collection: int, paused: bool) -> None:
+        with self._lock:
+            item = self.collections_by_key[self.handles[collection]]
+            item.phase = "paused" if paused else "seeding" if item.key in self.shares else "downloading"
+
+    def remove(self, collection: int) -> None:
+        with self._lock:
+            del self.handles[collection]
+
     def snapshot(self, collection: int) -> CollectionFacts:
         with self._lock:
             if collection not in self.handles:
@@ -156,13 +183,17 @@ class FakeReceiver:
                     )
                     for index, (name, data) in enumerate(item.files.items())
                 ]
-            return CollectionFacts(key=item.key, phase=item.phase, entries=entries)
+            owned = item.key in self.shares
+            name = self.shares[item.key][0] if owned else f"Shared {item.key[:4]}"
+            return CollectionFacts(
+                key=item.key, phase=item.phase, entries=entries, name=name, owned=owned, shareable=item.phase == "seeding"
+            )
 
     def close(self) -> None:
         self.closed = True
 
 
-def studio(tmp_path: Path, receiver_root: Path | None = None) -> TestClient:
+def studio(tmp_path: Path, receiver_root: Path | None = None, **settings) -> TestClient:
     """The Studio site as the CLI serves it, with its data under `tmp_path`; enter it to start, leave it to stop."""
     settings = StudioSettings(
         gpu_command=(sys.executable, "-c", "pass"),
@@ -170,6 +201,7 @@ def studio(tmp_path: Path, receiver_root: Path | None = None) -> TestClient:
         data_dir=tmp_path / "studio",
         workflow_seeds=None,
         portalis_root=receiver_root,
+        **settings,
     )
     return TestClient(create_app(site_manifest(settings)))
 
