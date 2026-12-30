@@ -13,7 +13,7 @@
     <p class="error" data-problem hidden></p>
 
     <form class="card get" data-get-form>
-      <div><h2>Get music</h2><p class="hint">Paste links to videos you may download. Each becomes MP4 and MP3, and goes on to rekordbox by itself.</p></div>
+      <div><h2>Get music</h2><p class="hint">Paste links you have permission to download. Studio saves the audio as MP3.</p></div>
       <div class="get-line">
         <textarea class="big-search" name="links" rows="1" required maxlength="10000" autocomplete="off" spellcheck="false" aria-label="YouTube links" placeholder="Paste one link or many"></textarea>
         <button type="submit" class="primary" data-get>Get</button>
@@ -41,7 +41,7 @@
       <ol class="pipeline" data-steps></ol>
       <p class="error" data-run-problem hidden></p>
       <div class="notice missing" data-missing hidden>
-        <div><strong data-missing-title></strong><p>Buy them with the links beside each song, or use files you own. Put them into the folder <strong>New songs</strong>: Studio recognises each one and carries on.</p></div>
+        <div><strong data-missing-title></strong><p>Add your files to <strong>New songs</strong> or choose <strong>I have it</strong> to match a file in your library.</p></div>
         <button type="button" data-folder>Open the folder</button>
       </div>
       <details class="made" data-made hidden><summary data-made-title></summary><div data-written-run></div></details>
@@ -58,7 +58,16 @@
 
     <dialog class="sheet" data-youtube-sheet closedby="any" aria-labelledby="youtube-title">
       <form method="dialog"><button class="sheet-close" aria-label="Close">×</button></form>
-      <h2 id="youtube-title">Downloads</h2>
+      <header class="queue-head">
+        <h2 id="youtube-title">Downloads</h2>
+        <div class="queue-filters" data-download-filters role="group" aria-label="Filter downloads">
+          <button type="button" value="all" aria-pressed="true">All <span>0</span></button>
+          <button type="button" value="active" aria-pressed="false">Active <span>0</span></button>
+          <button type="button" value="ready" aria-pressed="false">Done <span>0</span></button>
+          <button type="button" value="failed" aria-pressed="false">Failed <span>0</span></button>
+        </div>
+      </header>
+      <p class="hint" data-download-empty hidden>No downloads in this view.</p>
       <p class="status" data-youtube-status role="status"></p>
       <ul class="downloads" data-downloads aria-label="Downloads"></ul>
       <p class="hint" data-youtube-folder hidden>Saved in <code></code></p>

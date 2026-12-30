@@ -679,7 +679,11 @@ What it stands on:
 - **The way to rekordbox** (`pipeline.py`) keeps one list, takes new links while it works, goes on after a restart, and tells the pages every change over
   `/ws/pipeline` as `RunEvent`, `SongEvent` or `StepEvent`. `matching.py` finds a song's file by title, artist and remix, and
   the owner can choose another. On Music and Export, *YouTube* opens the known video or a search for the artist and
-  title in a separate tab, only on click. It never queues the result. *Automatic* processes files, not search results.
+  title in a separate tab. The lightning button copies the known video URL or, on click, asks YouTube for just the
+  first result and shows its title. Check the version: the first result is a guess. If clipboard access is blocked,
+  copy the displayed link manually. Neither action queues a download. *Automatic* processes files, not search results.
+  The Downloads panel filters by All, Active, Done or Failed. During a transfer only the percentage and bar change;
+  the cover and controls stay mounted.
   *Get* offers *Add links* until the owner supplies links, *View downloads* during a transfer and *Retry failed* after a
   failure. Disconnecting Spotify clears its list.
 - **Workers** (`workers.py`) bound the heavy work whoever asks for it: 3 downloads, and by the processor's cores 1 or 2

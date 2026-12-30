@@ -1139,11 +1139,9 @@ def until(socket, wanted, most: int = 400) -> tuple[dict, list[dict]]:
     raise AssertionError(seen[-1])
 
 
-def test_export_offers_youtube_and_a_usable_get_step_before_any_links(radio, spotify, monkeypatch):
+@pytest.fixture
+def audio_page(radio):
     sync_playwright = pytest.importorskip("playwright.sync_api").sync_playwright
-
-    title = "First & Last #1 (Club Mix)"
-    monkeypatch.setattr(spotify, "PLAYLIST", [{"id": "first", "name": title}, *spotify.PLAYLIST[:29]])
     with sync_playwright() as browser, socket.socket() as listener:
         chrome = shutil.which("google-chrome") or browser.chromium.executable_path
         if not Path(chrome).is_file():
@@ -1155,15 +1153,77 @@ def test_export_offers_youtube_and_a_usable_get_step_before_any_links(radio, spo
         thread.start()
         try:
             with browser.chromium.launch(executable_path=chrome) as session:
-                check_get_step(session.new_page(), url, title)
+                page = session.new_page()
+                page.set_default_timeout(5000)
+                page.context.route("https://**/*", lambda route: route.abort())
+                yield page, url
         finally:
             server.should_exit = True
             thread.join(10)
 
 
-def check_get_step(page, url, title):
-    page.set_default_timeout(5000)
-    page.route("https://**/*", lambda route: route.abort())
+def test_download_progress_keeps_the_same_row_and_focused_stop_button(youtube, audio_page):
+    page, url = audio_page
+    page.goto(f"{url}/audio/export")
+    page.locator("[name=links]").fill("https://youtu.be/slow1234567")
+    page.locator("[data-get]").click()
+    page.locator("[data-youtube]").click()
+    row = page.locator(".download[data-state=downloading]")
+    page.context.grant_permissions(["clipboard-read", "clipboard-write"], origin=url)
+    row.locator(".flash").click()
+    page.get_by_role("status").filter(has_text="Copied video link").wait_for()
+    assert page.evaluate("navigator.clipboard.readText()") == "https://www.youtube.com/watch?v=slow1234567"
+    row.get_by_role("button", name="Stop", exact=False).focus()
+    bar = row.locator("progress").element_handle()
+    with page.expect_response(f"{url}/api/audio/downloads"):
+        pass
+    row.locator("progress[value]").wait_for()
+    assert bar.evaluate("node => node.isConnected")
+    assert row.locator("button:focus").count() == 1
+    page.locator("[data-download-filters] [value=failed]").click()
+    page.locator("[data-download-empty]").wait_for()
+    page.locator("[data-download-filters] [value=active]").click()
+    row.get_by_role("button", name="Stop").click()
+    row.wait_for(state="detached")
+
+
+def test_first_video_copies_one_watch_url_on_request(audio_page, spotify, monkeypatch):
+    page, url = audio_page
+    page.context.grant_permissions(["clipboard-read", "clipboard-write"], origin=url)
+    asked = []
+
+    def search(request, **options):
+        asked.append(request)
+        assert options["extract_flat"] and options["playlistend"] == 1
+        return {"entries": [{"id": VIDEO, "title": "First result"}]}
+
+    monkeypatch.setattr("bundle.youtube.ytdlp._extract", search)
+    page.goto(f"{url}/audio")
+    page.locator("[data-playlist]").select_option("party")
+    page.get_by_role("button", name="Copy first YouTube result").first.click()
+    page.get_by_role("status").filter(has_text="Copied").first.wait_for()
+    assert page.evaluate("navigator.clipboard.readText()") == f"https://www.youtube.com/watch?v={VIDEO}"
+    assert asked == ["ytsearch1:One, Two Real name"]
+    page.evaluate("Object.defineProperty(navigator, 'clipboard', {value: undefined, configurable: true})")
+    page.get_by_role("button", name="Copy first YouTube result").first.click()
+    manual = page.get_by_role("status").filter(has_text="Clipboard blocked").locator("a")
+    assert manual.inner_text() == f"https://www.youtube.com/watch?v={VIDEO}"
+
+
+def test_first_video_refuses_empty_or_invalid_results_and_cross_site_search(tmp_path, monkeypatch):
+    endpoint = "/api/audio/youtube/first"
+    with studio(tmp_path) as app:
+        for entries in ([], [{"id": "not a video"}]):
+            monkeypatch.setattr("bundle.youtube.ytdlp._extract", lambda *a, rows=entries, **kw: {"entries": rows})
+            assert app.post(endpoint, json={"query": "no match"}).status_code == 404
+        assert app.post(endpoint, json={"query": "  "}).status_code == 422
+        assert app.post(endpoint, json={"query": "anything"}, headers={"Origin": "https://elsewhere.test"}).status_code == 403
+
+
+def test_export_offers_youtube_and_a_usable_get_step_before_any_links(audio_page, spotify, monkeypatch):
+    page, url = audio_page
+    title = "First & Last #1 (Club Mix)"
+    monkeypatch.setattr(spotify, "PLAYLIST", [{"id": "first", "name": title}, *spotify.PLAYLIST[:29]])
     page.goto(f"{url}/audio/export?playlist=party")
     page.locator("[data-go]").click()
     page.locator("[data-missing-title]").filter(has_text="30 songs").wait_for()
@@ -1176,7 +1236,14 @@ def check_get_step(page, url, title):
     address = urlsplit(links.first.get_attribute("href"))
     assert (address.hostname, address.path) == ("www.youtube.com", "/results")
     assert parse_qs(address.query) == {"search_query": [f"One, Two {title}"]}
+    stable = links.first.element_handle()
+    with page.expect_response(f"{url}/api/audio/pipeline/auto"):
+        page.locator("[data-auto]").uncheck()
+    page.locator("[data-auto]").check()
+    assert stable.evaluate("node => node.isConnected")
+    files_step = page.locator("[data-steps] button").nth(1).element_handle()
     page.locator("[name=links]").fill("https://youtu.be/example1234")
+    assert files_step.evaluate("node => node.isConnected")
     assert get.inner_text() == "Get links"
     page.goto(f"{url}/audio")
     page.locator("[data-playlist]").select_option("party")

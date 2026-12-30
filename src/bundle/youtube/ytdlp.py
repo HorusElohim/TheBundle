@@ -14,6 +14,7 @@ reads, which is how ffmpeg and the downloader fetch them.
 from __future__ import annotations
 
 import asyncio
+import re
 from collections.abc import AsyncGenerator, Callable
 from pathlib import Path
 from typing import Any
@@ -50,6 +51,17 @@ def _extract(url: str, **options: Any) -> dict[str, Any]:
     """Blocking yt-dlp metadata extraction; run it in a worker thread."""
     with yt_dlp.YoutubeDL(BASE_OPTIONS | options) as ydl:
         return ydl.extract_info(url, download=False)
+
+
+async def first_video(query: str) -> tuple[str, str] | None:
+    """The first public video ID and title. Read only search metadata, never the player or streams."""
+    results = await asyncio.to_thread(
+        _extract, f"ytsearch1:{query}", extract_flat=True, playlistend=1, socket_timeout=8, retries=0, extractor_retries=0
+    )
+    first = next(iter(results.get("entries") or []), None)
+    if not first or not re.fullmatch(r"[A-Za-z0-9_-]{11}", first.get("id") or ""):
+        return None
+    return first["id"], first.get("title") or query
 
 
 def fetch(

@@ -1,7 +1,7 @@
 // The audio pages' shared words and rows: a track as a line, a key as a colour of the Camelot wheel, a time, a tempo change.
 
 import { isPlaying, play, playable } from "./player.js";
-import { DASH, element } from "./ui.js";
+import { api, DASH, element } from "./ui.js";
 
 export const time = (seconds) => {
   const whole = Math.max(0, Math.floor(seconds));
@@ -36,7 +36,58 @@ export function youtubeLink(track) {
   const href = video ? `https://www.youtube.com/watch?v=${encodeURIComponent(video)}`
     : `https://www.youtube.com/results?${new URLSearchParams({ search_query: words })}`;
   const label = `${video ? "Watch" : "Find"} ${words || video} on YouTube`;
-  return element("a", { className: "youtube-link", href, target: "_blank", rel: "noopener noreferrer", textContent: "YouTube", ariaLabel: label, title: label });
+  const link = element("a", { href, target: "_blank", rel: "noopener noreferrer", textContent: "YouTube", ariaLabel: label, title: label });
+  const copy = video ? `Copy YouTube link for ${words || video}` : `Copy first YouTube result for ${words}`;
+  return element("span", { className: "youtube-link" }, [link, flashButton(copy, words, video ? href : null)]);
+}
+
+export function flashButton(label, words, source) {
+  const flash = element("button", { type: "button", className: "flash", title: label, ariaLabel: label,
+    onclick: () => copyVideo(flash, words, source) });
+  return flash;
+}
+
+// Start the clipboard write inside the click. Safari needs the gesture even while the search is pending.
+let copying = false;
+let lastNotice;
+function reportCopy(message, match, failed = false) {
+  const host = document.querySelector("dialog[open]") ?? document.body;
+  lastNotice?.remove();
+  const notice = element("div", { className: "copy-notice", role: "status" });
+  host.append(notice);
+  lastNotice = notice;
+  notice.replaceChildren(element("strong", { textContent: message }));
+  if (match) notice.append(element("a", { href: match.url, textContent: failed ? match.url : match.title, target: "_blank", rel: "noopener noreferrer" }));
+  notice.append(element("button", { type: "button", ariaLabel: "Dismiss", textContent: "×", onclick: () => notice.remove() }));
+  if (!failed) setTimeout(() => notice.remove(), 4800);
+}
+
+async function copyVideo(button, query, source) {
+  if (copying) { reportCopy("Finishing the previous link…"); return; }
+  copying = true;
+  button.setAttribute("aria-busy", "true");
+  if (!source) reportCopy("Finding the first YouTube result…");
+  const result = source ? Promise.resolve({ url: source, title: query || source })
+    : api("/api/audio/youtube/first", { method: "POST", body: JSON.stringify({ query: query.slice(0, 500) }) });
+  try {
+    if (navigator.clipboard?.write && window.ClipboardItem) {
+      const text = result.then(({ url }) => new Blob([url], { type: "text/plain" }));
+      await navigator.clipboard.write([new ClipboardItem({ "text/plain": text })]);
+    } else {
+      const { url } = await result;
+      await navigator.clipboard.writeText(url);
+    }
+    reportCopy(source ? "Copied video link" : "Copied first YouTube result", await result);
+  } catch {
+    try {
+      reportCopy("Clipboard blocked. Copy this link manually:", await result, true);
+    } catch (error) {
+      reportCopy(error.message === "Not Found" ? "Restart Studio to enable quick copy." : error.message, null, true);
+    }
+  } finally {
+    copying = false;
+    button.removeAttribute("aria-busy");
+  }
 }
 
 // The cover, or a record in the colour of the key. Spotify's covers stay whole and uncovered, as its terms ask.

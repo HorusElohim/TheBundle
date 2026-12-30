@@ -391,6 +391,22 @@ async def open_folder(service: Service) -> None:
         raise AudioError(f"Put the files into {service.added.folder}.")
 
 
+@page.router.post("/api/audio/youtube/first", dependencies=guarded)
+async def first_video(service: Service, query: Annotated[str, Body(embed=True, max_length=500, pattern=r"\S")]):
+    """One link to copy on request, separate from the download queue."""
+    from bundle.youtube import ytdlp
+
+    try:
+        async with service.workers.search:
+            match = await ytdlp.first_video(query.strip())
+    except ytdlp.DownloadError:
+        return JSONResponse({"detail": "YouTube search is unavailable. Use the YouTube link instead."}, status_code=502)
+    if not match:
+        return JSONResponse({"detail": "No video found. Try the YouTube link instead."}, status_code=404)
+    video, title = match
+    return {"url": f"https://www.youtube.com/watch?v={video}", "title": title}
+
+
 @page.router.get("/api/audio/downloads", dependencies=guarded)
 async def downloads(service: Service):
     return service.downloads.view()

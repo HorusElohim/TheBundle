@@ -49,6 +49,7 @@ class Workers:
 
     def __init__(self, cores: int | None = None) -> None:
         cores = cores or os.cpu_count() or 1
+        self.search = Stage(2)  # a link lookup must not wait behind a long download
         self.get = Stage(DOWNLOADS)
         self.convert = Stage(max(1, min(2, cores // 4)))
         self.beat = Stage(max(1, min(3, cores // 4)))  # each holds a whole song in memory

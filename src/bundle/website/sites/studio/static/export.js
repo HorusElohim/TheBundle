@@ -1,7 +1,7 @@
 // The Export page: a list of songs on its way to rekordbox, step by step or by itself. The server tells every change as a
 // typed event over a WebSocket: "run" is everything, "song" and "step" one of them.
 
-import { look, start } from "./downloads.js";
+import { look, start, syncRows, updateRow } from "./downloads.js";
 import { lastFile, written } from "./exports.js";
 import { cover, finder, keyChip, bpm, trackRow, youtubeLink } from "./tracks.js";
 import { play } from "./player.js";
@@ -26,6 +26,7 @@ let run = null;
 let songs = new Map();
 let steps = new Map();
 let library = [];
+let byId = new Map();
 let asked; // the song whose file is being chosen
 
 // The songs
@@ -39,30 +40,38 @@ function row(song) {
     tools.push(...Object.entries(song.stores).map(([name, href]) => element("a", { href, target: "_blank", rel: "noopener", textContent: name, ariaLabel: `Find ${song.title} on ${name}` })));
     tools.push(button("I have it", `Choose your file of ${song.title}`, () => choose(song)));
   }
-  const track = library.find(({ id }) => id === song.track);
-  const listen = element("button", { type: "button", className: "track-play", ariaLabel: `Play ${song.title}`, disabled: !track?.available, onclick: () => play(track, [...songs.values()].map((one) => library.find(({ id }) => id === one.track)).filter(Boolean)) });
+  const track = byId.get(song.track);
+  const listen = element("button", { type: "button", className: "track-play", ariaLabel: `Play ${song.title}`, disabled: !track?.available, onclick: () => {
+    const queue = [...songs.values()].map((one) => byId.get(one.track)).filter(Boolean);
+    play(byId.get(song.track), queue);
+  } });
   const name = element(song.track ? "a" : "div", { className: "track-name" }, [element("strong", { textContent: song.title || "…" }), element("small", { textContent: song.artist })]);
   if (song.track) name.href = `/audio/tracks/${encodeURIComponent(song.track)}`;
   const item = element("li", { className: "pipe-song" }, [
     listen, cover(song), name,
-    element("span", { className: "pipe-state" }, [element("strong", { textContent: song.state === "fetching" && song.share ? `${Math.floor(song.share * 100)}%` : STATES[song.state] }), element("small", { textContent: [says, song.other_length ? "another length than on Spotify" : ""].filter(Boolean).join(" · ") })]),
+    element("span", { className: "pipe-state" }, [element("strong", { textContent: STATES[song.state] }), element("small", { textContent: [says, song.other_length ? "another length than on Spotify" : ""].filter(Boolean).join(" · ") })]),
     ...(song.track ? [keyChip(song), element("span", { className: "track-bpm", textContent: bpm(song.bpm) })] : []),
     element("span", { className: "pipe-tools" }, tools),
   ]);
   item.dataset.song = song.key;
   item.dataset.state = song.state;
-  if (song.state === "fetching") {
-    const bar = element("progress", { max: 1, ariaLabel: `Progress of ${song.title}` });
-    if (song.share) bar.value = song.share;
-    item.append(bar);
-  }
+  if (song.state === "fetching") item.append(element("progress", { max: 1, ariaLabel: `Progress of ${song.title}` }));
   return item;
+}
+
+function songRow(item, song) {
+  return updateRow(item, song, row, (node, { share }) => {
+    if (!share) return;
+    node.querySelector("progress").value = share;
+    node.querySelector(".pipe-state strong").textContent = `${Math.floor(share * 100)}%`;
+  });
 }
 
 function drawSong(song) {
   const known = songs.get(song.key);
   songs.set(song.key, song);
-  page.querySelector(`[data-song="${CSS.escape(song.key)}"]`)?.replaceWith(row(song));
+  const item = page.querySelector(`[data-song="${CSS.escape(song.key)}"]`);
+  if (item) songRow(item, song);
   if (known?.track !== song.track) learn();
   if ((known?.state === "failed") !== (song.state === "failed")) drawSteps();
   drawMissing();
@@ -94,27 +103,32 @@ function getButton(running) {
 
 function drawSteps() {
   const byHand = [...steps.values()].some(({ step, state }) => step !== "get" && state === "running");
-  part("steps").replaceChildren(...Object.keys(STEPS).map((key) => {
-    const { state, done, total, workers, busy } = steps.get(key) ?? { state: "idle", done: 0, total: 0, workers: 0, busy: 0 };
-    const [name, what] = STEPS[key];
-    const go = key === "get" ? getButton(state === "running") : element("button", {
-      type: "button", textContent: state === "running" ? "Working…" : done ? "Run again" : "Run",
-      ariaLabel: `Run ${name}`, disabled: !total || state === "running" || byHand,
-      onclick: () => act(() => api(`${PIPELINE}/steps/${key}`, { method: "POST" })),
-    });
-    const item = element("li", { className: "pipe-step" }, [
-      element("span", { className: "pipe-dot", ariaHidden: "true" }),
-      element("strong", { textContent: name }), element("small", { textContent: what }),
-      element("span", { className: "pipe-count" }, [total ? `${done} of ${total}` : "", ...(workers ? [team({ workers, busy })] : [])]),
-      element("progress", { max: Math.max(1, total), value: done, ariaLabel: `${name}: ${done} of ${total}` }), go,
-    ]);
-    item.dataset.state = state;
-    return item;
-  }));
+  const get = getButton(steps.get("get")?.state === "running");
+  syncRows(part("steps"), Object.keys(STEPS), (key) => key, (node, key) => {
+    const step = steps.get(key) ?? { state: "idle", done: 0, total: 0, workers: 0, busy: 0 };
+    const action = key === "get" ? get.textContent : byHand;
+    return updateRow(node, { ...step, action }, () => buildStep(key, step, get, byHand));
+  });
+}
+
+function buildStep(key, { state, done, total, workers, busy }, get, byHand) {
+  const [name, what] = STEPS[key];
+  const go = key === "get" ? get : element("button", {
+    type: "button", textContent: state === "running" ? "Working…" : done ? "Run again" : "Run",
+    ariaLabel: `Run ${name}`, disabled: !total || state === "running" || byHand,
+    onclick: () => act(() => api(`${PIPELINE}/steps/${key}`, { method: "POST" })),
+  });
+  const item = element("li", { className: "pipe-step" }, [
+    element("span", { className: "pipe-dot", ariaHidden: "true" }),
+    element("strong", { textContent: name }), element("small", { textContent: what }),
+    element("span", { className: "pipe-count" }, [total ? `${done} of ${total}` : "", ...(workers ? [team({ workers, busy })] : [])]),
+    element("progress", { max: Math.max(1, total), value: done, ariaLabel: `${name}: ${done} of ${total}` }), go,
+  ]);
+  item.dataset.state = state;
+  return item;
 }
 
 function drawRun(event) {
-  const fresh = !run || run.name !== event.name || run.songs.length !== event.songs.length;
   const wrote = JSON.stringify(run?.written) !== JSON.stringify(event.written);
   run = event;
   songs = new Map(event.songs.map((song) => [song.key, song]));
@@ -129,9 +143,7 @@ function drawRun(event) {
     part("made-title").textContent = `${event.written.path.split("/").pop()} is ready for rekordbox. How to import it`;
     part("written-run").replaceChildren(...written(event.written, event.written.file));
   }
-  if (fresh) part("songs").classList.add("arriving");
-  part("songs").replaceChildren(...event.songs.map(row));
-  setTimeout(() => part("songs").classList.remove("arriving"), 900);
+  syncRows(part("songs"), event.songs, (song) => song.key, songRow);
   drawSteps();
   drawMissing();
   learn();
@@ -234,8 +246,8 @@ function learn() {
 
 async function load() {
   const { tracks, spotify, rekordbox } = await api("/api/audio");
-  const first = !library.length;
   library = tracks;
+  byId = new Map(tracks.map((track) => [track.id, track]));
   part("problem").hidden = rekordbox.connected;
   part("problem").textContent = rekordbox.connected ? "" : `${rekordbox.problem} Open Studio on the computer where you use rekordbox.`;
   if (!form.elements.playlist.options.length) {
@@ -252,7 +264,8 @@ async function load() {
   }
   for (const item of part("songs").children) {
     const song = songs.get(item.dataset.song);
-    if (first || (song.track && item.querySelector(".track-play").disabled)) item.replaceWith(row(song));
+    if (!song.track) continue;
+    item.querySelector(".track-play").disabled = !byId.get(song.track)?.available;
   }
   drawExport().catch(() => {});
 }
