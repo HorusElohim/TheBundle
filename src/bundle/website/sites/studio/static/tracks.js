@@ -132,7 +132,7 @@ export async function audition(track, queue = [], button) {
   finally { button?.removeAttribute("aria-busy"); }
 }
 
-// One card for the library, suggestions, playlists, file choices, sets and transfer rows.
+// One card for the library, suggestions, playlists, file choices and transfer rows.
 // A tool supplies only the extra actions and status it owns.
 export function trackRow(track, { note = "", action, queue = () => [], variant = "track-row", tools = [], detail, playButton = !action } = {}) {
   const text = title(track);

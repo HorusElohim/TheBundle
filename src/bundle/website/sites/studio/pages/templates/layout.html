@@ -29,8 +29,6 @@
       <a href="/audio"{% if active == "audio" %} aria-current="page"{% endif %}>Music</a>
       <a href="/audio/export"{% if active == "export" %} aria-current="page"{% endif %}>Export</a>
       <a href="/audio/radio"{% if active == "radio" %} aria-current="page"{% endif %}>Radio</a>
-      <a href="/audio/practice"{% if active == "practice" %} aria-current="page"{% endif %}>Practice</a>
-      <a href="/audio/sets"{% if active == "sets" %} aria-current="page"{% endif %}>Sets</a>
       <a href="/devices"{% if active == "devices" %} aria-current="page"{% endif %}>Devices</a>
       <p>Manage</p>
       <a href="/jobs"{% if active == "jobs" %} aria-current="page"{% endif %}>Jobs<span class="badge" data-active-jobs hidden></span></a>
@@ -40,7 +38,7 @@
     </nav>
   </header>
   <div class="content" id="content" tabindex="-1">{% block main %}{% endblock %}</div>
-  {% if active in ("audio", "export", "radio", "practice", "sets", "devices") %}
+  {% if active in ("audio", "export", "radio", "devices") %}
   <script type="module" src="{{ url_for('static', path='audio-keys.js') }}"></script>
   {% if active != "devices" %}
   <script type="module" src="{{ url_for('static', path='playlist.js') }}"></script>
@@ -49,7 +47,7 @@
     <h2 id="selection-title">My playlist</h2>
     <p class="hint" data-selection-summary></p>
     <div class="actions">
-      <a class="button" data-practice-selection hidden>Open in Practice</a>
+      <a class="button" data-decks-selection hidden>Load on the decks</a>
       <button type="button" data-allow-spotify hidden>Allow Spotify playlists</button>
     </div>
     <form class="make" data-crate>
@@ -63,7 +61,7 @@
   </dialog>
   {% endif %}
   <nav class="tabs" aria-label="Audio">
-    {% for name, address, text in (("audio", "/audio", "Music"), ("export", "/audio/export", "Export"), ("radio", "/audio/radio", "Radio"), ("practice", "/audio/practice", "Practice"), ("sets", "/audio/sets", "Sets")) %}
+    {% for name, address, text in (("audio", "/audio", "Music"), ("export", "/audio/export", "Export"), ("radio", "/audio/radio", "Radio")) %}
     <a href="{{ address }}"{% if active == name %} aria-current="page"{% endif %}>{{ text }}</a>
     {% endfor %}
   </nav>

@@ -210,14 +210,14 @@ def test_the_library_is_read_from_a_copy_and_an_encrypted_name_is_not_shown(tmp_
         SPOTIFY_ID,
     )
     assert ENCRYPTED not in answer.text and str(tmp_path) not in answer.text
-    assert page.status_code == 200 and 'href="/audio/practice"' in page.text
+    assert page.status_code == 200 and "data-booth" in page.text
     assert {file: (file.read_bytes(), file.stat().st_mtime_ns) for file in library.glob("master.db*")} == before
 
 
 def test_without_rekordbox_the_section_says_so_and_still_opens(tmp_path):
     with studio(tmp_path) as app:
         found = app.get("/api/audio").json()
-        assert app.get("/audio").status_code == app.get("/audio/practice").status_code == 200
+        assert app.get("/audio").status_code == 200
     assert found["rekordbox"] == {"connected": False, "problem": "No rekordbox library on this computer."}
     assert found["tracks"] == []
 
@@ -338,17 +338,12 @@ def test_an_edit_is_cut_on_the_beats_that_are_heard_and_joins_the_library(tmp_pa
     assert (tmp_path / "kicks & co.wav").read_bytes() == original
 
 
-def test_a_recorded_set_is_judged_step_by_step_and_offers_a_track_in_between(tmp_path, library):
+def test_what_follows_a_track_blends_in_tempo_and_key_and_the_last_play_comes_from_rekordbox(tmp_path, library):
     with studio(tmp_path) as app:
-        (listed,) = app.get("/api/audio/sets").json()
-        steps = app.get("/api/audio/sets/h").json()["transitions"]
         follows = app.get("/api/audio/tracks/kicks").json()["matches"]
-        missing = app.get("/api/audio/sets/nope")
-    assert listed["tracks"] == 5 and listed["verdicts"] == ["smooth", "tempo", "skipped", "both"]
-    assert [step["tempo_pct"] for step in steps[:2]] == [-3.23, -8.15]
-    assert steps[1]["bridge"] == "bridge"  # 129 BPM in a neighbouring key: within the fader's reach of both sides
+        played = {track["id"]: track["played_at"] for track in app.get("/api/audio").json()["tracks"]}
     assert follows[0]["track"]["id"] == "stream" and follows[0]["tempo_pct"] == 0.0  # 60 BPM is 120 in half time
-    assert missing.status_code == 404
+    assert played["far"] == "2026-12-27T22:10:00" and played["bridge"] is None
 
 
 def check(gap_ms: float, drift_ms_per_min: float, **more) -> Check:
@@ -1225,9 +1220,9 @@ def test_audio_shortcuts_switch_views_and_leave_typing_alone(audio_page):
     assert page.locator("[data-find]").input_value() == "f2?"
 
 
-def test_practice_shortcuts_play_a_deck_without_rewriting_idle_controls(audio_page):
+def test_deck_shortcuts_play_a_deck_without_rewriting_idle_controls(audio_page):
     page, url = audio_page
-    page.goto(f"{url}/audio/practice?deck1=kicks")
+    page.goto(f"{url}/audio?deck1=kicks")
     deck = page.locator('[data-deck="1"]')
     deck.locator(".deck-head strong").filter(has_text="Kicks & co").wait_for()
     second = page.locator('[data-deck="2"] .play').element_handle()
@@ -1270,15 +1265,48 @@ def test_audio_refresh_preserves_matching_rows_and_layout(audio_page):
     page.locator("[data-empty]").wait_for()
 
 
-def test_sets_switch_steps_from_the_keyboard(audio_page):
+def test_songs_load_on_the_decks_from_the_library_and_one_thing_plays_at_a_time(audio_page):
     page, url = audio_page
-    page.goto(f"{url}/audio/sets")
-    steps = page.locator(".set-step")
-    steps.first.wait_for()
-    page.keyboard.press("ArrowDown")
-    assert steps.nth(1).get_attribute("aria-current") == "step"
-    page.keyboard.press("ArrowUp")
-    assert steps.first.get_attribute("aria-current") == "step"
+    page.goto(f"{url}/audio")
+    kicks = page.locator("[data-tracks] [data-id=kicks]")
+    kicks.locator(".track-play").click()
+    page.locator(".dock-play.on").wait_for()
+    kicks.get_by_role("button", name="Load Kicks & co on deck 2").click()
+    deck = page.locator('[data-deck="2"]')
+    deck.locator(".deck-head strong").filter(has_text="Kicks & co").wait_for()
+    deck.locator(".play").click()
+    deck.locator(".play.on").wait_for()
+    page.locator(".dock-play:not(.on)").wait_for()  # the deck stops the player
+    page.locator(".dock-play").click()
+    deck.locator(".play:not(.on)").wait_for()  # and the player stops the deck
+    assert page.locator("[data-tracks] [data-id=cued] .to-deck").count() == 0  # its drive is not here
+    page.keyboard.press("d")
+    page.locator("[data-booth]").wait_for(state="hidden")
+    page.keyboard.press("d")
+    page.reload()
+    page.locator("[data-booth]").wait_for()  # as the owner left it
+    page.locator("[data-sort]").select_option("played_at")
+    assert page.locator("[data-tracks] > li").first.get_attribute("data-id") == "stream"
+    assert "Last played" in kicks.locator(".track-note").text_content()  # off screen, it has no inner text
+
+
+def test_the_controller_browses_the_library_and_loads_the_song_it_is_on(audio_page):
+    page, url = audio_page
+    page.add_init_script(
+        """
+        const port = { name: "DDJ-FLX4", state: "connected", send() {} };
+        window.turn = (...bytes) => port.onmidimessage({ data: bytes });
+        navigator.permissions.query = async () => ({ state: "granted" });
+        navigator.requestMIDIAccess = async () => ({ inputs: new Map([["in", port]]), outputs: new Map([["out", port]]) });
+        """
+    )
+    page.goto(f"{url}/audio")
+    page.locator("[data-booth] [data-controller]").filter(has_text="FLX4").wait_for()  # a controller opens the decks
+    page.locator("[data-tracks] [data-id=kicks]").wait_for()
+    page.evaluate("turn(0xB6, 0x40, 1)")  # BROWSE, one step: the first song a deck can play
+    page.locator("[data-tracks] [data-id=kicks].chosen").wait_for()
+    page.evaluate("turn(0x96, 0x47, 127)")  # LOAD on deck 2
+    page.locator('[data-deck="2"] .deck-head strong').filter(has_text="Kicks & co").wait_for()
 
 
 def test_audio_shortcuts_offer_focus_mode_without_native_fullscreen(audio_page):
@@ -1322,13 +1350,13 @@ def test_track_card_highlights_picks_and_keeps_actions_while_names_load(audio_pa
     page.locator(".copy-notice").filter(has_text="Restart Studio").wait_for()
 
 
-def test_shared_playlist_across_music_sets_and_radio_saves_once(audio_page, spotify):
+def test_shared_playlist_across_music_and_radio_saves_once(audio_page, spotify):
     page, url = audio_page
     page.goto(f"{url}/audio")
     page.locator("[data-tracks] [data-id=kicks] .pick").click()
     page.locator("[data-tracks] [data-id=stream] .pick").click()
-    page.goto(f"{url}/audio/sets")
-    row = page.locator(".set-step[data-id=kicks]").first
+    page.reload()
+    row = page.locator("[data-tracks] [data-id=kicks]")
     assert row.locator(".pick").get_attribute("aria-pressed") == "true"
     row.locator(".flash").wait_for()
     other = page.context.new_page()
@@ -1357,10 +1385,8 @@ def test_shared_playlist_across_music_sets_and_radio_saves_once(audio_page, spot
     page.locator("[data-from-selection]").click()
     page.locator("#song-playlist .track-card").first.wait_for()
     assert page.locator("[data-picked] li").count() == 2
-    page.goto(f"{url}/audio/practice")
-    page.locator("[data-crate] .track-card .flash").first.wait_for()
     page.locator("[data-open-crate]").click()
-    page.locator("[data-practice-selection]").click()
+    page.locator("[data-decks-selection]").click()
     page.locator('[data-deck="1"] .deck-head strong').filter(has_text="Kicks & co").wait_for()
 
 

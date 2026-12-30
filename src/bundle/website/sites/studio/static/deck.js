@@ -2,6 +2,7 @@
 // compared to the millisecond. A deck's position is in seconds of its sound file; the grid is moved to where it is heard.
 
 import { EFFECTS, LENGTHS, Unit, hall } from "./effects.js";
+import { hush } from "./player.js";
 import { deckUrl, waveOf } from "./tracks.js";
 import { api } from "./ui.js";
 
@@ -162,6 +163,7 @@ export class Deck {
 
   play() {
     if (!this.buffer || this.playing) return;
+    hush();
     const { context } = this.booth;
     const from = this.position >= this.buffer.duration - 0.01 ? 0 : this.position;
     this.source = new AudioBufferSourceNode(context, { buffer: this.buffer, playbackRate: this.speed });

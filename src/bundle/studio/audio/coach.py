@@ -17,44 +17,27 @@
 # specific language governing permissions and limitations
 # under the License.
 
-"""What a DJ friend would say about the library: where the cues go, what mixes next, how last night's set moved."""
+"""What a DJ friend would say about the library: where the cues go, what mixes next, how well two decks are held together."""
 
 from __future__ import annotations
 
-import itertools
 from collections.abc import Iterable
-from datetime import datetime
-from typing import Literal
 
 from bundle.core.data import Data, Field
 
 from .keys import Relation, relation, tempo_shift
-from .model import Analysis, Cue, Phrase, RecordedSet, Track
+from .model import Analysis, Cue, Phrase, Track
 
 EASY_TEMPO = 6.0  # percent: the tempo fader's usual range, and about where a changed tempo starts to be heard
 BLEND_BEATS = 64  # the least a mix out leaves to blend in: 16 bars, more than many an outro
-SKIP_S = 40.0  # a track followed by another this soon was tried, not played
 _KEY_COST: dict[Relation, float] = {"same": 0, "relative": 0.5, "neighbour": 0.7, "unknown": 3, "clash": 6}
 MIX_IN, DROP, BREAK, DROP_2, MIX_OUT = "#28E214", "#E62828", "#305AFF", "#E0641B", "#B432FF"
-
-Verdict = Literal["smooth", "tempo", "key", "both", "unknown", "skipped"]
 
 
 class Match(Data):
     track: str
     tempo_pct: float
     relation: Relation
-
-
-class Transition(Data):
-    origin: str
-    target: str
-    at: datetime
-    played_s: float  # how long the origin had been the latest track
-    tempo_pct: float | None
-    relation: Relation
-    verdict: Verdict
-    bridge: str | None = None  # a track of the library that would sit well between the two
 
 
 def suggest_cues(analysis: Analysis) -> list[Cue]:
@@ -103,51 +86,6 @@ def matches(playing: Track, tracks: Iterable[Track], limit: int = 12) -> list[Ma
     found = [cost for other in tracks if other.id != playing.id and (cost := _cost(playing, other)) is not None]
     blends = [cost for cost in found if cost[1].relation in ("same", "relative", "neighbour")]
     return [match for _, match in sorted(blends, key=lambda cost: cost[0])[:limit]]
-
-
-def _bridge(origin: Track, target: Track, tracks: Iterable[Track]) -> str | None:
-    """The library's track that blends with both sides, if there is one."""
-    best: tuple[float, str] | None = None
-    for middle in tracks:
-        if middle.id in (origin.id, target.id):
-            continue
-        into, out = _cost(origin, middle), _cost(middle, target)
-        if into is None or out is None or "clash" in (into[1].relation, out[1].relation):
-            continue
-        if "unknown" not in (into[1].relation, out[1].relation) and (best is None or into[0] + out[0] < best[0]):
-            best = (into[0] + out[0], middle.id)
-    return best[1] if best else None
-
-
-def review(recorded: RecordedSet, tracks: dict[str, Track]) -> list[Transition]:
-    """Each step of the set from one track to the next, judged on tempo and key alone: the mix itself is not recorded."""
-    transitions = []
-    for play, following in itertools.pairwise(recorded.plays):
-        origin, target = tracks[play.track], tracks[following.track]
-        shift, related = tempo_shift(origin.bpm or 0, target.bpm or 0), relation(origin.camelot, target.camelot)
-        played = (following.at - play.at).total_seconds()
-        jump, clash = shift is not None and abs(shift) > EASY_TEMPO, related == "clash"
-        verdict: Verdict
-        if played < SKIP_S or origin.id == target.id:
-            verdict = "skipped"
-        elif jump or clash:
-            verdict = "both" if jump and clash else "tempo" if jump else "key"
-        else:
-            verdict = "unknown" if shift is None or related == "unknown" else "smooth"
-        rough = verdict in ("tempo", "key", "both")
-        transitions.append(
-            Transition(
-                origin=origin.id,
-                target=target.id,
-                at=following.at,
-                played_s=played,
-                tempo_pct=shift,
-                relation=related,
-                verdict=verdict,
-                bridge=_bridge(origin, target, tracks.values()) if rough else None,
-            )
-        )
-    return transitions
 
 
 # Practice: how well two decks were held together

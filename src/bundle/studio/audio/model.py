@@ -72,6 +72,7 @@ class Track(Data):
     duration_s: float = 0
     source: Source = "file"
     plays: int = 0
+    played_at: datetime | None = None  # last loaded in rekordbox, by its history
     cues: list[Cue] = Field(default_factory=list)
     spotify_id: str | None = None
     # Kept on this host, never sent to a page:
@@ -97,19 +98,6 @@ class Track(Data):
         return self.path.parts[2] if self.path and on_drive and not self.available else None
 
 
-class Play(Data):
-    track: str
-    at: datetime
-
-
-class RecordedSet(Data):
-    """One rekordbox history: the tracks in the order they were played."""
-
-    id: str
-    name: str
-    plays: list[Play]
-
-
 class Playlist(Data):
     """A playlist of rekordbox's, with its tracks in order."""
 
@@ -120,5 +108,4 @@ class Playlist(Data):
 
 class Collection(Data):
     tracks: dict[str, Track] = Field(default_factory=dict)
-    sets: list[RecordedSet] = Field(default_factory=list)  # newest first
     playlists: list[Playlist] = Field(default_factory=list)

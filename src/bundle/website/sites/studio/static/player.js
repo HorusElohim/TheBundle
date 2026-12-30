@@ -28,6 +28,13 @@ function close() {
   dock = track = null;
 }
 
+// The decks start: a file pauses, and Spotify's player closes, because no page can pause it.
+export function hush() {
+  if (audio) audio.pause();
+  else if (dock) stop();
+}
+const speak = () => document.dispatchEvent(new Event("listening"));
+
 export function stop() {
   close();
   sessionStorage.removeItem(PLAYING);
@@ -61,7 +68,7 @@ function sound(at, paused) {
   };
   wave.onresize = draw;
   player.currentTime = at;
-  player.addEventListener("play", () => { toggle.classList.add("on"); draw(); });
+  player.addEventListener("play", () => { speak(); toggle.classList.add("on"); draw(); });
   player.addEventListener("pause", () => toggle.classList.remove("on"));
   player.addEventListener("seeked", draw);
   player.addEventListener("ended", () => skip(1));
@@ -80,6 +87,7 @@ function sound(at, paused) {
 }
 
 function spotify() {
+  speak();
   const frame = element("iframe", { title: `${title(track)} on Spotify`, src: `https://open.spotify.com/embed/track/${encodeURIComponent(track.spotify_id)}?theme=0`, allow: "autoplay; encrypted-media; clipboard-write; fullscreen" });
   const login = element("a", { href: "https://open.spotify.com", target: "_blank", rel: "noopener", textContent: "log in to Spotify in this browser" });
   return { lead: [], toggle: [], main: [frame, element("p", { className: "hint" }, ["Press play in Spotify's player. Only 30 seconds? Then ", login, " and reload."])] };
@@ -104,5 +112,5 @@ export function play(song, songs = [], { at = 0, paused = false } = {}) {
 addEventListener("pagehide", keep);
 addEventListener("DOMContentLoaded", () => {
   const kept = JSON.parse(sessionStorage.getItem(PLAYING) ?? "null");
-  if (kept && !document.querySelector("[data-practice]")) play(kept.track, kept.queue, kept); // two decks are music enough
+  if (kept) play(kept.track, kept.queue, kept);
 });

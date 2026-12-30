@@ -17,7 +17,7 @@
 # specific language governing permissions and limitations
 # under the License.
 
-"""Studio's audio section: the owner's DJ library, its preparation, set reviews, beat-grid edits and practice."""
+"""Studio's audio section: the owner's DJ library, its preparation, beat-grid edits and practice."""
 
 from .library import AudioError, AudioService
 from .model import Analysis, Cue, Phrase, Track

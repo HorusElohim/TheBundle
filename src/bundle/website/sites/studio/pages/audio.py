@@ -17,7 +17,7 @@
 # specific language governing permissions and limitations
 # under the License.
 
-"""The audio section: the DJ library, a track's page, the recorded sets, the practice decks, and their API.
+"""The audio section: the DJ library with two practice decks, a track's page, export, radio, and their API.
 
 A request names a track by its id in the library; the file it stands for is never taken from, or told to, a page.
 """
@@ -149,16 +149,6 @@ def render(request: Request, template: str, active: str, **context: str) -> HTML
 @page.router.get("/audio", response_class=HTMLResponse)
 async def music_page(request: Request) -> HTMLResponse:
     return render(request, "audio.html", "audio", spotify_address=callback_address(request))
-
-
-@page.router.get("/audio/sets", response_class=HTMLResponse)
-async def sets_page(request: Request) -> HTMLResponse:
-    return render(request, "sets.html", "sets")
-
-
-@page.router.get("/audio/practice", response_class=HTMLResponse)
-async def practice_page(request: Request) -> HTMLResponse:
-    return render(request, "practice.html", "practice")
 
 
 @page.router.get("/audio/radio", response_class=HTMLResponse)
@@ -470,16 +460,6 @@ async def file_songs(service: Service, body: Annotated[list[Filed], Body(max_len
 async def choose_style(service: Service, track_id: str, body: StyleRequest):
     await service.choose_style(track_id, body.style)
     return await service.styles()
-
-
-@page.router.get("/api/audio/sets", dependencies=guarded)
-async def recorded_sets(service: Service):
-    return await service.sets()
-
-
-@page.router.get("/api/audio/sets/{set_id}", dependencies=guarded)
-async def recorded_set(service: Service, set_id: str):
-    return await service.recorded_set(set_id)
 
 
 @page.router.get("/api/audio/pair", dependencies=guarded)

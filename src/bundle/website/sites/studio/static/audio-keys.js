@@ -77,7 +77,7 @@ if (page.querySelector('input[type="search"], textarea[name="links"]')) shortcut
   }
 });
 for (const [i, button] of page.querySelectorAll(".stations [data-mode]").entries()) shortcut(String(i + 1), button.textContent, () => button.click());
-if (!page.matches("[data-practice], [data-track], [data-device], [data-devices]")) {
+if (!page.matches("[data-track], [data-device], [data-devices]")) {
   shortcut(" ", "Play or pause local audio", () => document.querySelector(".dock-play")?.click());
   shortcut("[", "Previous song in player", () => document.querySelector(".dock-skip.previous")?.click());
   shortcut("]", "Next song in player", () => document.querySelector(".dock-skip:not(.previous)")?.click());

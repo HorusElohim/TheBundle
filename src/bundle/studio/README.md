@@ -19,7 +19,7 @@ and this host's telemetry), **Portalis** (`/portalis`: receive files from other 
 [Portalis](#portalis)), **Montage** (`/montage`: make a montage from a Portalis share link; each link is a project
 whose page goes step by step, Files, Scenes, Best moments, Edit, Video), **Storyboards** (`/storyboards`),
 **Workflows** (`/workflows`: ComfyUI's library with a run page per workflow, or the curated paid Higgsfield models),
-**Music**, **Practice** and **Sets** (`/audio`: the DJ library, see [Audio](#audio)), **Devices** (`/devices`),
+**Music** (`/audio`: the DJ library and its decks, see [Audio](#audio)), **Devices** (`/devices`),
 **Jobs** (`/jobs`: every job by day, live, by state and type, with a project's file analyses folded into one entry; each
 opens its page with the result, and the approval of a paid job), **Models** (`/models`: the catalog with each model's
 state, license and workflows, **Install**, and the files on disk the catalog does not know), **Budget** (`/budget`: the
@@ -612,8 +612,8 @@ iPhone or LAN reachability.
 
 Every audio page has fullscreen (`F`, with a focus-mode fallback) and a shortcut guide (`?`). Shortcuts leave
 text fields, form controls and dialogs alone. `/` focuses search or link entry, `V` switches Music layouts, and
-`Space` toggles local playback. On a track use Left/Right for five seconds and 1–8 to jump to hot cues. In Practice
-use A/L to play the decks and Q/P for their cue buttons. In Sets, Up/Down selects a transition.
+`Space` toggles local playback. On a track use Left/Right for five seconds and 1–8 to jump to hot cues. On Music,
+`D` shows or hides the decks, A/L play them and Q/P are their cue buttons.
 
 Radio keeps three views mounted: `1` Artist map, `2` Style tree, `3` Song mix. `/audio/styles` opens the second
 view. Selecting a branch with tracks offers a station seeded with up to eight of its songs. Starting that mix uses
@@ -623,7 +623,7 @@ the existing similar-song lookup. Song Mix colours tracks by Camelot key, or by 
 link with the lightning button, and uses `+` / `✓` to keep or remove a pick. The name and up to 100 track references
 and display details live in this browser’s local storage for this Studio origin. Shuffle and Clear mix change the
 suggestions, not the playlist. Add all keeps a batch in order. Mix from playlist uses up to eight picks. Only Create
-playlist writes to Spotify or exports XML. Open in Practice uses up to two playable local files.
+playlist writes to Spotify or exports XML. Load on the decks uses up to two playable local files.
 
 A missing drive is labelled on the card. The search icon checks for the original or a matching local file on demand,
 then asks Spotify for a match by title and artist. Spotify opens its own player, subject to account and catalogue
@@ -636,13 +636,18 @@ this computer or of an HTTPS site. FFmpeg decodes and writes sound.
 - **Music** (`/audio`): the library, by title, tempo (`128`) or Camelot key (`8A`). *Prepare cues* sets hot cues in every
   track that has none, from rekordbox's phrases: mix in, drop, break, second drop, and a mix out that leaves 16 bars.
   Choosing a Spotify playlist checks the local library and `New songs` without starting an export. *Open New songs* and
-  *Check again* pick up audio you own. *Open in Practice* loads the first two distinct playable songs, and *Hot cues for
+  *Check again* pick up audio you own. *Load on the decks* takes the first two distinct playable songs, and *Hot cues for
   rekordbox* preselects the playlist on Export. Check the XML file name and choose *Start* with *Automatic* on, then import
   the playlist from rekordbox xml in rekordbox. Spotify supplies the list, not the audio.
   Its *Export* leads to the page below, which writes an XML library, `rekordbox.xml` or another name the owner gives, which they import in
   rekordbox. It holds the playlists they choose (`exports.py`): all music with cues, those made in Studio, rekordbox's
   own, and folders of five songs or more. Each song goes with its cues, style and notes; a style only guessed from its
   artist stays out. Spotify's songs do too, because rekordbox takes files only.
+  **Decks** opens two of them above the library, played from the screen or a controller, without sync. *1* and *2* beside a
+  song on this computer load it, as do the controller's BROWSE and LOAD. Echo, reverb, roll, gate and flanger follow each
+  deck's beat; the FLX4's BEAT FX, SMART CFX and PAD FX play them. *Check my mix* compares the beats for 10 seconds and
+  says what to correct; every check is kept. A deck stops the player and the player stops the decks; closed, the decks are
+  silent. *Last played* sorts by rekordbox's history, which records what was loaded and when, not how it was mixed.
 - **Export** (`/audio/export`) takes songs to rekordbox in five steps: *Get*, *Files*, *Beat*, *Cues*, *rekordbox*. *Get*
   takes one link or many to videos the owner may download, at any time, also pasted or dropped anywhere on the page, and
   writes MP4 (H.264, up to 1080p) and MP3, named and with their cover, to `YouTube` in the music folder. A list can also
@@ -651,11 +656,6 @@ this computer or of an HTTPS site. FFmpeg decodes and writes sound.
   off the owner runs the steps. *Export other music* writes any other playlists.
 - **A track** (`/audio/tracks/{id}`): its waveform in rekordbox's colours, its hot cues, what mixes after it, and *Make an
   edit*: parts left out or repeated, cut on the beat into a new AIFF with its own grid, phrases and cues.
-- **Sets** (`/audio/sets`): rekordbox's histories, each step judged on tempo (within 6%) and key, with a track of the
-  library that would have joined two that did not fit. The mix itself is not recorded, so nothing is said about it.
-- **Practice** (`/audio/practice`): two decks in the browser, played from the screen or a controller, without sync.
-  Echo, reverb, roll, gate and flanger follow each deck's beat; the FLX4's BEAT FX, SMART CFX and PAD FX play them.
-  *Check my mix* compares the beats for 10 seconds and says what to correct; every check is kept.
 - **Devices** (`/devices`): a controller drawn live from what it sends, its lights, and a training to find each control.
 
 What it stands on:
@@ -666,7 +666,7 @@ What it stands on:
   imports; it carries the track's own details, cues and tempo so an import does not blank them.
 - **A song rekordbox has not analysed** still plays. `grid.py` finds its tempo, beats and waveform, one song after the
   other in the background, or at once when a deck loads it. It is an estimate without key or phrases, its bars are not
-  compared in Practice, and it never goes back to rekordbox, whose own analysis takes over as soon as there is one.
+  compared on the decks, and it never goes back to rekordbox, whose own analysis takes over as soon as there is one.
 - **Heard time is not grid time.** rekordbox counts an MP3 from its first frame and a decoder from its first sound, up to
   some 25 ms apart, depending on the encoder. `waves.align` measures it per file from the attacks on the beats; decks and
   edits use the measured offset.
@@ -691,7 +691,7 @@ What it stands on:
   title, the releases it is on (Discogs), its sound, what its artist usually makes. A folder that names a family only is
   refined by the others. What is left gets the usual style of the owner's songs at its tempo, drawn as the guess it is.
 - **Listening** (`player.js`): one bar for all audio pages. The list a song was started from is its queue, and both follow
-  the owner from page to page, except to Practice, whose decks are music enough. It plays the file, or Spotify's own player
+  the owner from page to page. It plays the file, or Spotify's own player
   in a frame: the audio pages allow that one address in their policy, and none of Spotify's code runs in Studio.
 - **The way to rekordbox** (`pipeline.py`) keeps one list, takes new links while it works, goes on after a restart, and tells the pages every change over
   `/ws/pipeline` as `RunEvent`, `SongEvent` or `StepEvent`. `matching.py` finds a song's file by title, artist and remix, and

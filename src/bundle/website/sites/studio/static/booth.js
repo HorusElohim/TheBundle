@@ -1,12 +1,11 @@
-import { shortcut } from "./audio-keys.js";
-import { syncRows, updateRow } from "./rows.js";
-// The Practice page: two decks played from the screen or the controller, and a coach that measures how well they are held
-// together. There is no sync: matching by hand is the exercise.
+// The decks on the Music page: two of them, played from the screen or the controller, and a coach that measures how well
+// they are held together. There is no sync: matching by hand is the exercise.
 
+import { shortcut } from "./audio-keys.js";
 import { Booth, compare } from "./deck.js";
 import { EFFECTS, PAD_EFFECTS, lengthName } from "./effects.js";
 import { allowed, connect } from "./midi.js";
-import { youtubeLink, bpm, cover, finder, forPractice, keyChip, signed, time, title, trackRow } from "./tracks.js";
+import { youtubeLink, bpm, cover, forPractice, keyChip, signed, time, title } from "./tracks.js";
 import { api, element, plural, status } from "./ui.js";
 import { Wave, cueColor } from "./wave.js";
 
@@ -14,6 +13,7 @@ const VIEW_S = 8;
 const CHECK_S = 10;
 const PADS = "ABCDEFGH";
 const JUMPS = [-1, 1, -2, 2, -4, 4, -8, 8]; // the BEAT JUMP pads, as in rekordbox
+const OPEN = "studio-decks";
 const SILENT = "Click anywhere on this page once to turn the sound on.";
 const HOT_CUE = 0;
 const PAD_FX = [1, 5];
@@ -22,17 +22,31 @@ const BEAT_LOOP = 6;
 const LOOPS = [1 / 4, 1 / 2, 1, 2, 4, 8, 16, 32]; // the BEAT LOOP pads
 const CHANNEL = [["trim", "Trim"], ["high", "High"], ["mid", "Mid"], ["low", "Low"], ["filter", "Filter"], ["volume", "Volume"]];
 
-const page = document.querySelector("[data-practice]");
+const page = document.querySelector("[data-booth]");
+const opener = document.querySelector("[data-decks]");
 const part = (name) => page.querySelector(`[data-${name}]`);
 const booth = new Booth();
-let library = [];
-let crate = [];
-let chosen = 0; // the crate's row the controller's BROWSE knob is on
+// What the page lists, and the song the controller's BROWSE knob is on. The page says how to bring its row into view.
+export const crate = { songs: [], chosen: null, reveal: () => {} };
 let controller;
 let checking;
 const inputs = new Map(); // "low_1": its range input, moved by the controller too
 
 const say = (text, failed = false) => status(part("notice"), text, failed);
+
+// Closed, the decks are silent: a sound needs its controls in sight.
+function show(open) {
+  if (open === !page.hidden) return;
+  page.hidden = !open;
+  opener.setAttribute("aria-expanded", String(open));
+  cancelAnimationFrame(next);
+  if (open) draw();
+  else for (const deck of booth.decks) deck.pause();
+}
+function choose(open) {
+  localStorage.setItem(OPEN, open ? "open" : "closed");
+  show(open);
+}
 
 // The decks and the mixer on screen
 
@@ -71,7 +85,7 @@ const panels = booth.decks.map((deck) => {
   cue.addEventListener("keyup", () => deck.cueUp());
   const leftDeck = deck.number === 1;
   shortcut(leftDeck ? "a" : "l", `Deck ${deck.number} · play or pause`, () => press(deck));
-  shortcut(leftDeck ? "q" : "p", `Deck ${deck.number} · cue (hold to listen)`, () => act(() => deck.cueDown()), () => deck.cueUp());
+  shortcut(leftDeck ? "q" : "p", `Deck ${deck.number} · cue (hold to listen)`, () => { show(true); act(() => deck.cueDown()); }, () => deck.cueUp());
   play.title = leftDeck ? "Play / pause (A)" : "Play / pause (L)";
   cue.title = leftDeck ? "Cue (Q)" : "Cue (P)";
   const pads = element("div", { className: "deck-pads" });
@@ -94,8 +108,9 @@ function act(work) {
 
 // PLAY on an empty deck says what is missing.
 function press(deck) {
+  show(true);
   if (deck.buffer) act(() => deck.toggle());
-  else say(crate.length ? `Deck ${deck.number} is empty. Load a track on it from the list below.` : "No track is on this computer right now. Plug in the drive that holds your music and reload.", true);
+  else say(crate.songs.some(forPractice) ? `Deck ${deck.number} is empty. Press ${deck.number} beside a song below to load it.` : "No song in this list is on this computer right now. Plug in the drive that holds your music, or choose another list.", true);
 }
 
 function drawPads({ deck, pads }) {
@@ -148,7 +163,7 @@ function effect(change) {
   controller?.light("smart_cfx", booth.smart);
 }
 
-part("mixer").append(element("div", { className: "effects" }, [
+part("effects").append(
   element("div", { className: "block-head" }, [element("h2", { textContent: "Effects" }), effects.smart]),
   effects.names,
   element("div", { className: "fx-row" }, [
@@ -157,7 +172,7 @@ part("mixer").append(element("div", { className: "effects" }, [
     element("label", {}, ["Depth", range("fx_depth", "Effect depth", 0.5, (depth) => booth.setEffect({ depth }))]),
   ]),
   element("div", { className: "fx-row" }, [effects.decks, effects.on]),
-]));
+);
 effect(() => {});
 for (const deck of booth.decks) part("mixer").querySelectorAll(".strip-channel button")[deck.number - 1].dataset.phones = deck.number;
 inputs.set("phones_mix", { input: {}, onInput: (value) => booth.mixPhones(value) });
@@ -185,27 +200,27 @@ async function load(deck, track) {
   } catch (error) { say(error.message, true); }
 }
 
-function drawCrate() {
-  crate = library.filter(forPractice).filter(finder(part("search").value));
-  chosen = Math.min(chosen, Math.max(0, crate.length - 1));
-  part("crate-empty").hidden = crate.length > 0;
-  syncRows(part("crate"), crate.slice(0, 200), (track) => track.id, (item, song, index) => {
-    const row = updateRow(item, song, crateRow);
-    row.classList.toggle("chosen", index === chosen && Boolean(controller));
-    return row;
-  });
-}
-
-function crateRow(track) {
-  const row = trackRow(track, { action: () => load(booth.decks.find((deck) => !deck.track) ?? booth.decks.find((deck) => !deck.playing) ?? booth.decks[1], track) });
-  row.append(element("span", { className: "to-deck" }, booth.decks.map((deck) => element("button", { type: "button", textContent: String(deck.number), ariaLabel: `Load ${title(track)} on deck ${deck.number}`, onclick: () => load(deck, track) }))));
-  return row;
-}
-
 function browse(steps) {
-  chosen = Math.min(Math.max(0, chosen + steps), Math.min(crate.length, 200) - 1);
-  [...part("crate").children].forEach((row, index) => row.classList.toggle("chosen", index === chosen));
-  part("crate").children[chosen]?.scrollIntoView({ block: "nearest" });
+  const songs = crate.songs.filter(forPractice);
+  const at = songs.findIndex((song) => song.id === crate.chosen?.id);
+  crate.chosen = songs[Math.min(Math.max(0, at < 0 ? 0 : at + steps), songs.length - 1)] ?? null;
+  if (crate.chosen) crate.reveal(crate.chosen);
+}
+
+// One button per deck beside each song that is on this computer.
+export function deckButtons(track) {
+  if (!forPractice(track)) return [];
+  return [element("span", { className: "to-deck" }, booth.decks.map((deck) => {
+    const label = `Load ${title(track)} on deck ${deck.number}`;
+    return element("button", { type: "button", textContent: String(deck.number), title: label, ariaLabel: label, onclick: () => loadDecks({ [deck.number]: track }) });
+  }))];
+}
+
+// Load songs by deck number and bring the decks into view.
+export function loadDecks(songs) {
+  choose(true);
+  page.scrollIntoView({ block: "start", behavior: "smooth" });
+  for (const deck of booth.decks) if (songs[deck.number]) load(deck, songs[deck.number]);
 }
 
 async function pair() {
@@ -218,8 +233,10 @@ function text(node, value) {
   if (node.textContent !== value) node.textContent = value;
 }
 
+// While the decks are open, each frame asks for the next.
 for (const panel of panels) panel.wave.onresize = () => { panel.position = null; };
 let frame = 0;
+let next;
 function draw() {
   frame += 1;
   for (const panel of panels) {
@@ -252,7 +269,7 @@ function draw() {
     part("phase").dataset.state = Math.abs(phaseMs) < 10 ? "tight" : Math.abs(phaseMs) < 30 ? "near" : "off";
     text(part("phase-text"), `Deck ${incoming.number}: ${Math.abs(phaseMs) < 10 ? "on the beat" : `${Math.abs(phaseMs).toFixed(0)} ms ${phaseMs > 0 ? "ahead" : "behind"}`}, tempo ${signed(tempoPct, 2)}%, ${!barKnown ? "count the bars by ear" : beatOffset ? `bar off by ${plural(beatOffset, "beat")}` : "bars together"}`);
   } else text(part("phase-text"), "Play both decks to compare them");
-  requestAnimationFrame(draw);
+  next = requestAnimationFrame(draw);
 }
 
 // The check
@@ -341,7 +358,7 @@ function control({ detail }) {
   if (id === "browse" && role === "step") { browse(delta); return; }
   if (id.startsWith("fx_") || id === "smart_cfx") { beatEffect(detail); return; }
   const deck = booth.decks[number - 1];
-  if (!deck) { if (on && !shift) say(`${label} is not used in Practice yet.`); return; }
+  if (!deck) { if (on && !shift) say(`${label} is not used by the decks yet.`); return; }
   const action = id.slice(0, id.lastIndexOf("_"));
   if (action === "jog" && delta) { deck.jog(role === "search" ? delta * 8 : delta); return; }
   if (action === "cue" && !shift) { act(() => (on ? deck.cueDown() : deck.cueUp())); return; }
@@ -356,7 +373,8 @@ function control({ detail }) {
   else if (action === "cue") deck.seek(0);
   else if (action === "loop_4") deck.toggleLoop();
   else if (action === "phones" && !shift) phones(deck);
-  else if (action === "load" && !shift && crate[chosen]) load(deck, crate[chosen]);
+  else if (action === "load" && !shift && crate.chosen) load(deck, crate.chosen);
+  else if (action === "load" && !shift) say("Turn BROWSE to choose a song, then load it.");
   else if (action === "sync" && shift) panels[number - 1].reach.click();
   else if (action === "sync") say("Sync does nothing here: matching by hand is the exercise.");
   else if (action.startsWith("pad") && role === "pad") {
@@ -365,7 +383,7 @@ function control({ detail }) {
     if (mode === HOT_CUE && cue) act(() => deck.jumpTo(cue));
     if (mode === BEAT_JUMP) deck.jumpBeats(JUMPS[index]);
     if (mode === BEAT_LOOP) deck.toggleLoop(LOOPS[index]);
-  } else if (role === "press" && !action.startsWith("mode")) say(`${label} is not used in Practice yet.`);
+  } else if (role === "press" && !action.startsWith("mode")) say(`${label} is not used by the decks yet.`);
   if (!booth.running) say(SILENT);
 }
 
@@ -378,7 +396,7 @@ async function look() {
       say(found ? "" : "No known controller found. Plug it in over USB; it connects by itself.");
       if (found && !listening.has(found)) { listening.add(found); found.addEventListener("control", control); }
       for (const panel of panels) if (panel.deck.track) drawPads(panel);
-      drawCrate();
+      if (found && !localStorage.getItem(OPEN)) show(true);
     });
     part("connect").hidden = true;
   } catch (error) { say(error.message, true); }
@@ -387,7 +405,10 @@ async function look() {
 part("connect").addEventListener("click", look);
 part("pair").addEventListener("click", () => act(pair));
 part("check").addEventListener("click", check);
-part("search").addEventListener("input", drawCrate);
+opener.addEventListener("click", () => choose(page.hidden));
+shortcut("d", "Show or hide the decks", () => choose(page.hidden));
+// One thing plays at a time: a song in the player stops the decks, and a deck stops the player (`Deck.play`).
+document.addEventListener("listening", () => { for (const deck of booth.decks) deck.pause(); });
 part("help").addEventListener("click", ({ target }) => {
   if (!target.value) return;
   page.classList.toggle("ears", target.value === "ears");
@@ -396,19 +417,6 @@ part("help").addEventListener("click", ({ target }) => {
 document.addEventListener("pointerdown", () => booth.wake().then(() => { if (part("notice").textContent === SILENT) say(""); }).catch(() => {}), { once: true });
 window.addEventListener("pagehide", () => controller?.dark());
 
-// Tempos that Studio is still finding arrive while the page is open.
-async function readLibrary() {
-  const { tracks, listening: waiting } = await api("/api/audio");
-  library = tracks;
-  drawCrate();
-  if (waiting) setTimeout(() => readLibrary().catch(() => {}), 5000);
-}
-await readLibrary();
-draw();
 history();
+if (localStorage.getItem(OPEN) === "open") show(true);
 if (await allowed()) look();
-const wanted = new URLSearchParams(location.search);
-for (const deck of booth.decks) {
-  const track = library.find((candidate) => candidate.id === wanted.get(`deck${deck.number}`));
-  if (track) load(deck, track);
-}

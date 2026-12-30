@@ -5,12 +5,42 @@
 {% endblock %}
 {% block title %}Music · TheBundle Studio{% endblock %}
 {% block main %}
-  <main class="page" data-music>
+  <main class="page wide" data-music>
     <div class="page-head">
       <div><h1>Music</h1><p class="sub" data-summary></p></div>
-      <div class="actions"><button type="button" data-prep hidden></button><a class="button primary" href="/audio/export">Export</a><button type="button" data-spotify>Connect Spotify</button></div>
+      <div class="actions"><button type="button" data-decks aria-expanded="false" aria-controls="decks">Decks</button><button type="button" data-prep hidden></button><a class="button primary" href="/audio/export">Export</a><button type="button" data-spotify>Connect Spotify</button></div>
     </div>
     <p class="error" data-problem hidden></p>
+
+    <section class="block decks" id="decks" data-booth aria-labelledby="decks-title" hidden>
+      <div class="block-head">
+        <h2 id="decks-title">Decks</h2>
+        <div class="actions"><span class="chip" data-controller data-state="">No controller</span><button type="button" data-connect>Connect controller</button><button type="button" data-pair>Pick two tracks for me</button></div>
+      </div>
+      <p class="notice" data-notice role="status"></p>
+      <div class="stage" data-stage>
+        <canvas class="wave" data-wave="1" aria-hidden="true"></canvas>
+        <div class="phase" data-phase><span class="phase-needle" data-needle></span><span class="phase-text" data-phase-text>Play both decks to compare them</span></div>
+        <canvas class="wave" data-wave="2" aria-hidden="true"></canvas>
+      </div>
+      <div class="booth">
+        <section class="deck" data-deck="1" aria-label="Deck 1"></section>
+        <section class="mixer" data-mixer aria-label="Mixer"></section>
+        <section class="deck" data-deck="2" aria-label="Deck 2"></section>
+      </div>
+      <div class="desk">
+        <section class="card effects" data-effects aria-label="Effects"></section>
+        <section class="card coach" aria-labelledby="coach-title">
+          <div class="coach-ask">
+            <h2 id="coach-title">How is the mix?</h2>
+            <div class="segments" role="group" aria-label="Help" data-help><button type="button" value="eyes" aria-pressed="true">With helpers</button><button type="button" value="ears" aria-pressed="false">By ear only</button></div>
+            <button type="button" class="primary" data-check disabled>Check my mix</button>
+          </div>
+          <div data-result aria-live="polite"><p class="hint">There is no sync button: match the beat by hand, then check. Studio listens for 10 seconds.</p></div>
+          <div data-history></div>
+        </section>
+      </div>
+    </section>
 
     <section class="block" aria-label="Tracks">
       <div class="toolbar sticky">
@@ -23,13 +53,13 @@
           <button type="button" value="edit" aria-pressed="false">My edits</button>
         </div>
         <label class="inline" data-playlist-field hidden>Spotify playlist <select data-playlist></select></label>
-        <label class="inline">Sort <select data-sort><option value="plays">Most played</option><option value="title">Title</option><option value="bpm">Tempo</option><option value="key">Key</option></select></label>
+        <label class="inline">Sort <select data-sort><option value="plays">Most played</option><option value="played_at">Last played</option><option value="title">Title</option><option value="bpm">Tempo</option><option value="key">Key</option></select></label>
         <div class="segments" role="group" aria-label="View" data-layout><button type="button" value="list" aria-pressed="true">List</button><button type="button" value="covers" aria-pressed="false">Covers</button></div>
       </div>
       <p class="status" data-playlist-status role="status"></p>
       <div class="actions" data-recover hidden>
         <a class="button primary" data-cue-export>Hot cues for rekordbox</a>
-        <a class="button" data-practise hidden>Open in Practice</a>
+        <button type="button" data-practise hidden>Load on the decks</button>
         <button type="button" data-add-playlist>Add all to playlist</button>
         <button type="button" data-folder>Open New songs</button>
         <button type="button" data-recheck>Check again</button>

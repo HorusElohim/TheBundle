@@ -107,9 +107,9 @@ async function open() {
   wave.columns = columns;
   show(detail);
   page.querySelector(".page-head .actions").prepend(youtubeLink(track));
-  const practise = part("practise");
-  practise.href = `/audio/practice?deck1=${encodeURIComponent(track.id)}`;
-  practise.hidden = !track.available;
+  const toDeck = part("to-deck");
+  toDeck.href = `/audio?deck1=${encodeURIComponent(track.id)}`;
+  toDeck.hidden = !track.available;
   if (track.source === "spotify") {
     part("play").disabled = false;
     part("play").addEventListener("click", () => playInDock(track));

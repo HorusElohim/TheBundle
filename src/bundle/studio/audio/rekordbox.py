@@ -39,7 +39,7 @@ from urllib.parse import quote
 from bundle.core import logger
 
 from .keys import camelot
-from .model import Analysis, Collection, Cue, Phrase, Play, Playlist, RecordedSet, Track
+from .model import Analysis, Collection, Cue, Phrase, Playlist, Track
 
 log = logger.get_logger(__name__)
 
@@ -120,7 +120,7 @@ def _track(row: Any, cues: list[Cue], share: Path) -> Track:
 
 
 def read_collection(folder: Path) -> Collection:
-    """Every track and recorded set of the rekordbox library in `folder`, read from a copy that is gone afterwards."""
+    """Every track and playlist of the rekordbox library in `folder`, read from a copy that is gone afterwards."""
     if not (folder / "master.db").is_file():
         raise RekordboxUnavailable("No rekordbox library on this computer.")
     try:
@@ -166,20 +166,17 @@ def _collection(database: Any, share: Path) -> Collection:
     for row in _kept(database.get_content()):
         track = _track(row, sorted(cues.get(str(row.ID), []), key=lambda cue: cue.t), share)
         tracks[track.id] = track
-    sets = []
     for history in _kept(database.get_history()):
-        songs = sorted(_kept(history.Songs), key=lambda song: song.TrackNo or 0)
-        plays = [Play(track=str(song.ContentID), at=song.created_at) for song in songs if str(song.ContentID) in tracks]
-        if plays:
-            sets.append(RecordedSet(id=str(history.ID), name=history.Name, plays=plays))
+        for song in _kept(history.Songs):
+            if (track := tracks.get(str(song.ContentID))) and (track.played_at is None or song.created_at > track.played_at):
+                track.played_at = song.created_at
     playlists = []
     for playlist in _kept(database.get_playlist()):
         songs = sorted(_kept(playlist.Songs), key=lambda song: song.TrackNo or 0)
         kept = list(dict.fromkeys(str(song.ContentID) for song in songs if str(song.ContentID) in tracks))
         if kept:  # folders and rekordbox's intelligent playlists list none
             playlists.append(Playlist(id=str(playlist.ID), name=playlist.Name, tracks=kept))
-    newest = sorted(sets, key=lambda recorded: recorded.plays[0].at, reverse=True)
-    return Collection(tracks=tracks, sets=newest, playlists=playlists)
+    return Collection(tracks=tracks, playlists=playlists)
 
 
 # rekordbox's analysis files, which stay on this computer even while the drive holding the music is unplugged

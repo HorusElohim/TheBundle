@@ -927,37 +927,7 @@ class AudioService:
         names = (f"{stem}.aiff" if n == 1 else f"{stem} {n}.aiff" for n in range(1, 10_000))
         return next(folder / name for name in names if not (folder / name).exists())
 
-    # Sets and practice
-
-    async def sets(self) -> list[dict[str, Any]]:
-        collection = await self.collection()
-        tracks = await self.tracks()
-        return [
-            {
-                "id": recorded.id,
-                "name": recorded.name,
-                "at": recorded.plays[0].at.isoformat(),
-                "tracks": len(recorded.plays),
-                "verdicts": [transition.verdict for transition in coach.review(recorded, tracks)],
-            }
-            for recorded in collection.sets
-        ]
-
-    async def recorded_set(self, set_id: str) -> dict[str, Any]:
-        collection = await self.collection()
-        if (recorded := next((found for found in collection.sets if found.id == set_id), None)) is None:
-            raise AudioNotFound(f"No recorded set {set_id}.")
-        tracks = await self.tracks()
-        transitions = await asyncio.to_thread(coach.review, recorded, tracks)
-        used = {play.track for play in recorded.plays} | {step.bridge for step in transitions if step.bridge}
-        return {
-            "id": recorded.id,
-            "name": recorded.name,
-            "at": recorded.plays[0].at.isoformat(),
-            "plays": [play.model_dump(mode="json") for play in recorded.plays],
-            "transitions": [step.model_dump(mode="json") for step in transitions],
-            "tracks": {track_id: self.view(tracks[track_id]) for track_id in used},
-        }
+    # Practice
 
     async def pair(self) -> list[dict[str, Any]]:
         """Two tracks on this computer to beatmatch: steady, and a tempo apart that the fader can close."""

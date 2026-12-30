@@ -1,10 +1,12 @@
-// The Music page: the library, what still needs cues, the way back to rekordbox, and Spotify's names.
+// The Music page: the library, the decks its songs load on, what still needs cues, the way back to rekordbox, and
+// Spotify's names.
 
 import { shortcut } from "./audio-keys.js";
+import { crate, deckButtons, loadDecks } from "./booth.js";
 import { syncRows, updateRow } from "./rows.js";
 import { forgetSpotify, keep } from "./selection.js";
 import { finder, forPractice, keyOf, title, trackRow } from "./tracks.js";
-import { api, element, plural, status } from "./ui.js";
+import { api, day, element, plural, status } from "./ui.js";
 
 const PAGE = 60;
 const AHEAD = 1200; // pixels below the screen kept filled
@@ -17,6 +19,7 @@ let filter = "all";
 let playlist = null; // the open Spotify playlist's tracks, in its order
 let waits = 0;
 let listening;
+let wanted = new URLSearchParams(location.search); // songs another page asked to load, by deck
 
 const FILTERS = {
   all: () => true,
@@ -28,12 +31,14 @@ const FILTERS = {
 const wheel = (track) => (track.camelot ? parseInt(track.camelot, 10) * 2 + track.camelot.endsWith("B") : 99);
 const SORTS = {
   plays: (a, b) => b.plays - a.plays || title(a).localeCompare(title(b)),
+  played_at: (a, b) => (b.played_at ?? "").localeCompare(a.played_at ?? "") || SORTS.plays(a, b),
   title: (a, b) => title(a).localeCompare(title(b)),
   bpm: (a, b) => (a.bpm ?? 999) - (b.bpm ?? 999),
   key: (a, b) => wheel(a) - wheel(b) || (a.bpm ?? 0) - (b.bpm ?? 0),
 };
 
 const note = (track) => {
+  if (!playlist && part("sort").value === "played_at" && track.played_at) return `Last played: ${day(track.played_at)}`;
   if (track.local?.drive) return `Plug in ${track.local.drive}`;
   if (track.source === "spotify" && playlist) return "No local file";
   if (track.source === "spotify") return track.id ? "" : "Not in rekordbox yet";
@@ -46,29 +51,46 @@ function draw() {
   const found = (playlist ?? tracks).filter(FILTERS[filter]).filter(finder(part("search").value));
   if (!playlist) found.sort(SORTS[part("sort").value]);
   part("sort").disabled = Boolean(playlist);
-  list = found;
+  list = crate.songs = found;
   part("empty").hidden = found.length > 0 || playlist?.length === 0;
   const count = Math.max(PAGE, part("tracks").childElementCount);
-  syncRows(part("tracks"), list.slice(0, count), rowKey, (row, track) => updateRow(row, track, musicRow));
+  syncRows(part("tracks"), list.slice(0, count), rowKey, (row, track) => drawRow(row, track));
   fill();
 }
 
 // A playlist can include the same recording twice.
 const rowKey = (track, index) => playlist ? `${index}:${keyOf(track)}` : keyOf(track);
 function musicRow(track) {
-  return trackRow(track, { note: note(track), queue: () => list });
+  const row = trackRow(track, { note: note(track), queue: () => list, tools: deckButtons(track) });
+  row.classList.toggle("chosen", Boolean(crate.chosen) && track.id === crate.chosen.id);
+  return row;
 }
+// The note depends on the sort too, so it is part of what decides whether a row is drawn again.
+const drawRow = (row, track) => updateRow(row, { ...track, note: note(track) }, () => musicRow(track));
+
+// The controller's BROWSE knob: rows are made as they are needed, so make them as far as the chosen song.
+crate.reveal = (song) => {
+  const index = list.findIndex((track) => track.id === song.id);
+  while (part("tracks").childElementCount <= index) append();
+  [...part("tracks").children].forEach((row, at) => row.classList.toggle("chosen", at === index));
+  part("tracks").children[index]?.scrollIntoView({ block: "center" });
+};
 
 function fill() {
   const count = part("tracks").childElementCount;
   if (count >= list.length || part("more").getBoundingClientRect().top >= innerHeight + AHEAD) return;
+  append();
+  requestAnimationFrame(fill);
+}
+
+function append() {
+  const count = part("tracks").childElementCount;
   const batch = list.slice(count, count + PAGE).map((track, offset) => {
-    const row = updateRow(null, track, musicRow);
+    const row = drawRow(null, track);
     row.dataset.key = rowKey(track, count + offset);
     return row;
   });
   part("tracks").append(...batch);
-  requestAnimationFrame(fill);
 }
 
 new IntersectionObserver(([end]) => { if (end.isIntersecting) fill(); }, { rootMargin: `${AHEAD}px` }).observe(part("more"));
@@ -102,7 +124,7 @@ function drawSpotify({ connected, problem, client_id: clientId, reads_playlists:
   part("allow").textContent = allowed ? "Allow new playlists" : "Allow playlists";
   part("spotify-title").textContent = connected ? "Spotify is connected" : "Connect your Spotify";
   const state = allowed === undefined ? "Studio was updated after it started. Restart it to see your playlists."
-    : allowed ? "Choose a playlist. Studio looks for your own files for Practice and rekordbox hot cues."
+    : allowed ? "Choose a playlist. Studio looks for your own files for the decks and rekordbox hot cues."
       : "Your tracks have their names. One more click lets Studio read your playlists and Liked Songs, and make new ones from your shared playlist.";
   part("spotify-text").textContent = connected ? state
     : `Bring in your playlists and Liked Songs, and the artists of the ${plural(own.length, "Spotify track")} you use in rekordbox. You do this once.`;
@@ -139,9 +161,9 @@ async function openPlaylist() {
     part("recover").hidden = !playlist.length;
     part("folder").hidden = !missing;
     part("cue-export").href = `/audio/export?playlist=${encodeURIComponent(value)}`;
-    const pair = [...new Set(ready.filter(forPractice).map((track) => track.id))].slice(0, 2);
-    part("practise").hidden = !pair.length;
-    part("practise").href = `/audio/practice?${new URLSearchParams(pair.map((id, i) => [`deck${i + 1}`, id]))}`;
+    const [first, second] = new Map(ready.filter(forPractice).map((track) => [track.id, track])).values();
+    part("practise").hidden = !first;
+    part("practise").onclick = () => loadDecks({ 1: first, 2: second });
     draw();
     await load(); // Keep All my music and its counts in step with newly indexed files.
   } catch (error) {
@@ -160,6 +182,9 @@ async function load() {
   drawPrep(library);
   drawSpotify(library.spotify);
   draw();
+  const [first, second] = ["deck1", "deck2"].map((name) => tracks.find((track) => track.id === wanted.get(name)));
+  wanted = new URLSearchParams();
+  if (first || second) loadDecks({ 1: first, 2: second });
 }
 
 async function run(button, work) {
