@@ -25,7 +25,7 @@ A request names a track by its id in the library; the file it stands for is neve
 from typing import Annotated
 
 import httpx
-from fastapi import BackgroundTasks, Body, Depends, Query, Request
+from fastapi import BackgroundTasks, Body, Depends, Query, Request, WebSocket
 from fastapi import Path as PathParam
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
 from starlette.requests import HTTPConnection
@@ -35,14 +35,16 @@ from bundle.studio.audio import AudioError, AudioService, Cue
 from bundle.studio.audio.coach import Check
 from bundle.studio.audio.discogs import Filed
 from bundle.studio.audio.downloads import MOST, videos
-from bundle.studio.audio.exports import FILE, PREPARED
-from bundle.studio.audio.library import Chosen, Seed
+from bundle.studio.audio.exports import FILE, PREPARED, file_name
+from bundle.studio.audio.library import AudioConflict, Chosen, Seed
+from bundle.studio.audio.pipeline import Item, Step
 from bundle.studio.audio.spotify import Page, SpotifyError
 from bundle.studio.audio.waves import Block
 from bundle.website.core.security import SELF_ONLY_CSP
 from bundle.website.core.templating import PageModule, base_context
 
-from .origin import refuse_cross_site
+from .origin import refuse_cross_site, same_origin
+from .stream import stream
 
 # Spotify's own player sits in the page as a frame; none of its code runs in Studio.
 PREFIX = "/audio"
@@ -104,6 +106,24 @@ class DownloadRequest(Data):
     sound: bool = True  # the sound as MP3
 
 
+class ListRequest(Data):
+    """The songs to take to rekordbox: a Spotify playlist, or links to videos the owner may download."""
+
+    playlist: str | None = Field(default=None, max_length=80)
+    links: str = Field(default="", max_length=10_000)
+    name: str = Field(min_length=1, max_length=100)
+    file: str = Field(default=FILE, max_length=100)
+    auto: bool = True
+
+
+class AutoRequest(Data):
+    auto: bool
+
+
+class FileRequest(Data):
+    track: str | None = Field(max_length=80)  # None: the one found is not it
+
+
 class SpotifyRequest(Data):
     client_id: str = Field(default="", max_length=64)  # empty: the one already known
     page: Page = "/audio"
@@ -144,6 +164,11 @@ async def radio_page(request: Request) -> HTMLResponse:
 @page.router.get("/audio/styles", response_class=HTMLResponse)
 async def styles_page(request: Request) -> HTMLResponse:
     return render(request, "styles.html", "styles")
+
+
+@page.router.get("/audio/export", response_class=HTMLResponse)
+async def export_page(request: Request) -> HTMLResponse:
+    return render(request, "export.html", "export")
 
 
 @page.router.get("/audio/tracks/{track_id}", response_class=HTMLResponse)
@@ -279,6 +304,70 @@ async def make_crate(service: Service, body: CrateRequest):
     return await service.make_crate(body.name, body.about, body.songs, body.file)
 
 
+def linked(text: str) -> list[str]:
+    """The videos linked in a text, or why there are none."""
+    if not (found := videos(text)):
+        raise AudioError("There is no link to a YouTube video in this. Open a video and copy its address.")
+    if len(found) > MOST:
+        raise AudioError(f"These are {len(found)} videos. Take at most {MOST} at once.")
+    return found
+
+
+@page.router.websocket("/ws/pipeline")
+async def pipeline_events(websocket: WebSocket) -> None:
+    """The whole list when a page connects, then each song and step as it changes."""
+    if not same_origin(websocket):
+        await websocket.close(code=1008)
+        return
+    pipeline = audio(websocket).pipeline
+    pipeline.resume()
+    async with pipeline.watch() as watcher:
+        await websocket.accept()
+        await stream(websocket, watcher, lambda event: event.model_dump_json())
+
+
+@page.router.post("/api/audio/pipeline", status_code=202, dependencies=guarded)
+async def start_pipeline(service: Service, body: ListRequest) -> None:
+    if not file_name(body.file):
+        raise AudioError("Give the file a name with letters or numbers.")
+    if body.playlist is not None:
+        songs = await service.playlist(body.playlist)
+        shared = ("title", "artist", "duration_s", "spotify_id")
+        items = [Item(key=song["spotify_id"], **{name: song[name] or "" for name in shared}) for song in songs]
+        items = list({item.key: item for item in items}.values())
+    else:
+        items = [Item(key=video, title="", video=video) for video in linked(body.links)]
+    if not items:
+        raise AudioError("This playlist is empty.")
+    await service.pipeline.start("links" if body.playlist is None else "spotify", body.name, body.file, body.auto, items)
+
+
+@page.router.put("/api/audio/pipeline/auto", status_code=204, dependencies=guarded)
+async def set_auto(service: Service, body: AutoRequest) -> None:
+    await service.pipeline.set_auto(body.auto)
+
+
+@page.router.post("/api/audio/pipeline/steps/{step}", status_code=202, dependencies=guarded)
+async def run_step(service: Service, step: Step) -> None:
+    if not await service.pipeline.do(step):
+        raise AudioConflict("Another step is still running.")
+
+
+@page.router.put("/api/audio/pipeline/songs/{key}", status_code=204, dependencies=guarded)
+async def choose_file(service: Service, key: str, body: FileRequest) -> None:
+    if body.track is not None and (await service.track(body.track)).source == "spotify":
+        raise AudioError("Choose a file, not a Spotify song.")
+    if not await service.pipeline.choose(key, body.track):
+        raise AudioError("This song is not in the list.")
+
+
+@page.router.post("/api/audio/folder", status_code=204, dependencies=guarded)
+async def open_folder(service: Service) -> None:
+    """Show the folder for new songs in the Finder."""
+    if not await service.show_folder():
+        raise AudioError(f"Put the files into {service.added.folder}.")
+
+
 @page.router.get("/api/audio/downloads", dependencies=guarded)
 async def downloads(service: Service):
     return service.downloads.view()
@@ -287,10 +376,7 @@ async def downloads(service: Service):
 @page.router.post("/api/audio/downloads", status_code=202, dependencies=guarded)
 async def download(service: Service, body: DownloadRequest):
     """Fetch the linked videos from YouTube, one after the other."""
-    if not (found := videos(body.links)):
-        raise AudioError("There is no link to a YouTube video in this. Open a video and copy its address.")
-    if len(found) > MOST:
-        raise AudioError(f"These are {len(found)} videos. Take at most {MOST} at once.")
+    found = linked(body.links)
     if not (body.video or body.sound):
         raise AudioError("Choose MP3, MP4 or both.")
     service.downloads.add(found, body.video, body.sound)
@@ -412,5 +498,5 @@ async def spotify_playlist(service: Service, playlist_id: str):
 @page.router.delete("/api/audio/spotify", dependencies=guarded)
 async def disconnect_spotify(service: Service):
     """Forget the account and all it gave."""
-    service.disconnect_spotify()
+    await service.disconnect_spotify()
     return {"connected": False}

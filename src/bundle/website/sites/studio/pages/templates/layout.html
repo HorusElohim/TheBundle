@@ -25,6 +25,7 @@
       <a href="/workflows"{% if active == "workflows" %} aria-current="page"{% endif %}>Workflows</a>
       <p>Audio</p>
       <a href="/audio"{% if active == "audio" %} aria-current="page"{% endif %}>Music</a>
+      <a href="/audio/export"{% if active == "export" %} aria-current="page"{% endif %}>Export</a>
       <a href="/audio/radio"{% if active == "radio" %} aria-current="page"{% endif %}>Radio</a>
       <a href="/audio/practice"{% if active == "practice" %} aria-current="page"{% endif %}>Practice</a>
       <a href="/audio/sets"{% if active == "sets" %} aria-current="page"{% endif %}>Sets</a>
@@ -38,9 +39,9 @@
     </nav>
   </header>
   <div class="content" id="content" tabindex="-1">{% block main %}{% endblock %}</div>
-  {% if active in ("audio", "radio", "practice", "sets", "styles", "devices") %}
+  {% if active in ("audio", "export", "radio", "practice", "sets", "styles", "devices") %}
   <nav class="tabs" aria-label="Audio">
-    {% for name, address, text in (("audio", "/audio", "Music"), ("radio", "/audio/radio", "Radio"), ("practice", "/audio/practice", "Practice"), ("sets", "/audio/sets", "Sets"), ("styles", "/audio/styles", "Styles")) %}
+    {% for name, address, text in (("audio", "/audio", "Music"), ("export", "/audio/export", "Export"), ("radio", "/audio/radio", "Radio"), ("practice", "/audio/practice", "Practice"), ("sets", "/audio/sets", "Sets"), ("styles", "/audio/styles", "Styles")) %}
     <a href="{{ address }}"{% if active == name %} aria-current="page"{% endif %}>{{ text }}</a>
     {% endfor %}
   </nav>

@@ -60,6 +60,14 @@ _PREFIX = re.compile(r"^(ERROR:\s*)?(\[[^\]]+\]\s*)?([\w-]{11}:\s*)?")
 
 State = Literal["waiting", "looking", "downloading", "converting", "done", "failed"]
 ENDED = ("done", "failed")
+SAYS = {
+    "waiting": "Waiting for its turn",
+    "looking": "Looking it up",
+    "downloading": "Downloading",
+    "converting": "Writing the file",
+    "done": "",
+    "failed": "",
+}
 
 
 class Refused(Exception):
@@ -138,6 +146,9 @@ class Downloads:
             "folder": str(self.folder),
             "shows": sys.platform == "darwin",
         }
+
+    def get(self, video: str) -> Download | None:
+        return self._all.get(video)
 
     def cover(self, video: str) -> Path:
         return self._data / f"{video}.jpg"

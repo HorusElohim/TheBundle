@@ -32,6 +32,7 @@ import random
 import re
 import sqlite3
 import statistics
+import sys
 import unicodedata
 import uuid
 from collections import Counter
@@ -46,12 +47,14 @@ import httpx
 from bundle.core import logger
 from bundle.core.data import Data, Field
 
-from ..analysis import AnalysisError
+from ..analysis import AnalysisError, run_tool
 from ..jobs import now
-from . import coach, exports, grid, keys, similar, waves
+from . import coach, exports, grid, keys, sections, similar, waves
+from .added import Added
 from .downloads import PREFIX, Downloads
 from .listenbrainz import ListenBrainz
 from .model import SONG_S, Analysis, Collection, Cue, Track
+from .pipeline import Pipeline
 from .placing import Placing
 from .radio import Map, Mix, Radio, key_of
 from .rekordbox import RekordboxUnavailable, library_xml, read_analysis, read_collection, read_wave, stamp
@@ -178,6 +181,8 @@ class AudioStore:
         "crates",
         "started",
         "downloads",
+        "added",
+        "runs",
     )
 
     def __init__(self, path: Path) -> None:
@@ -207,6 +212,8 @@ class AudioStore:
 
 
 class AudioService:
+    REFUSALS = (AudioError, AudioConflict, AudioNotFound)  # whose words are for the owner
+
     def __init__(
         self,
         rekordbox: Path,
@@ -221,7 +228,7 @@ class AudioService:
         self._store = AudioStore(data / "audio.sqlite3")
         self.placing = Placing(self._store, data, artists_url, *name_urls)
         self.radio = Radio(self._store, spotify, listenbrainz)
-        self.downloads = Downloads(self._store, data, music)
+        self.downloads, self.added = Downloads(self._store, data, music), Added(self._store, music)
         self._sheets = {sheet.track: sheet for sheet in map(CueSheet.model_validate_json, self._store.records("sheets"))}
         self._edits = {edit.id: edit for edit in map(Edit.model_validate_json, self._store.records("edits"))}
         self._crates = {crate.id: crate for crate in map(Crate.model_validate_json, self._store.records("crates"))}
@@ -233,6 +240,7 @@ class AudioService:
         self._analyses: dict[tuple[Path, int], Analysis] = {}
         self._alignments: dict[tuple[Path, int], waves.Alignment] = {}
         self._reading, self._decoding = asyncio.Lock(), asyncio.Semaphore(2)
+        self.pipeline = Pipeline(self)
 
     @classmethod
     def from_settings(cls, settings: StudioSettings) -> AudioService:
@@ -249,9 +257,19 @@ class AudioService:
             (settings.youtube_url, settings.deezer_url),
         )
 
+    def records(self, table: str) -> list[str]:
+        return self._store.records(table)
+
+    def keep_record(self, table: str, key: str, record: Data) -> None:
+        self._store.put(table, [(key, record)])
+
+    def drop_record(self, table: str, key: str) -> None:
+        self._store.drop(table, key)
+
     def close(self) -> None:
         if self._listener is not None:
             self._listener.cancel()
+        self.pipeline.close()
         self.downloads.close()
         self.placing.close()
         self.radio.close()
@@ -269,14 +287,17 @@ class AudioService:
         return self._collection
 
     async def tracks(self) -> dict[str, Track]:
-        """Every track with its name and the owner's own cues: rekordbox's, then Studio's edits and downloads."""
+        """Every track with its name and the owner's own cues: rekordbox's, then Studio's edits, downloads and the
+        songs put into its folder."""
         try:
             read = (await self.collection()).tracks
         except RekordboxUnavailable:
             read = {}
         known = {unicodedata.normalize("NFC", str(track.path)) for track in read.values() if track.path is not None}
         fetched = [
-            track for track in self.downloads.tracks() if unicodedata.normalize("NFC", str(track.path)) not in known
+            track
+            for track in [*self.downloads.tracks(), *self.added.tracks()]
+            if unicodedata.normalize("NFC", str(track.path)) not in known
         ]  # one imported in rekordbox is rekordbox's
         edits = [edit.track() for edit in self._edits.values()]
         return {track.id: self._named(track) for track in [*read.values(), *edits, *fetched]}
@@ -364,8 +385,9 @@ class AudioService:
 
         return [self.view(known.get(key) or named(key, seconds)) for key, seconds in entries]
 
-    def disconnect_spotify(self) -> None:
+    async def disconnect_spotify(self) -> None:
         """Forget the account and all it gave, and what was looked up with it."""
+        await self.pipeline.forget()
         self.spotify.disconnect()
         self.placing.forget_artists()
         self.radio.forget()
@@ -554,11 +576,24 @@ class AudioService:
         if (edit := self._edits.get(track.id)) is not None:
             return edit.analysis
         if track.analysis_file is None or not track.analysis_file.is_file():
-            return heard.analysis if (heard := self._heard.get(track.id)) is not None else Analysis()
+            return self._sectioned(track) if track.id in self._heard else Analysis()
         key = (track.analysis_file, track.analysis_file.stat().st_mtime_ns)
         if key not in self._analyses:
             self._analyses[key] = read_analysis(track)
         return self._analyses[key]
+
+    def _sectioned(self, track: Track) -> Analysis:
+        """Studio's own grid, with the sections it finds in the waveform."""
+        heard = self._heard[track.id]
+        key = (heard.path, heard.modified_ns)
+        if key not in self._analyses:
+            found = sections.phrases(self.wave(track), heard.analysis)
+            self._analyses[key] = heard.analysis.model_copy(update={"phrases": found})
+        return self._analyses[key]
+
+    def analysed(self, track: Track) -> bool:
+        """Whether rekordbox knows its beat and phrases."""
+        return _analysed(track)
 
     def wave(self, track: Track) -> bytes:
         if track.id in self._edits or (track.id in self._heard and not _analysed(track)):
@@ -670,13 +705,13 @@ class AudioService:
         self._sheets.pop(track_id, None)
 
     def _unprepared(self, tracks: dict[str, Track]) -> list[Track]:
-        """Files rekordbox analysed that nobody has set a cue in yet, here or there."""
+        """Files with a beat that nobody has set a cue in yet, here or in rekordbox."""
         return [
             track
             for track in tracks.values()
             if track.source == "file"
             and not track.cues
-            and track.analysis_file is not None
+            and (track.analysis_file is not None or track.id in self._heard)
             and track.id not in self._sheets
             and track.id not in self._phraseless
         ]
@@ -684,6 +719,14 @@ class AudioService:
     async def prepare_all(self) -> int:
         """Suggested cues for every track that has none; a track with any cue is left as it is."""
         return await self._prepare(self._unprepared(await self.tracks()))
+
+    async def prepare(self, wanted: set[str]) -> int:
+        """The same for some tracks."""
+        return await self._prepare([track for track in self._unprepared(await self.tracks()) if track.id in wanted])
+
+    def phraseless(self, track: Track) -> bool:
+        """Whether cues were looked for in it and none found."""
+        return track.id in self._phraseless
 
     async def _prepare(self, waiting: list[Track]) -> int:
         suggested = await asyncio.to_thread(lambda: [(track, coach.suggest_cues(self.analysis(track))) for track in waiting])
@@ -723,7 +766,7 @@ class AudioService:
             raise AudioNotFound("One of these playlists is gone, or holds no files. Reload the page.")
         chosen = [listed[key] for key in dict.fromkeys(playlists)]
         wanted = set(itertools.chain.from_iterable(one.tracks for one in chosen))
-        await self._prepare([track for track in self._unprepared(await self.tracks()) if track.id in wanted])
+        await self.prepare(wanted)
         tracks = [track for track in (await self.tracks()).values() if track.id in wanted]
         notes: dict[str, list[str]] = {}
         for one in chosen:
@@ -753,6 +796,19 @@ class AudioService:
             "drives": dict(Counter(track.drive for track in tracks if track.drive)),
             "playlists": [one.name for one in lists],
         }
+
+    async def show_folder(self) -> bool:
+        """Open the folder for new songs in the Finder of the computer Studio runs on."""
+        self.added.folder.mkdir(parents=True, exist_ok=True)
+        if sys.platform == "darwin":
+            await run_tool(["open", str(self.added.folder)], 10)
+        return sys.platform == "darwin"
+
+    async def export_list(self, name: str, tracks: list[str], file: str) -> dict[str, Any]:
+        """Export these tracks as the playlist `name`, which Studio keeps."""
+        self._crates[name] = Crate(id=name, songs=[Chosen(track=track) for track in tracks])
+        self._store.put("crates", [(name, self._crates[name])])
+        return {**await self.export([f"studio:{name}"], file), "file": file}
 
     @staticmethod
     def _by_place(tracks: list[Track], everything: exports.Listed) -> list[exports.Listed]:

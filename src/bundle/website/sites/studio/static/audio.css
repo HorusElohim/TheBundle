@@ -248,6 +248,62 @@ body:has(.dock) .page { padding-bottom: 8rem; }
 .download progress::-webkit-progress-bar { background: var(--edge); }
 .download progress::-webkit-progress-value { background: var(--accent); transition: width .9s linear; }
 .download progress::-moz-progress-bar { background: var(--accent); }
+/* The way to rekordbox: a list of songs, four steps, and each song on it */
+.source { display: grid; gap: 1.1rem; }
+.source .segments { justify-self: start; }
+.segments label { position: relative; display: inline-flex; align-items: center; min-height: 2.5rem; padding: 0 1rem; border-radius: var(--radius-small); color: var(--muted); cursor: pointer; }
+.segments label input { position: absolute; opacity: 0; }
+.segments label:has(:checked) { background: var(--raise); color: var(--text); }
+.segments label:has(:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
+.source-fields { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); gap: 1rem; align-items: end; }
+.source-fields label { display: grid; gap: .35rem; color: var(--muted); font-size: .92rem; }
+.source-fields label[hidden] { display: none; }
+.source-fields label:has(textarea) { grid-column: 1 / -1; }
+.source-fields :is(select, input, textarea) { width: 100%; }
+.source-go { display: flex; flex-wrap: wrap; gap: 1rem; align-items: center; justify-content: space-between; }
+.source-go .primary { min-width: 10rem; min-height: 3rem; }
+.switch { display: flex; align-items: center; gap: .8rem; cursor: pointer; }
+.switch span { display: grid; }
+.switch small { color: var(--muted); }
+.switch input { appearance: none; flex: none; position: relative; width: 2.8rem; height: 1.6rem; margin: 0; padding: 0; border: 1px solid var(--edge); border-radius: 1rem; background: var(--raise); cursor: pointer; transition: background .2s; }
+.switch input::before { content: ""; position: absolute; top: .2rem; left: .2rem; width: 1.1rem; height: 1.1rem; border-radius: 50%; background: var(--muted); transition: transform .2s; }
+.switch input:checked { border-color: var(--accent); background: var(--accent); }
+.switch input:checked::before { background: var(--on-accent); transform: translateX(1.15rem); }
+.run-head { display: flex; flex-wrap: wrap; gap: 1rem; align-items: center; justify-content: space-between; }
+.run-head h2 { min-width: 0; overflow-wrap: anywhere; }
+.pipeline { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: .8rem; margin: 0; padding: 0; list-style: none; }
+.pipe-step { position: relative; display: grid; grid-template: "dot name count" auto "what what what" 1fr / auto minmax(0, 1fr) auto; gap: .3rem .7rem; align-items: center; padding: 1rem; border: 1px solid var(--edge); border-radius: var(--radius); background: var(--panel); transition: border-color .3s; }
+.pipe-step > small { grid-area: what; align-self: start; color: var(--muted); }
+.pipe-dot { width: .8rem; height: .8rem; border: 2px solid var(--muted); border-radius: 50%; }
+.pipe-count { grid-area: count; color: var(--muted); font-size: .88rem; font-variant-numeric: tabular-nums; }
+.pipe-step progress, .pipe-step button { grid-column: 1 / -1; width: 100%; margin-top: .5rem; }
+.pipe-step[data-state="running"] { border-color: var(--accent); }
+.pipe-step[data-state="running"] .pipe-dot { border-color: var(--accent); animation: beat-dot .5s ease-in-out infinite alternate; }
+.pipe-step[data-state="done"] .pipe-dot { border-color: var(--accent); background: var(--accent); }
+.pipe-step[data-state="waiting"] .pipe-dot { border-color: var(--warn); }
+@keyframes beat-dot { to { transform: scale(1.35); } }
+.pipe-step progress, .pipe-song progress { height: .35rem; border: 0; border-radius: 1rem; overflow: hidden; background: var(--edge); accent-color: var(--accent); }
+:is(.pipe-step, .pipe-song) progress::-webkit-progress-bar { background: var(--edge); }
+:is(.pipe-step, .pipe-song) progress::-webkit-progress-value { background: var(--accent); transition: width .5s; }
+:is(.pipe-step, .pipe-song) progress::-moz-progress-bar { background: var(--accent); }
+.missing { display: flex; flex-wrap: wrap; gap: 1rem; align-items: center; justify-content: space-between; padding: 1rem 1.2rem; border: 1px solid var(--warn); border-radius: var(--radius); }
+.missing[hidden] { display: none; }
+.missing > div { flex: 1 1 22rem; }
+.missing p { margin: .2rem 0 0; color: var(--muted); }
+details.made summary { color: var(--text); font-weight: 600; cursor: pointer; }
+.pipe-songs { display: grid; margin: 0; padding: 0; list-style: none; }
+.pipe-song { display: grid; grid-template: "play art name state key bpm tools" auto "bar bar bar bar bar bar bar" auto / 2.4rem 2.8rem minmax(0, 1.3fr) minmax(0, 1fr) 3rem 3.2rem 14.5rem; gap: 0 1rem; align-items: center; min-height: 3.9rem; padding: .4rem .6rem; border-radius: var(--radius-small); }
+.pipe-song:hover { background: var(--panel); }
+.pipe-song > .track-play { grid-area: play; } .pipe-song > .art { grid-area: art; } .pipe-song > .track-name { grid-area: name; }
+.pipe-song > .key-chip { grid-area: key; } .pipe-song > .track-bpm { grid-area: bpm; } .pipe-song > progress { grid-area: bar; width: 100%; }
+.pipe-state { grid-area: state; display: grid; }
+.pipe-state small { color: var(--muted); }
+.pipe-song[data-state="cued"] .pipe-state strong { color: var(--accent); }
+.pipe-song[data-state="missing"] .pipe-state strong { color: var(--warn); }
+.pipe-song[data-state="failed"] .pipe-state strong { color: var(--bad); }
+.pipe-tools { grid-area: tools; display: flex; flex-wrap: wrap; gap: .2rem .9rem; justify-content: flex-end; font-size: .9rem; }
+.arriving .pipe-song { animation: rise-in .4s ease-out backwards; }
+.arriving .pipe-song:nth-child(2) { animation-delay: .04s; } .arriving .pipe-song:nth-child(3) { animation-delay: .08s; } .arriving .pipe-song:nth-child(n+4) { animation-delay: .12s; }
 .attention { border-color: var(--warn); color: var(--warn); }
 .big-search { min-height: 3.2rem; padding-inline: 1.1rem; font-size: 1.05rem; }
 .toolbar .big-search { flex: 1 1 100%; }
@@ -386,7 +442,12 @@ body:has(.dock) .page { padding-bottom: 8rem; }
   .booth { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .mixer { grid-column: 1 / -1; grid-row: 2; }
 }
+@media (max-width: 1200px) { .pipeline { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @media (max-width: 800px) {
+  .source-fields { grid-template-columns: minmax(0, 1fr); }
+  .source-go .primary { width: 100%; }
+  .pipe-song { grid-template: "art name key play" auto "art state bpm play" auto "tools tools tools tools" auto "bar bar bar bar" auto / 3.2rem minmax(0, 1fr) 3rem 2.75rem; gap: .1rem .8rem; padding: .6rem .2rem; }
+  .pipe-tools { justify-content: flex-start; padding-left: 4rem; }
   .set-view { grid-template-columns: minmax(0, 1fr); }
   .set-list { grid-auto-flow: column; grid-auto-columns: 12rem; overflow-x: auto; }
   .track-row { grid-template: "art name key" auto "art note bpm" auto / 3.2rem minmax(0, 1fr) 3rem; gap: .1rem .8rem; padding-inline: .2rem; min-height: 4.4rem; }
@@ -433,5 +494,5 @@ body:has(.dock) .page { padding-bottom: 8rem; }
   .set-curve text { font-size: 30px; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .dock, .sheet[open], .cluster-songs circle:not(.hub), .wires .beam, circle.now { animation: none; }
+  .dock, .sheet[open], .cluster-songs circle:not(.hub), .wires .beam, circle.now, .pipe-dot, .arriving .pipe-song { animation: none !important; }
 }

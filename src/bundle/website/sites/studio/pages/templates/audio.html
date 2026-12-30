@@ -8,7 +8,7 @@
   <main class="page" data-music>
     <div class="page-head">
       <div><h1>Music</h1><p class="sub" data-summary></p></div>
-      <div class="actions"><button type="button" data-prep hidden></button><button type="button" class="primary" data-youtube>Get from YouTube</button><button type="button" data-export hidden>Export to rekordbox</button><button type="button" data-spotify hidden></button></div>
+      <div class="actions"><button type="button" data-prep hidden></button><a class="button primary" href="/audio/export">Export</a><button type="button" data-spotify hidden></button></div>
     </div>
     <p class="error" data-problem hidden></p>
 
@@ -32,24 +32,6 @@
       <div data-more aria-hidden="true"></div>
     </section>
 
-    <dialog class="sheet" data-youtube-sheet closedby="any" aria-labelledby="youtube-title">
-      <form method="dialog"><button class="sheet-close" aria-label="Close">×</button></form>
-      <h2 id="youtube-title">Get from YouTube</h2>
-      <form class="stack" data-youtube-form>
-        <input type="text" class="big-search" name="links" required maxlength="10000" autocomplete="off" spellcheck="false" aria-label="YouTube links" placeholder="Paste a YouTube link, or several">
-        <div class="formats" role="radiogroup" aria-label="Format">
-          <label class="format"><input type="radio" name="format" value="sound" checked><strong>MP3</strong><small>The song</small></label>
-          <label class="format"><input type="radio" name="format" value="video"><strong>MP4</strong><small>The video, up to 1080p</small></label>
-          <label class="format"><input type="radio" name="format" value="both"><strong>Both</strong><small>Song and video</small></label>
-        </div>
-        <button type="submit" class="primary wide-button" data-fetch>Download</button>
-        <p class="status" data-youtube-status role="status"></p>
-      </form>
-      <ul class="downloads" data-downloads aria-label="Downloads"></ul>
-      <p class="hint" data-youtube-folder hidden>Saved in <code></code></p>
-      <p class="hint">YouTube's sound is about 128 kbps and an MP3 cannot make it better, so buy the file for songs you play out. Download only what is yours, free to use, or what you have permission for.</p>
-    </dialog>
-
     <dialog class="sheet" data-spotify-sheet closedby="any" aria-labelledby="spotify-title">
       <form method="dialog"><button class="sheet-close" aria-label="Close">×</button></form>
       <h2 id="spotify-title" data-spotify-title></h2>
@@ -72,21 +54,6 @@
       <p class="hint" data-prep-text></p>
       <div class="actions"><button type="button" data-prepare>Prepare cues</button></div>
       <p class="status" data-prep-status role="status"></p>
-    </dialog>
-
-    <dialog class="sheet" data-export-sheet closedby="any" aria-labelledby="export-title">
-      <form method="dialog"><button class="sheet-close" aria-label="Close">×</button></form>
-      <h2 id="export-title">Export to rekordbox</h2>
-      <p class="hint">Choose what goes into the file. Every song gets its cues, style and notes; songs without cues get suggested ones. Your own cues, genres and comments stay. Spotify's songs are left out: rekordbox takes files only.</p>
-      <form class="stack" data-export-form>
-        <div class="export-lists" data-lists></div>
-        <div class="inline-form">
-          <label class="wide">File name <span class="file-name"><input name="file" required maxlength="96" autocomplete="off" spellcheck="false">.xml</span></label>
-          <button type="submit" class="primary" data-write disabled>Export</button>
-        </div>
-        <p class="status" data-export-status role="status"></p>
-      </form>
-      <div class="made" data-written></div>
     </dialog>
   </main>
 {% endblock %}

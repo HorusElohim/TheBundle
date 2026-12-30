@@ -42,13 +42,14 @@ import httpx
 import numpy as np
 import pytest
 import uvicorn
+from fastapi import WebSocketDisconnect
 from fastapi.testclient import TestClient
 from starlette.applications import Starlette
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
 from bundle.studio import StudioSettings
-from bundle.studio.audio import artists, discogs, exports, listen, names, placing, similar, styles
+from bundle.studio.audio import added, artists, discogs, exports, listen, matching, names, pipeline, placing, similar, styles
 from bundle.studio.audio.coach import Check, PhaseSample, grade
 from bundle.studio.audio.listenbrainz import Neighbour
 from bundle.studio.audio.model import Track
@@ -1102,3 +1103,138 @@ def test_a_video_is_named_by_youtube_then_by_its_title_then_by_its_channel():
         names.of_video({"id": "a", "title": "Donna", "channel": "Wrong Assessment - Topic"}),
     ]
     assert found == [("Donna", "One, Two"), ("Nautilus", "Kr!z"), ("Donna", "Wrong Assessment")]
+
+
+# The way to rekordbox
+
+
+def write_song(file: Path, title: str, artist: str) -> None:
+    """96 bars at 128 BPM: hats alone, the kick from bar 16, a break without it from bar 48 to 64."""
+    beat = 60 / 128
+    t = np.arange(round(0.09 * RATE)) / RATE
+    kick, hat = 0.8 * np.sin(2 * np.pi * 55 * t) * np.exp(-t * 30), 0.15 * np.sin(2 * np.pi * 7000 * t) * np.exp(-t * 300)
+    sound = np.zeros(round((384 * beat + 1) * RATE))
+    for number in range(384):
+        at = round(number * beat * RATE)
+        sound[at : at + len(t)] += hat + (kick if 64 <= number < 192 or number >= 256 else 0)
+    raw = file.with_suffix(".raw")
+    raw.write_bytes((sound * 30000).astype("<i2").tobytes())
+    named = ["-metadata", f"title={title}", "-metadata", f"artist={artist}"]
+    read = ["ffmpeg", "-v", "error", "-f", "s16le", "-ar", str(RATE), "-ac", "1", "-i", str(raw)]
+    subprocess.run([*read, *named, "-y", str(file)], check=True)
+    raw.unlink()
+
+
+def until(socket, wanted, most: int = 400) -> tuple[dict, list[dict]]:
+    """The first event `wanted` agrees to, and all events up to it."""
+    seen = []
+    for _ in range(most):
+        seen.append(socket.receive_json())
+        if wanted(seen[-1]):
+            return seen[-1], seen
+    raise AssertionError(seen[-1])
+
+
+@needs_ffmpeg
+def test_a_playlist_waits_for_a_missing_file_and_then_goes_to_rekordbox_by_itself(tmp_path, radio, spotify, monkeypatch):
+    monkeypatch.setattr(pipeline, "WATCH_S", 0.1)
+    monkeypatch.setattr(added, "SETTLED_S", 0)
+    monkeypatch.setattr(FakeSpotify, "PLAYLIST", FakeSpotify.PLAYLIST[:2])
+    fetched = []
+    monkeypatch.setattr("bundle.youtube.ytdlp.fetch", lambda *asked, **more: fetched.append(asked))
+    folder = tmp_path / "music" / "New songs"
+    with radio() as app:
+        app.get("/api/audio")
+        with app.websocket_connect("/ws/pipeline") as socket:
+            empty = socket.receive_json()
+            asked = {"playlist": "party", "name": "Party", "file": "Friday"}
+            assert app.post("/api/audio/pipeline", json=asked).status_code == 202
+            first, _ = until(socket, lambda event: event["type"] == "run" and event["source"] and not event["busy"])
+            write_song(tmp_path / "bought.mp3", "Never Loaded (Extended Mix)", "One")
+            (tmp_path / "bought.mp3").rename(folder / "bought.mp3")  # whole at once, as a finished download comes
+            last, seen = until(socket, lambda event: event["type"] == "run" and event["written"])
+        with app.websocket_connect("/ws/pipeline") as again:
+            whole = again.receive_json()
+    assert empty["source"] is None and empty["folder"] == str(folder)
+    assert [song["state"] for song in first["songs"]] == ["missing", "missing"] and fetched == []
+    assert first["songs"][1]["stores"]["Bandcamp"].endswith("q=One+Never+loaded")
+    song = last["songs"][1]
+    assert (song["state"], round(song["bpm"]), song["rough"], song["title"]) == ("cued", 128, True, "Never loaded")
+    assert {event["type"] for event in seen} == {"run", "song", "step"} and whole["written"] == last["written"]
+    root = ET.parse(last["written"]["path"]).getroot()
+    (track,) = root.find("COLLECTION")
+    marks = {mark.get("Name"): float(mark.get("Start")) for mark in track.findall("POSITION_MARK")}
+    assert marks["Drop"] == pytest.approx(64 * 60 / 128, abs=0.1) and marks["Break"] == pytest.approx(90, abs=0.1)
+    assert marks["Drop 2"] == pytest.approx(120, abs=0.1) and last["written"]["path"].endswith("/Friday.xml")
+    assert root.find(".//NODE[@Name='Party']") is not None
+
+
+@needs_ffmpeg
+def test_links_go_the_same_way_a_step_at_a_time(tmp_path, library, youtube):
+    def ran(socket, step: str) -> dict:
+        assert app.post(f"/api/audio/pipeline/steps/{step}").status_code == 202
+        until(socket, lambda event: event["type"] == "run" and event["busy"])
+        return until(socket, lambda event: event["type"] == "run" and not event["busy"])[0]
+
+    with studio(tmp_path) as app, app.websocket_connect("/ws/pipeline") as socket:
+        ask = {"links": f"youtu.be/{VIDEO} youtu.be/bot12345678", "name": "Mine", "auto": False}
+        app.post("/api/audio/pipeline", json=ask)
+        files, seen = until(socket, lambda event: event["type"] == "run" and event["source"] and not event["busy"])
+        beat = ran(socket, "beat")
+        app.put("/api/audio/pipeline/songs/bot12345678", json={"track": "kicks"})
+        until(socket, lambda event: event["type"] == "run" and event["songs"][1]["track"] == "kicks")
+        ran(socket, "cues")
+        done = ran(socket, "rekordbox")
+        app.put("/api/audio/pipeline/songs/bot12345678", json={"track": None})
+        refused, _ = until(socket, lambda event: event["type"] == "run" and event["songs"][1]["track"] is None)
+        wrong = [
+            app.put(f"/api/audio/pipeline/songs/{VIDEO}", json={"track": "stream"}).status_code,
+            app.post("/api/audio/pipeline", json={"links": "nothing", "name": "x"}).status_code,
+            app.post("/api/audio/pipeline/steps/other").status_code,
+            app.post("/api/audio/pipeline", json=ask, headers={"Origin": "http://evil"}).status_code,
+        ]
+    assert [song["state"] for song in files["songs"]] == ["found", "failed"] and "sign-in" in files["songs"][1]["says"]
+    assert "fetching" in {event["song"]["state"] for event in seen if event["type"] == "song"}
+    assert beat["written"] is None and done["written"]["tracks"] == 2 and done["songs"][1]["state"] == "cued"
+    assert not done["songs"][1]["rough"] and refused["songs"][1]["state"] == "failed" and wrong == [422, 422, 422, 403]
+
+
+def test_the_live_connection_is_refused_to_other_sites(tmp_path, library):
+    with (
+        studio(tmp_path) as app,
+        pytest.raises(WebSocketDisconnect) as refused,
+        app.websocket_connect("/ws/pipeline", headers={"Origin": "http://evil"}) as socket,
+    ):
+        socket.receive_json()
+    assert refused.value.code == 1008
+
+
+def test_disconnecting_spotify_forgets_its_list(tmp_path, radio):
+    with radio() as app:
+        app.post("/api/audio/pipeline", json={"playlist": "party", "name": "Party", "auto": False})
+        app.delete("/api/audio/spotify")
+        with app.websocket_connect("/ws/pipeline") as socket:
+            assert socket.receive_json()["source"] is None
+
+
+def test_a_song_is_found_among_the_files_but_never_as_another_remix():
+    def file(key: str, title: str, artist: str | None, name: str = "x", here: bool = True) -> Track:
+        path = Path(__file__).parent / "none" / f"{name}.mp3" if not here else Path(__file__)
+        return Track(id=key, title=title, artist=artist, path=path if artist else Path(f"/x/{name}.mp3"), duration_s=200)
+
+    files = [
+        file("remix", "Broken (Somebody Remix)", "Evil Activities"),
+        file("other", "Broken", "Nobody"),
+        file("away", "Broken (Extended Mix)", "Evil Activities & Endymion", here=False),
+        file("here", "Broken", "Endymion"),
+        file("nameless", "", None, "01 Angerfist - Bla Bla [x]"),
+    ]
+
+    def found(title: str, artist: str) -> str | None:
+        track = matching.find(title, artist, 200, files)
+        return track.id if track else None
+
+    assert found("Broken - Original Mix", "Evil Activities, Endymion, E-Life") == "here"
+    assert found("Broken - Somebody Remix", "Evil Activities") == "remix"
+    assert found("Broken - Another Remix", "Evil Activities") is None
+    assert (found("Bla Bla", "Angerfist"), found("Bla Bla", "Miss K8")) == ("nameless", None)

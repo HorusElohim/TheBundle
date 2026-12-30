@@ -1,4 +1,4 @@
-// Getting songs and videos from YouTube on the Music page: links in, files out, with what happens to each in between.
+// Getting songs and videos from YouTube on the Export page: links in, files out, with what happens to each in between.
 
 import { play } from "./player.js";
 import { cover } from "./tracks.js";
@@ -7,7 +7,7 @@ import { api, element, plural, status } from "./ui.js";
 const FORMAT = "studio-youtube-format";
 const LINK = /(?:youtube\.com\/|youtu\.be\/)\S+/;
 const URL = "/api/audio/downloads";
-const page = document.querySelector("[data-music]");
+const page = document.querySelector("[data-export-page]");
 const part = (name) => page.querySelector(`[data-${name}]`);
 const [sheet, form, list] = [part("youtube-sheet"), part("youtube-form"), part("downloads")];
 const active = ({ state }) => state !== "done" && state !== "failed";

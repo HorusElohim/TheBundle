@@ -40,6 +40,7 @@
   --icon-sets: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 17l5-6 4 3 4-7 5 5'/%3E%3Cpath d='M4 21h16'/%3E%3C/svg%3E");
   --icon-tree: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 21v-9M12 16c-3 0-5-2-5-5M12 14c3 0 5-2 5-5M12 12V7'/%3E%3Ccircle cx='7' cy='8.500' r='2.300'/%3E%3Ccircle cx='17' cy='6.500' r='2.300'/%3E%3Ccircle cx='12' cy='4.700' r='2.300'/%3E%3C/svg%3E");
   --icon-radio: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='12' cy='12' r='2'/%3E%3Cpath d='M8 8a5.700 5.700 0 0 0 0 8M16 8a5.700 5.700 0 0 1 0 8M5 5a10 10 0 0 0 0 14M19 5a10 10 0 0 1 0 14'/%3E%3C/svg%3E");
+  --icon-export: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 6h9M4 12h6M4 18h6M14 15l3 3 4-6M17 3v6'/%3E%3C/svg%3E");
   --icon-devices: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='3' y='5' width='18' height='14' rx='2'/%3E%3Cpath d='M8 9v6M12 9v6M16 9v6M6.800 13h2.400M10.800 11h2.400M14.800 14h2.400'/%3E%3C/svg%3E");
   --icon-analysis: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='11' cy='11' r='6.500'/%3E%3Cpath d='M16 16l4.500 4.500'/%3E%3C/svg%3E");
 }
@@ -48,6 +49,7 @@
 :is(.nav, .tabs) a[href="/storyboards"] { --icon: var(--icon-storyboard); }
 :is(.nav, .tabs) a[href="/workflows"] { --icon: var(--icon-workflow); }
 :is(.nav, .tabs) a[href="/audio"] { --icon: var(--icon-audio); }
+:is(.nav, .tabs) a[href="/audio/export"] { --icon: var(--icon-export); }
 :is(.nav, .tabs) a[href="/audio/radio"] { --icon: var(--icon-radio); }
 :is(.nav, .tabs) a[href="/audio/styles"] { --icon: var(--icon-tree); }
 :is(.nav, .tabs) a[href="/audio/practice"] { --icon: var(--icon-disc); }
