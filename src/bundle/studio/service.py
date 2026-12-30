@@ -103,8 +103,8 @@ RELAYED_EVENTS = frozenset({"execution_start", "executing", "progress", "executi
 EARLY_PROMPTS, EARLY_MESSAGES = 8, 512  # relayed messages kept for prompts not taken in yet
 RECENT_FINISHED = 8  # finished prompts looked at on each queue change, for those that never showed queued
 NO_MODELS_ROOT = "Studio has no models folder configured: set BUNDLE_STUDIO_MODELS to ComfyUI's models folder."
-NO_ANALYSIS = "Media analysis is off: Montage has no receiver folder (BUNDLE_STUDIO_PORTALIS)."
-NO_RENDER = "Rendering is off: Montage has no receiver folder (BUNDLE_STUDIO_PORTALIS)."
+NO_ANALYSIS = "Media analysis is off: it needs Portalis (run `bundle install portalis`, then restart Studio)."
+NO_RENDER = "Rendering is off: it needs Portalis (run `bundle install portalis`, then restart Studio)."
 
 
 class JobError(Exception):

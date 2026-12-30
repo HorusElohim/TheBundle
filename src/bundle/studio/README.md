@@ -40,7 +40,7 @@ which every source has answered, for scripts.
 | `HF_API_KEY_ID`, `HF_API_KEY_SECRET` | none | The Higgsfield API key; without both, Higgsfield is "not configured" and its models are disabled |
 | `BUNDLE_STUDIO_MODELS` | none | ComfyUI's models folder on this host (the pod's `data/models`); without it Studio shows the catalog but cannot check or install models, and runs workflows unchecked |
 | `HF_TOKEN`, `CIVITAI_TOKEN` | none | Optional download tokens for gated or rate-limited files; each is sent only to its own host (`huggingface.co`, `civitai.com`) |
-| `BUNDLE_STUDIO_PORTALIS` | none | The Portalis receiver's private folder (created mode `0700`); without it Portalis and Montage are off. Needs the `portalis-peer` binding (see [Portalis](#portalis)) |
+| `BUNDLE_STUDIO_PORTALIS` | `<data>/portalis` once Portalis is installed | The Portalis receiver's private folder (created mode `0700`). Portalis and Montage are off until `bundle install portalis` (see [Portalis](#portalis)) |
 | `BUNDLE_STUDIO_PORTALIS_OUTPUT` | the private folder's `output/` | Where received files are saved; only this user may write there. Choose it before the first download: a collection keeps the folder it started in, and Studio offers only files in the current one |
 | `BUNDLE_STUDIO_PORTALIS_SHARE` | off | `1` lets this host share too: it then listens on its local network (ports 6881-6999, TCP and UDP) |
 | `BUNDLE_STUDIO_REKORDBOX` | `~/Library/Pioneer/rekordbox` | rekordbox's library folder, read and never written |
@@ -213,23 +213,21 @@ encrypted. The browser only shows it: the computer running Studio sends, receive
 
 Studio has no login: whoever can open it can use this page, as they can already download its results.
 
-**Installing the binding.** `portalis-peer` 0.2.0 or later is not on PyPI and is not a dependency of `thebundle`: install
-the pinned wheel into Studio's environment and check its digest first. The wheels are built from PortalisApp
-`fd4b11ed9f71c8584530380da46b44593856be70` (backend 3.1.0) as its `portalis/rust/backend/crates/python/README.md` says:
-
-| Host | Wheel | SHA-256 |
-|---|---|---|
-| Linux x86_64 | `portalis_peer-0.2.0-cp310-abi3-linux_x86_64.whl` | `3ac91533a026a58d47ccdfa61650253cc5bb4807adb2083d9e204cb63458fffa` |
-| Linux arm64 | `portalis_peer-0.2.0-cp310-abi3-linux_aarch64.whl` | `5ada83f1c54ab21a76d447d20375b101817f997d7799b7227062baad51f02ee6` |
+**Installing it.** Once, in Studio's environment; then restart Studio:
 
 ```sh
-cd ~/.local/share/thebundle-studio && sha256sum wheels/portalis_peer-0.2.0-*.whl
-uv pip install -p venv/bin/python wheels/portalis_peer-0.2.0-*.whl
+bundle install portalis
 ```
 
-Reinstalling `thebundle` keeps it. Set `BUNDLE_STUDIO_PORTALIS` (for example `%h/.local/share/thebundle-studio/portalis`)
-in the unit. The peer is one per process and per folder; never point it at the Portalis app's own folder. For
-macOS, build the wheel on the Mac from PortalisApp `develop` (that README; its macOS port is new and not yet proven). `tests/studio/test_exchange_portalis.py` runs two Studios that exchange a file, and
+It downloads the `portalis-peer` wheel for this computer (Linux x86_64 or arm64, macOS on Apple silicon) from a release
+of the private PortalisApp repository, so it needs the GitHub CLI logged in to an account that can read it. Only a file
+with the digest pinned in `bundle/install/portalis.py` is installed. Reinstalling `thebundle` keeps it. The peer is one
+per process and per folder; never point `BUNDLE_STUDIO_PORTALIS` at the Portalis app's own folder.
+
+To publish a new version: build the wheels as PortalisApp's `portalis/rust/backend/crates/python/README.md` says, attach
+them to its release `portalis-peer-v<version>`, then update the version and digests in that file.
+
+`tests/studio/test_exchange_portalis.py` runs two Studios that exchange a file, and
 `tests/studio/test_montage_portalis.py` runs Montage against real Portalis senders (the backend's `python_test_seeder`
 fixture) when `PORTALIS_TEST_SEEDER` names it.
 

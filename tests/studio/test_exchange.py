@@ -25,7 +25,7 @@ from pathlib import Path
 
 from test_montage import FRESH_LINK, LINK, ready, studio, until
 
-from bundle.studio.exchange import BINDING_PHASES, NOT_CONFIGURED, RECEIVE_ONLY
+from bundle.studio.exchange import BINDING_PHASES, NOT_INSTALLED, RECEIVE_ONLY
 from bundle.studio.jobs import Asset, Job, JobStore
 
 KEY = "a" * 40
@@ -54,8 +54,8 @@ def test_the_page_is_in_the_navigation_and_says_why_it_is_off(tmp_path):
         page, overview = app.get("/portalis"), app.get("/api/portalis").json()
         refused = app.post("/api/portalis/links", json={"link": LINK})
     assert page.status_code == 200 and 'aria-current="page">Portalis' in page.text
-    assert not overview["available"] and overview["reason"] == NOT_CONFIGURED and overview["collections"] == []
-    assert refused.status_code == 503 and refused.json()["detail"] == NOT_CONFIGURED
+    assert not overview["available"] and overview["reason"] == NOT_INSTALLED and overview["collections"] == []
+    assert refused.status_code == 503 and refused.json()["detail"] == NOT_INSTALLED
 
 
 def test_chosen_files_are_received_and_served_only_as_verified_downloads(tmp_path, receiver, caplog):

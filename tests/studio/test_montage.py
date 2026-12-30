@@ -35,7 +35,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from bundle.studio import StudioSettings
-from bundle.studio.exchange import NOT_CONFIGURED, CollectionFacts, EntryFacts
+from bundle.studio.exchange import NOT_INSTALLED, CollectionFacts, EntryFacts
 from bundle.website.core import create_app
 from bundle.website.sites.studio import site_manifest
 
@@ -240,8 +240,8 @@ def test_montage_is_in_the_navigation_and_off_without_a_receiver_folder(tmp_path
         overview = app.get("/api/montage").json()
         refused = app.post("/api/montage/links", json={"link": LINK})
     assert page.status_code == 200 and 'href="/montage"' in page.text and 'aria-current="page">Montage' in page.text
-    assert overview == {"available": False, "reason": NOT_CONFIGURED, "backend": None, "projects": []}
-    assert refused.status_code == 503 and refused.json()["detail"] == NOT_CONFIGURED
+    assert overview == {"available": False, "reason": NOT_INSTALLED, "backend": None, "projects": []}
+    assert refused.status_code == 503 and refused.json()["detail"] == NOT_INSTALLED
 
 
 def test_a_link_opens_one_project_per_collection_and_nothing_downloads_until_import(tmp_path, receiver, caplog):

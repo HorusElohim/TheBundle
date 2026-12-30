@@ -22,6 +22,7 @@
 from __future__ import annotations
 
 import asyncio
+import importlib.util
 import os
 import socket
 from collections.abc import AsyncIterator
@@ -80,6 +81,7 @@ class StudioSettings(Data):
     models_root: Path | None = None  # ComfyUI's models folder on this host (the pod's data/models)
     models_catalog: Path = CATALOG
     # The Portalis receiver's private directory (mode 0700): Montage imports shared collections into it. None: off.
+    # From the environment it defaults to `<data_dir>/portalis` once `bundle install portalis` has run.
     portalis_root: Path | None = None
     # Where received files go: a folder of the owner's choice, or the private directory's own `output`.
     portalis_output: Path | None = None
@@ -130,7 +132,10 @@ class StudioSettings(Data):
             "hf_token": os.getenv("HF_TOKEN"),
             "civitai_token": os.getenv("CIVITAI_TOKEN"),
         }
-        return cls(**{key: value for key, value in overrides.items() if value})
+        settings = cls(**{key: value for key, value in overrides.items() if value})
+        if settings.portalis_root is None and importlib.util.find_spec("portalis_peer"):
+            settings.portalis_root = settings.data_dir / "portalis"
+        return settings
 
     def snapshot(self) -> StudioSnapshot:
         """A snapshot in which nothing has been measured yet."""

@@ -68,9 +68,8 @@ POLL_S = 0.5
 LINK_LENGTH, NAME_LENGTH = 4096, 120
 SHAREABLE_JOBS = 200  # the newest jobs whose outputs the page offers
 SHAREABLE_PROVIDERS = {"comfyui", "higgsfield", "render"}  # a production's output is its render's
-NOT_CONFIGURED = "Portalis is off: set BUNDLE_STUDIO_PORTALIS to the Portalis receiver's private folder."
-NOT_INSTALLED = "The Portalis receiver (portalis-peer) is not installed in Studio's environment."
-TOO_OLD = "the installed portalis-peer is too old: Studio needs 0.2.0 or later"
+NOT_INSTALLED = "Portalis is not installed: run `bundle install portalis` in Studio's environment, then restart Studio."
+TOO_OLD = "the installed Portalis is too old: run `bundle install portalis`, then restart Studio"
 STARTING = "The Portalis receiver is starting; try again in a moment."
 RECEIVE_ONLY = "Sharing is off on this host: set BUNDLE_STUDIO_PORTALIS_SHARE=1 and restart Studio."
 NOT_READY = "This collection cannot be shared yet: its files are still being prepared, or this host has no local network."
@@ -208,7 +207,7 @@ class ExchangeService:
     ) -> None:
         self.root, self.output, self.sharing, self.jobs, self.poll_s = root, output, share, jobs, poll_s
         self.receiver: Receiver | None = None
-        self.unavailable: str | None = NOT_CONFIGURED if root is None else STARTING
+        self.unavailable: str | None = NOT_INSTALLED if root is None else STARTING
         self.opened = asyncio.Event()  # the peer is open, or could not be: `unavailable` says which
         self._handles: dict[str, int] = {}  # collection key -> its handle in this session
         self._watchers: set[asyncio.Queue[list[dict[str, Any]]]] = set()
@@ -240,7 +239,7 @@ class ExchangeService:
                 log.info("Portalis receiver %s open%s", self.receiver.version, ", sharing" if self.sharing else "")
         except ImportError:
             self.unavailable = NOT_INSTALLED
-            log.warning("Portalis is off: %s", NOT_INSTALLED)
+            log.warning(NOT_INSTALLED)
         except Exception as error:  # the binding's own refusal (a shared or public folder, a held lease)
             self.unavailable = f"The Portalis receiver did not open: {error}"
             log.warning("Portalis is off: the receiver did not open: %s", error)
