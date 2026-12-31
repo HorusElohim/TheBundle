@@ -24,10 +24,12 @@
     <form class="card get" data-get-form>
       <div><h2>Get music</h2><p class="hint">Paste links you have permission to download. Studio saves the audio as MP3.</p></div>
       <div class="get-line">
-        <textarea class="big-search" name="links" rows="1" required maxlength="10000" autocomplete="off" spellcheck="false" aria-label="YouTube links" placeholder="Paste one link or many"></textarea>
+        <textarea class="big-search" name="links" rows="1" required data-max-links="{{ max_links }}" data-text-limit="{{ link_text_limit }}" autocomplete="off" spellcheck="false" aria-label="YouTube links" placeholder="Paste one link or many"></textarea>
+        <button type="button" data-paste>Paste links</button>
         <button type="submit" class="primary" data-get>Get</button>
       </div>
       <label class="switch"><input type="checkbox" name="video" checked><span>Keep the video (MP4) too</span></label>
+      <p class="status" data-link-review role="status"></p>
       <p class="status" data-get-status role="status"></p>
     </form>
 

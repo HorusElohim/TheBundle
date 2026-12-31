@@ -1,3 +1,4 @@
+import { playlistThunder } from "./video-links.js";
 import { shortcut } from "./audio-keys.js";
 import { lastFile, written } from "./exports.js";
 import { draft, rename } from "./selection.js";
@@ -14,11 +15,14 @@ document.querySelector(".audio-tools").prepend(button);
 shortcut("m", "My playlist", open);
 let library = new Map();
 let queue = [];
+const thunder = playlistThunder(() => queue);
+part("decks-selection").after(thunder);
 let saving = false;
 
 function render() {
   const count = draft.tracks.length;
   button.textContent = `Playlist · ${count}`;
+  thunder.hidden = !count;
   form.elements.name.value = draft.name;
   part("create").disabled = saving || !count;
   part("selection-summary").textContent = count ? `${plural(count, "song")} · Saved in this browser. Use ✓ to remove.` : "Use + on any track. Your picks stay together across tools.";

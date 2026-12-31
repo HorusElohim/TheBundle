@@ -1,6 +1,7 @@
 // Song mix on Radio: search for songs, see what is like them gathered around, and make a playlist
 // of it for Spotify and rekordbox.
 
+import { playlistThunder } from "./video-links.js";
 import { layout } from "./cluster.js";
 import { draft, keep } from "./selection.js";
 import { boxOf } from "./map.js";
@@ -116,7 +117,7 @@ async function gather() {
   drawSeeds();
   if (!seeds.length) { songs = []; nodes = []; status(part("like-status"), ""); return; }
   part("like").setAttribute("aria-busy", "true");
-  part("add-mix").disabled = true;
+  part("add-mix").disabled = thunder.disabled = true;
   status(part("like-status"), "Gathering similar songs…");
   try {
     const found = await api("/api/audio/similar", { method: "POST", body: JSON.stringify({ songs: seeds.map(forServer), count: Number(part("amount").value), new: part("fresh").valueAsNumber / 100 }) });
@@ -229,12 +230,15 @@ function drawSongs() {
   part("songs").replaceChildren(...all.map(row));
   part("songs").dataset.facts = `${plural(all.length, "song")}: ${songs.filter((song) => !song.track).length} new to you, ${files} of your files`;
   part("jump").textContent = `See the ${plural(all.length, "song")}`;
-  part("add-mix").disabled = !all.length;
+  part("add-mix").disabled = thunder.disabled = !all.length;
   if (lit) light(lit);
   mark();
 }
 
-part("add-mix").onclick = () => keep(playlist().map(forPlayer));
+const playlistTracks = () => playlist().map(forPlayer);
+const thunder = playlistThunder(playlistTracks);
+part("add-mix").after(thunder);
+part("add-mix").onclick = () => keep(playlistTracks());
 part("fresh").addEventListener("change", gather);
 part("amount").addEventListener("change", gather);
 part("again").addEventListener("click", gather);

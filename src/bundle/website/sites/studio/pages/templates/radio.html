@@ -52,7 +52,7 @@
             <select data-count aria-label="Length of the playlist"><option value="15">15 songs</option><option value="30" selected>30 songs</option><option value="50">50 songs</option><option value="100">100 songs</option></select>
             <button type="button" data-shuffle>Shuffle</button><button type="button" data-clear>Start over</button>
           </div>
-          <button type="button" data-add-radio>Add all to playlist</button>
+          <div class="actions"><button type="button" data-add-radio>Add all to playlist</button></div>
           <p class="status" data-mix-status role="status"></p>
           <ol class="mix-songs" id="playlist" data-songs aria-label="Songs of the playlist"></ol>
         </div>
@@ -111,7 +111,7 @@
               <select data-amount aria-label="How many songs"><option value="15">15 songs</option><option value="30" selected>30 songs</option><option value="50">50 songs</option></select>
               <button type="button" data-again>Shuffle</button><button type="button" data-back>Clear mix</button>
             </div>
-            <button type="button" data-add-mix>Add all to playlist</button>
+            <div class="actions"><button type="button" data-add-mix>Add all to playlist</button></div>
             <ol class="mix-songs like-songs" id="song-playlist" data-songs aria-label="Songs of the playlist"></ol>
           </div>
         </aside>

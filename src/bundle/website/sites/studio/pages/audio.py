@@ -47,6 +47,7 @@ from .origin import refuse_cross_site, same_origin
 from .stream import stream
 
 # Spotify's own player sits in the page as a frame; none of its code runs in Studio.
+LINK_TEXT_LIMIT = 10_000
 PREFIX = "/audio"
 CONTENT_SECURITY_POLICY = SELF_ONLY_CSP.replace("frame-src 'self'", "frame-src 'self' https://open.spotify.com").replace(
     "img-src 'self'", "img-src 'self' https://*.spotifycdn.com https://*.scdn.co"
@@ -101,7 +102,7 @@ class ExportRequest(Data):
 
 
 class DownloadRequest(Data):
-    links: str = Field(min_length=1, max_length=10_000)  # any text with links to videos in it
+    links: str = Field(min_length=1, max_length=LINK_TEXT_LIMIT)  # any text with links to videos in it
     video: bool = True  # the picture as MP4
     sound: bool = True  # the sound as MP3
 
@@ -116,7 +117,7 @@ class ListRequest(Data):
 
 
 class GetRequest(Data):
-    links: str = Field(min_length=1, max_length=10_000)  # any text with links to videos the owner may download
+    links: str = Field(min_length=1, max_length=LINK_TEXT_LIMIT)  # any text with links to videos the owner may download
     video: bool = True  # keep the MP4 beside the MP3
     file: str = Field(default=FILE, max_length=100)  # for rekordbox, where a new list starts
 
@@ -163,7 +164,7 @@ async def styles_page(request: Request) -> HTMLResponse:
 
 @page.router.get("/audio/export", response_class=HTMLResponse)
 async def export_page(request: Request) -> HTMLResponse:
-    return render(request, "export.html", "export")
+    return render(request, "export.html", "export", max_links=str(MOST), link_text_limit=str(LINK_TEXT_LIMIT))
 
 
 @page.router.get("/audio/tracks/{track_id}", response_class=HTMLResponse)

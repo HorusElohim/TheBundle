@@ -1,5 +1,6 @@
 // The Radio page: all music as a map of artists, a playlist that grows from the ones clicked, and its way into Spotify.
 
+import { playlistThunder } from "./video-links.js";
 import { boxOf, dots, layout } from "./map.js";
 import { mark } from "./player.js";
 import { keep } from "./selection.js";
@@ -201,7 +202,7 @@ async function mix(first) {
   part("seeds").replaceChildren(...seeds.map((id) => element("li", {}, [element("button", { type: "button", textContent: `${byId.get(id).name} ×`, ariaLabel: `Take out ${byId.get(id).name}`, onclick: () => toggle(id) })])));
   if (!seeds.length) { songs = []; guests = []; part("jump").hidden = true; paint(); return; }
   paint();
-  part("add-radio").disabled = true;
+  part("add-radio").disabled = thunder.disabled = true;
   part("songs").setAttribute("aria-busy", "true");
   status(part("mix-status"), "Finding songs that fit…");
   try {
@@ -229,14 +230,17 @@ function drawSongs() {
   }));
   part("jump").hidden = !songs.length;
   part("jump").textContent = `See the ${plural(songs.length, "song")}`;
-  part("add-radio").disabled = !songs.length;
+  part("add-radio").disabled = thunder.disabled = !songs.length;
   part("songs").dataset.facts = `${plural(songs.length, "song")}, ${fresh} new to you, ${length(songs.reduce((sum, song) => sum + song.duration_s, 0))}`;
   paint();
 }
 
 const point = (id, on) => circles.querySelector(`[data-artist="${CSS.escape(id)}"]`)?.classList.toggle("pointed", on);
 
-part("add-radio").onclick = () => keep(songs.map(forPlayer), `${seeds.map((id) => byId.get(id).name).join(" + ")} radio`);
+const playlistTracks = () => songs.map(forPlayer);
+const thunder = playlistThunder(playlistTracks);
+part("add-radio").after(thunder);
+part("add-radio").onclick = () => keep(playlistTracks(), `${seeds.map((id) => byId.get(id).name).join(" + ")} radio`);
 part("shuffle").addEventListener("click", () => mix());
 part("clear").addEventListener("click", () => { seeds = []; mix(); view.fly(view.whole); });
 part("new").addEventListener("change", () => mix());

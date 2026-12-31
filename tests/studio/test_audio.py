@@ -1181,11 +1181,13 @@ def test_style_radio_keeps_the_mix_when_switching_maps(audio_page):
     assert dots.count() > 1
     assert dots.evaluate_all("nodes => new Set(nodes.map(n => getComputedStyle(n).stroke)).size") > 1
     assert page.locator("#song-playlist .flash").count() == dots.count()
+    assert page.get_by_role("button", name="Copy YouTube links").is_enabled()
     page.get_by_role("button", name="Artist map").click()
     page.get_by_role("button", name="Draw my map").click()
     page.locator("[data-map] g.artist").first.wait_for(timeout=10000)
     page.locator("[data-map] g.artist[data-artist=artist]").first.press("Enter")
     page.locator("#playlist .flash").first.wait_for()
+    assert page.get_by_role("button", name="Copy YouTube links").is_enabled()
     page.locator("[data-add-radio]").click()
     page.get_by_role("button", name="Song mix").click()
     page.locator("[data-open-crate]").click()
@@ -1483,6 +1485,74 @@ def test_download_progress_keeps_the_same_row_and_focused_stop_button(youtube, a
     row.wait_for(state="detached")
 
 
+def test_playlist_thunder_copies_in_order_for_one_paste_even_when_filtered(audio_page, spotify, monkeypatch):
+    page, url = audio_page
+    page.context.grant_permissions(["clipboard-read", "clipboard-write"], origin=url)
+    first, second = spotify.PLAYLIST[:2]
+    monkeypatch.setattr(spotify, "PLAYLIST", [first, second, first])
+    asked = []
+
+    def search(request, **options):
+        asked.append(request)
+        assert options["extract_flat"] and options["playlistend"] == 1
+        video = VIDEO if request.endswith("Real name") else "example1234"
+        return {"entries": [{"id": video, "title": request}]}
+
+    monkeypatch.setattr("bundle.youtube.ytdlp._extract", search)
+    page.goto(f"{url}/audio")
+    page.locator("[data-playlist]").select_option("party")
+    page.locator("[data-recover]").wait_for()
+    page.locator("[data-search]").fill("Never loaded")
+    page.locator("[data-recover]").get_by_role("button", name="Copy YouTube links").click()
+    page.locator(".copy-notice").filter(has_text="Copied 3 of 3").wait_for()
+    expected = "\n".join(f"https://www.youtube.com/watch?v={video}" for video in [VIDEO, "example1234", VIDEO])
+    assert page.evaluate("navigator.clipboard.readText()") == expected
+    assert sorted(asked) == ["ytsearch1:One, Two Never loaded", "ytsearch1:One, Two Real name"]
+    page.goto(f"{url}/audio/export")
+    page.get_by_role("button", name="Paste links", exact=True).click()
+    field = page.get_by_role("textbox", name="YouTube links")
+    page.wait_for_function("expected => document.querySelector('[name=links]').value === expected", arg=expected)
+    assert field.input_value() == expected
+    page.locator("[data-run-name]").filter(has_text="Nothing on its way yet").wait_for()
+    field.fill("")
+    page.locator("[data-get]").focus()
+    page.keyboard.press("ControlOrMeta+v")
+    assert field.input_value() == expected
+
+
+def test_shared_playlist_thunder_reports_gaps_and_keeps_links_when_clipboard_is_blocked(audio_page, monkeypatch):
+    page, url = audio_page
+
+    def search(request, **options):
+        return {"entries": [{"id": VIDEO, "title": "Match"}] if "Kicks" in request else []}
+
+    monkeypatch.setattr("bundle.youtube.ytdlp._extract", search)
+    page.goto(f"{url}/audio")
+    page.evaluate("Object.defineProperty(navigator, 'clipboard', {value: undefined})")
+    for key in ("cued", "kicks"):
+        page.locator(f"[data-tracks] [data-id={key}] .pick").click()
+    page.locator("[data-open-crate]").click()
+    sheet = page.locator("[data-playlist-sheet]")
+    sheet.get_by_role("button", name="Copy YouTube links").click()
+    assert sheet.get_by_role("textbox", name="Playlist links").input_value() == f"https://www.youtube.com/watch?v={VIDEO}"
+    assert "Missing positions: 1" in sheet.locator(".copy-notice").text_content()
+
+
+def test_long_playlist_paste_keeps_every_line_for_review(audio_page):
+    page, url = audio_page
+    page.context.grant_permissions(["clipboard-read", "clipboard-write"], origin=url)
+    page.goto(f"{url}/audio/export")
+    links = "\n".join(f"https://www.youtube.com/watch?v={index:011d}" for index in range(250))
+    page.evaluate("text => navigator.clipboard.writeText(text)", links)
+    field = page.get_by_role("textbox", name="YouTube links")
+    field.focus()
+    page.keyboard.press("ControlOrMeta+v")
+    assert field.input_value() == links
+    assert "50" in field.evaluate("field => field.validationMessage")
+    field.fill(links.splitlines()[0])
+    assert field.evaluate("field => field.checkValidity()")
+
+
 def test_first_video_copies_one_watch_url_on_request(audio_page, spotify, monkeypatch):
     page, url = audio_page
     page.context.grant_permissions(["clipboard-read", "clipboard-write"], origin=url)
@@ -1523,6 +1593,7 @@ def test_export_store_icons_and_file_matching_on_a_phone(audio_page):
     page.locator("[data-go]").click()
     row = page.locator('[data-song][data-state="missing"]').first
     row.wait_for()
+    assert page.locator("[data-run]").get_by_role("button", name="Copy YouTube links").is_enabled()
     for store, host in [("Beatport", "www.beatport.com"), ("Bandcamp", "bandcamp.com")]:
         link = row.get_by_role("link", name=f"Find Real name on {store}")
         address = urlsplit(link.get_attribute("href"))

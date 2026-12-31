@@ -28,6 +28,8 @@
 .youtube-link { display: inline-flex; gap: .4rem; align-items: center; min-height: 2.75rem; font-size: .88rem; font-weight: 600; }
 .youtube-link > a:first-child { display: inline-flex; gap: .4rem; align-items: center; min-height: 2.75rem; }
 .flash { padding: 0; width: 2.3rem; min-height: 2.3rem; color: var(--accent); background: color-mix(in srgb, var(--accent) 8%, transparent); border-color: transparent; }
+.flash.playlist-thunder { width: auto; min-height: 2.75rem; padding: .5rem .85rem; gap: .4rem; }
+.copy-notice textarea { grid-column: 1 / -1; min-width: 0; width: 100%; }
 .flash:hover:not(:disabled) { background: var(--accent); color: var(--on-accent); }
 .flash::before { content: ""; width: 1.15rem; height: 1.3rem; background: currentColor; clip-path: polygon(60% 0, 10% 56%, 44% 56%, 31% 100%, 91% 37%, 56% 37%); }
 .flash[aria-busy="true"] { cursor: progress; color: var(--run); }
@@ -285,7 +287,7 @@ body:has(.dock) .page { padding-bottom: 8rem; }
 /* The way to rekordbox: links or a playlist, five steps, and each song on it */
 .get { display: grid; gap: 1rem; background: radial-gradient(ellipse at 92% 0, color-mix(in srgb, var(--accent) 10%, transparent), transparent 68%), var(--panel); border-color: color-mix(in srgb, var(--accent) 45%, var(--edge)); }
 .get h2 { font-size: 1.4rem; }
-.get-line { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: .8rem; }
+.get-line { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: .8rem; }
 .get-line textarea { width: 100%; min-height: 3.4rem; max-height: 12rem; padding-block: .95rem; resize: none; field-sizing: content; }
 .get-line button { min-width: 8rem; min-height: 3.4rem; font-size: 1.1rem; }
 .source-card { gap: 0; }
@@ -518,7 +520,9 @@ details.made summary { color: var(--text); font-weight: 600; cursor: pointer; }
 @media (max-width: 800px) {
   .source-fields { grid-template-columns: minmax(0, 1fr); }
   .source-go .primary { width: 100%; }
-  .get-line { grid-template-columns: minmax(0, 1fr); }
+  .get-line { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .get-line textarea { grid-column: 1 / -1; }
+  .get-line button { min-width: 0; }
   .flash, .track-card .pick { width: 2.75rem; min-height: 2.75rem; }
   .pipeline { grid-template-columns: minmax(0, 1fr); gap: .5rem; }
   .pipe-step, .pipe-step:nth-child(n+4) { grid-column: auto; padding: .7rem .9rem; }

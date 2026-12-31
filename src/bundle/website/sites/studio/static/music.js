@@ -1,6 +1,7 @@
 // The Music page: the library, the decks its songs load on, what still needs cues, the way back to rekordbox, and
 // Spotify's names.
 
+import { playlistThunder } from "./video-links.js";
 import { shortcut } from "./audio-keys.js";
 import { crate, deckButtons, loadDecks } from "./booth.js";
 import { syncRows, updateRow } from "./rows.js";
@@ -195,6 +196,7 @@ async function run(button, work) {
 part("search").addEventListener("input", draw);
 part("sort").addEventListener("change", draw);
 part("playlist").addEventListener("change", openPlaylist);
+part("add-playlist").after(playlistThunder(() => playlist));
 part("add-playlist").onclick = () => keep(playlist, part("playlist").selectedOptions[0].textContent);
 part("recheck").addEventListener("click", openPlaylist);
 part("folder").addEventListener("click", async () => {

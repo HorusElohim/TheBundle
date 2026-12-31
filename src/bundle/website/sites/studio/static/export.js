@@ -1,6 +1,7 @@
 // The Export page: a list of songs on its way to rekordbox, step by step or by itself. The server tells every change as a
 // typed event over a WebSocket: "run" is everything, "song" and "step" one of them.
 
+import { playlistThunder } from "./video-links.js";
 import { look, start } from "./downloads.js";
 import { syncRows, updateRow } from "./rows.js";
 import { lastFile, written } from "./exports.js";
@@ -142,12 +143,17 @@ function buildStep(key, { state, done, total, workers, busy }, get, byHand) {
   return item;
 }
 
+const thunder = playlistThunder(() => [...songs.values()].map(forPlayer));
+thunder.hidden = true;
+part("clear").before(thunder);
+
 function drawRun(event) {
   const wrote = JSON.stringify(run?.written) !== JSON.stringify(event.written);
   run = event;
   songs = new Map(event.songs.map((song) => [song.key, song]));
   steps = new Map(event.steps.map((step) => [step.step, step]));
   part("run-name").textContent = event.name || "Nothing on its way yet";
+  thunder.hidden = !songs.size;
   part("clear").hidden = !event.source;
   part("auto").checked = event.auto;
   part("run-problem").hidden = !event.problem;
@@ -180,28 +186,52 @@ const getting = part("get-form");
 async function get() {
   const { links, video } = getting.elements;
   const asked = links.value;
-  if (!asked.trim()) { links.focus(); return; }
+  if (!asked.trim() || !links.reportValidity()) { links.focus(); return; }
   links.value = ""; // free for the next ones at once
-  drawSteps();
+  reviewLinks();
   const taken = await act(() => api(`${PIPELINE}/get`, { method: "POST", body: JSON.stringify({ links: asked, video: video.checked, file: form.elements.file.value.trim() || "rekordbox" }) }));
-  if (!taken && !links.value) { links.value = asked; drawSteps(); }
+  if (!taken && !links.value) { links.value = asked; reviewLinks(); }
   look();
 }
 getting.elements.video.checked = localStorage.getItem(VIDEO) !== "no";
 getting.elements.video.addEventListener("change", ({ target }) => localStorage.setItem(VIDEO, target.checked ? "yes" : "no"));
 getting.addEventListener("submit", (event) => { event.preventDefault(); get(); });
-getting.elements.links.addEventListener("input", drawSteps);
+// Let a long paste through whole, then explain the server's limit instead of clipping the last URL.
+function reviewLinks() {
+  const links = getting.elements.links;
+  const { maxLinks, textLimit } = links.dataset;
+  const urls = links.value.match(/https:\/\/www\.youtube\.com\/watch\?v=[\w-]{11}/g) ?? [];
+  const limit = new Set(urls).size > Number(maxLinks) ? `Keep up to ${maxLinks} distinct videos at a time.`
+    : links.value.length > Number(textLimit) ? `Keep up to ${textLimit} characters at a time.` : "";
+  links.setCustomValidity(limit);
+  status(part("link-review"), limit || (urls.length ? `${plural(urls.length, "link")} · Review before continuing.` : ""), Boolean(limit));
+  drawSteps();
+}
+getting.elements.links.addEventListener("input", reviewLinks);
 getting.elements.links.addEventListener("keydown", (event) => { if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); get(); } });
 
-// A link pasted or dropped anywhere on the page lands in the field.
+// Paste only stages text. Keep playlist order and never submit on a clipboard read.
 function take(text) {
   if (!LINK.test(text)) return false;
-  getting.elements.links.value = `${getting.elements.links.value} ${text}`.trim().replace(/\s+/g, " ");
-  drawSteps();
-  part("get").focus();
+  const links = getting.elements.links;
+  links.value = [links.value.trim(), text.trim()].filter(Boolean).join("\n");
+  reviewLinks();
+  links.focus();
+  links.setSelectionRange(links.value.length, links.value.length);
   return true;
 }
-document.addEventListener("paste", (event) => { if (!event.target.closest("input, textarea") && take(event.clipboardData.getData("text"))) event.preventDefault(); });
+part("paste").onclick = async () => {
+  try {
+    const accepted = take(await navigator.clipboard.readText());
+    status(part("get-status"), accepted ? "" : "Copy YouTube links first.", !accepted);
+  } catch {
+    getting.elements.links.focus();
+    status(part("get-status"), "Clipboard blocked. Paste into the links field with ⌘V or Ctrl+V.", true);
+  }
+};
+document.addEventListener("paste", (event) => {
+  if (!event.target.closest("input, textarea, dialog, [contenteditable]") && take(event.clipboardData.getData("text"))) event.preventDefault();
+});
 page.addEventListener("dragover", (event) => event.preventDefault());
 page.addEventListener("drop", (event) => { event.preventDefault(); take(event.dataTransfer.getData("text")); });
 

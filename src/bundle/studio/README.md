@@ -700,7 +700,10 @@ What it stands on:
   the owner can choose another. On track cards, *YouTube* opens the known video or a search for the artist and
   title in a separate tab. The lightning button copies the known video URL or, on click, asks YouTube for just the
   first result and shows its title. Check the version: the first result is a guess. If clipboard access is blocked,
-  copy the displayed link manually. Neither action queues a download. *Automatic* processes files, not search results.
+  copy the displayed link manually. *Copy YouTube links* works on a Music playlist (even when filtered), My playlist,
+  Radio, Song mix and the Export list. It keeps playlist order and repeats, looks up each distinct query once and
+  reports missing positions. *Paste links* or ⌘V/Ctrl+V on Export keeps one URL per line for review. A long paste stays
+  intact and shows the limit. Neither copy nor paste queues a download. Only submit links you have permission to use.
   The Downloads panel filters by All, Active, Done or Failed. During a transfer only the percentage and bar change;
   the cover and controls stay mounted.
   *Get* offers *Add links* until the owner supplies links, *View downloads* during a transfer and *Retry failed* after a
