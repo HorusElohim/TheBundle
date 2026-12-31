@@ -115,7 +115,7 @@ function drawPrep({ to_prepare: waiting, prepared }) {
 
 function drawSpotify({ connected, problem, client_id: clientId, reads_playlists: allowed, makes_playlists: makes, playlists = [] }) {
   const own = tracks.filter(FILTERS.spotify);
-  part("spotify").textContent = problem ? "Spotify needs you" : connected ? "Spotify" : "Connect Spotify";
+  part("spotify").textContent = problem ? "Reconnect Spotify" : connected ? "Spotify" : "Connect Spotify";
   part("spotify").classList.toggle("attention", Boolean(problem));
   part("spotify-form").hidden = connected;
   if (clientId) part("spotify-form").elements.client_id.value = clientId;

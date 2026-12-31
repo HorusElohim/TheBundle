@@ -43,6 +43,7 @@ from typing import TYPE_CHECKING, Any
 from urllib.parse import quote
 
 import httpx
+from pydantic import ConfigDict
 
 from bundle.core import logger
 from bundle.core.data import Data, Field
@@ -136,10 +137,13 @@ class Heard(Data):
 
 
 class Attempt(Data):
+    """A kept check. What it shows is worked out when it is read, so old ones follow the current method."""
+
+    model_config = ConfigDict(extra="ignore")  # checks kept by earlier versions carry a score
+
     id: str
     at: datetime
     check: coach.Check
-    grade: coach.Grade
 
 
 class Seed(Data):
@@ -953,12 +957,24 @@ class AudioService:
             )
         return [self.view(track) for track in found]
 
-    def practise(self, check: coach.Check) -> Attempt:
-        attempt = Attempt(id=uuid.uuid4().hex, at=now(), check=check, grade=coach.grade(check))
+    async def practise(self, check: coach.Check) -> dict[str, Any]:
+        attempt = Attempt(id=uuid.uuid4().hex, at=now(), check=check)
         self._store.put("attempts", [(attempt.id, attempt)])
-        return attempt
+        return self._measured(attempt, await self.tracks())
 
-    def attempts(self) -> list[dict[str, Any]]:
-        """Every check, oldest first, without its samples."""
-        found = map(Attempt.model_validate_json, self._store.records("attempts"))
-        return [attempt.model_dump(mode="json", exclude={"check": {"samples"}}) for attempt in found]
+    async def attempts(self) -> list[dict[str, Any]]:
+        """Every check, oldest first, with its reading and without its samples."""
+        tracks = await self.tracks()
+        return [self._measured(Attempt.model_validate_json(record), tracks) for record in self._store.records("attempts")]
+
+    @staticmethod
+    def _measured(attempt: Attempt, tracks: dict[str, Track]) -> dict[str, Any]:
+        def name(track_id: str) -> str | None:
+            return tracks[track_id].title if track_id in tracks else None
+
+        return {
+            **attempt.model_dump(mode="json", exclude={"check": {"samples"}}),
+            "reading": coach.read(attempt.check).model_dump(mode="json"),
+            "playing": name(attempt.check.origin),
+            "incoming": name(attempt.check.target),
+        }

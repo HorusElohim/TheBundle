@@ -470,12 +470,12 @@ async def pair(service: Service):
 
 @page.router.get("/api/audio/practice", dependencies=guarded)
 async def attempts(service: Service):
-    return service.attempts()
+    return await service.attempts()
 
 
 @page.router.post("/api/audio/practice", status_code=201, dependencies=guarded)
 async def practise(service: Service, body: Check):
-    return service.practise(body).model_dump(mode="json", exclude={"check": {"samples"}})
+    return await service.practise(body)
 
 
 # Spotify

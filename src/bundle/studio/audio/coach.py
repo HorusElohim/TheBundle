@@ -17,7 +17,7 @@
 # specific language governing permissions and limitations
 # under the License.
 
-"""What a DJ friend would say about the library: where the cues go, what mixes next, how well two decks are held together."""
+"""Where a track's cues go, which tracks are compatible with it, and how closely two decks are held together."""
 
 from __future__ import annotations
 
@@ -88,7 +88,7 @@ def matches(playing: Track, tracks: Iterable[Track], limit: int = 12) -> list[Ma
     return [match for _, match in sorted(blends, key=lambda cost: cost[0])[:limit]]
 
 
-# Practice: how well two decks were held together
+# Beatmatching: what was measured between two decks
 
 
 class PhaseSample(Data):
@@ -99,48 +99,48 @@ class PhaseSample(Data):
 
 
 class Check(Data):
-    """What the practice decks measured while the owner asked for a check."""
+    """What the decks measured while the owner asked for it, from their positions on the two beat grids."""
 
     origin: str
     target: str
-    by_ear: bool = False  # the helpers were hidden
-    beat_offset: int = Field(default=0, ge=0, le=3)  # how many beats the two bars are apart
+    by_ear: bool = False  # the meters were hidden
+    beat_offset: int | None = Field(default=None, ge=0, le=3)  # beats between the two bars; None: a grid has no known bars
     both_basses: bool = False  # both LOW EQs open with both decks heard
     samples: list[PhaseSample] = Field(min_length=8, max_length=2000)
 
 
-class Grade(Data):
-    score: int  # 0 to 100
-    phase_ms: float  # the typical gap, signed as the samples
-    drift_ms_per_min: float
-    advice: list[str]  # the most useful first; empty when there is nothing to fix
+class Reading(Data):
+    """What a check shows. A value that was not steady enough to exist is None, never an average of something moving."""
+
+    tempo_pct: float  # the incoming deck's tempo against the playing one's
+    tempo_matched: bool
+    moved_ms: float  # how far the offset travelled during the check
+    offset_ms: float | None  # the incoming beat against the playing one, + is early
+    aligned: bool
+    beats_apart: int | None
 
 
-TIGHT_MS = 10.0  # closer than this, two kicks sound as one
-STEADY_MS_PER_MIN = 30.0
+# Studio's working limits, not a standard: two kicks this close are usually heard as one, and at this tempo difference
+# they stay so for about 20 seconds.
+ALIGNED_MS = 10.0
+MATCHED_PCT = 0.05
+STEADY_MS = 20.0  # an offset that travels further than this during a check has no single value
 
 
-def grade(check: Check) -> Grade:
-    """Judge a check: the gap between the kicks, how fast it grows, and whether the bars and basses agree."""
+def read(check: Check) -> Reading:
+    """The straight line through the samples: its slope is the tempo difference, its middle the offset."""
     count = len(check.samples)
     times, phases = [sample.t for sample in check.samples], [sample.phase_ms for sample in check.samples]
     mean_t, mean = sum(times) / count, sum(phases) / count
     spread = sum((t - mean_t) ** 2 for t in times)
     slope = sum((t - mean_t) * (p - mean) for t, p in zip(times, phases, strict=True)) / spread if spread else 0.0
-    drift, gap = slope * 60, abs(mean)
-    advice = []
-    if abs(drift) > STEADY_MS_PER_MIN:
-        way = "faster" if drift > 0 else "slower"
-        fix = "down" if drift > 0 else "up"
-        advice.append(f"The incoming deck runs {way}: bring its tempo {fix} by about {abs(drift) / 600:.2f}%.")
-    if gap > TIGHT_MS:
-        where, push = ("ahead", "hold the jog back") if mean > 0 else ("behind", "push the jog forward")
-        advice.append(f"The incoming kick is {gap:.0f} ms {where}: {push} a touch.")
-    if check.beat_offset:
-        beats = "1 beat" if check.beat_offset == 1 else f"{check.beat_offset} beats"
-        advice.append(f"The bars are {beats} apart: start the incoming track on the playing track's 1.")
-    if check.both_basses:
-        advice.append("Both basses are open: turn one LOW down before the other comes up.")
-    lost = min(55.0, max(0.0, gap - 4) * 1.6) + min(30.0, abs(drift) / 8)
-    lost += (10 if check.beat_offset else 0) + (5 if check.both_basses else 0)
-    return Grade(score=round(100 - lost), phase_ms=round(mean, 1), drift_ms_per_min=round(drift, 1), advice=advice)
+    moved = abs(slope) * (max(times) - min(times))
+    steady = moved <= STEADY_MS
+    return Reading(
+        tempo_pct=round(slope / 10, 2),  # 10 ms gained each second is 1%
+        tempo_matched=abs(slope / 10) <= MATCHED_PCT,
+        moved_ms=round(moved, 1),
+        offset_ms=round(mean, 1) if steady else None,
+        aligned=steady and abs(mean) <= ALIGNED_MS,
+        beats_apart=check.beat_offset if steady else None,
+    )

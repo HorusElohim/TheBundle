@@ -26,6 +26,7 @@ import hashlib
 import json
 import shutil
 import socket
+import sqlite3
 import stat
 import struct
 import subprocess
@@ -51,7 +52,7 @@ from starlette.routing import Route
 
 from bundle.studio import StudioSettings
 from bundle.studio.audio import added, artists, discogs, exports, listen, matching, names, pipeline, placing, similar, styles
-from bundle.studio.audio.coach import Check, PhaseSample, grade
+from bundle.studio.audio.coach import Check, PhaseSample, read
 from bundle.studio.audio.listenbrainz import Neighbour
 from bundle.studio.audio.model import Track
 from bundle.studio.audio.radio import Company, Identity, Map
@@ -348,28 +349,32 @@ def test_what_follows_a_track_blends_in_tempo_and_key_and_the_last_play_comes_fr
 
 def check(gap_ms: float, drift_ms_per_min: float, **more) -> Check:
     samples = [PhaseSample(t=i / 20, phase_ms=gap_ms + drift_ms_per_min * (i / 20 - 5) / 60) for i in range(201)]
-    return Check(origin="a", target="b", samples=samples, **more)
+    return Check(**{"origin": "a", "target": "b", "samples": samples, **more})
 
 
-def test_the_coach_names_the_error_that_was_made():
-    tight = grade(check(3, 0))
-    late, fast = grade(check(-35, 0)), grade(check(0, 120))
-    messy = grade(check(35, 600, beat_offset=2, both_basses=True))
-    assert tight.score == 100 and tight.advice == []
-    assert late.advice == ["The incoming kick is 35 ms behind: push the jog forward a touch."]
-    assert fast.advice == ["The incoming deck runs faster: bring its tempo down by about 0.20%."]
-    assert len(messy.advice) == 4 and messy.score < fast.score < tight.score
+def test_a_reading_measures_and_never_averages_an_offset_that_moves():
+    matched, late = read(check(3, 0, beat_offset=0)), read(check(-35, 0, beat_offset=2))
+    drifting = read(check(-115, -2962.6, beat_offset=0))
+    assert matched.tempo_matched and matched.aligned and matched.offset_ms == 3 and matched.beats_apart == 0
+    assert late.tempo_matched and not late.aligned and late.offset_ms == -35 and late.beats_apart == 2
+    assert drifting.tempo_pct == -4.94 and drifting.moved_ms == pytest.approx(493.8, abs=0.1)
+    assert drifting.offset_ms is drifting.beats_apart is None and not drifting.aligned
+    assert read(check(0, 60)).tempo_pct == 0.1 and read(check(0, 0)).beats_apart is None  # bars nobody knows
 
 
-def test_a_check_is_graded_and_kept(tmp_path, library):
-    body = check(-35, 0, by_ear=True).model_dump(mode="json")
+def test_a_measurement_is_kept_and_one_of_an_earlier_version_is_read_anew(tmp_path, library):
+    body = check(-35, 0, by_ear=True, origin="kicks", target="gone").model_dump(mode="json")
     with studio(tmp_path) as app:
         made = app.post("/api/audio/practice", json=body)
         foreign = app.post("/api/audio/practice", json=body, headers={"Origin": "https://elsewhere.example"})
+    with sqlite3.connect(tmp_path / "studio" / "audio" / "audio.sqlite3") as kept:
+        kept.execute("""update attempts set record = json_set(record, '$.grade', json('{"score": 10}'))""")
+    kept.close()
     with studio(tmp_path) as app:
-        (kept,) = app.get("/api/audio/practice").json()
+        (again,) = app.get("/api/audio/practice").json()
     assert made.status_code == 201 and foreign.status_code == 403
-    assert kept["grade"]["phase_ms"] == -35 and kept["check"]["by_ear"] and "samples" not in kept["check"]
+    assert again == made.json() and again["reading"]["offset_ms"] == -35
+    assert (again["playing"], again["incoming"]) == ("Kicks & co", None) and "samples" not in again["check"]
 
 
 def sign_in(app: TestClient, spotify) -> None:
@@ -1288,6 +1293,28 @@ def test_songs_load_on_the_decks_from_the_library_and_one_thing_plays_at_a_time(
     page.locator("[data-sort]").select_option("played_at")
     assert page.locator("[data-tracks] > li").first.get_attribute("data-id") == "stream"
     assert "Last played" in kicks.locator(".track-note").text_content()  # off screen, it has no inner text
+
+
+def test_a_measurement_explains_what_it_found_and_what_it_cannot_know(audio_page):
+    page, url = audio_page
+    page.goto(f"{url}/audio?deck1=kicks&deck2=kicks")
+    for number in (1, 2):
+        deck = page.locator(f'[data-deck="{number}"]')
+        deck.locator(".deck-head strong").filter(has_text="Kicks & co").wait_for()
+        if number == 2:
+            deck.get_by_label("Deck 2 tempo", exact=True).evaluate(
+                "el => { el.value = 0.7; el.dispatchEvent(new Event('input')); }"
+            )
+        deck.locator(".play").click()
+        deck.locator(".play.on").wait_for()
+    page.locator("[data-check]:enabled").click()
+    readings = page.locator(".readings > div")
+    readings.first.wait_for(timeout=20_000)
+    tempo, offset, bars, _ = readings.all_inner_texts()
+    assert "+2.40%" in tempo and "Adjust" in tempo and "Lower its tempo by about 2.40%" in tempo
+    assert "Not steady" in offset and "Not measured" in bars
+    page.locator("[data-history] tbody tr").wait_for()
+    assert "Kicks & co over Kicks & co" in page.locator("[data-history] tbody").inner_text()
 
 
 def test_the_controller_browses_the_library_and_loads_the_song_it_is_on(audio_page):

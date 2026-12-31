@@ -1,16 +1,18 @@
-// The decks on the Music page: two of them, played from the screen or the controller, and a coach that measures how well
-// they are held together. There is no sync: matching by hand is the exercise.
+// The decks on the Music page: two of them, played from the screen or the controller, and an analysis of how closely
+// they are held together. There is no sync: they are matched by hand.
 
 import { shortcut } from "./audio-keys.js";
 import { Booth, compare } from "./deck.js";
 import { EFFECTS, PAD_EFFECTS, lengthName } from "./effects.js";
 import { allowed, connect } from "./midi.js";
 import { youtubeLink, bpm, cover, forPractice, keyChip, signed, time, title } from "./tracks.js";
-import { api, element, plural, status } from "./ui.js";
+import { api, element, plural, status, when } from "./ui.js";
 import { Wave, cueColor } from "./wave.js";
 
 const VIEW_S = 8;
 const CHECK_S = 10;
+const ALIGNED_MS = 10; // as in coach.py
+const KEPT = 8; // past measurements shown
 const PADS = "ABCDEFGH";
 const JUMPS = [-1, 1, -2, 2, -4, 4, -8, 8]; // the BEAT JUMP pads, as in rekordbox
 const OPEN = "studio-decks";
@@ -196,7 +198,7 @@ async function load(deck, track) {
     drawPads(panel);
     const [slowest, fastest] = deck.wander;
     if (!deck.beats.length) say("No steady beat was found in this track, so it plays but cannot be compared.");
-    else say(fastest - slowest > 1 ? `${title(track)} moves between ${bpm(slowest)} and ${bpm(fastest)} BPM. To learn, pick one with a steady tempo.` : "");
+    else say(fastest - slowest > 1 ? `${title(track)} moves between ${bpm(slowest)} and ${bpm(fastest)} BPM, so a match will not hold for long. A song with a steady tempo is easier to match.` : "");
   } catch (error) { say(error.message, true); }
 }
 
@@ -266,37 +268,45 @@ function draw() {
   if (state) {
     const { phaseMs, barKnown, beatOffset, tempoPct, incoming } = state;
     part("needle").style.left = `${50 + Math.max(-50, Math.min(50, (phaseMs / incoming.beat.ms) * 100))}%`;
-    part("phase").dataset.state = Math.abs(phaseMs) < 10 ? "tight" : Math.abs(phaseMs) < 30 ? "near" : "off";
-    text(part("phase-text"), `Deck ${incoming.number}: ${Math.abs(phaseMs) < 10 ? "on the beat" : `${Math.abs(phaseMs).toFixed(0)} ms ${phaseMs > 0 ? "ahead" : "behind"}`}, tempo ${signed(tempoPct, 2)}%, ${!barKnown ? "count the bars by ear" : beatOffset ? `bar off by ${plural(beatOffset, "beat")}` : "bars together"}`);
-  } else text(part("phase-text"), "Play both decks to compare them");
+    part("phase").dataset.state = Math.abs(phaseMs) <= ALIGNED_MS ? "tight" : Math.abs(phaseMs) < 30 ? "near" : "off";
+    text(part("phase-text"), `Deck ${incoming.number}: beat ${offsetText(phaseMs)} · tempo ${signed(tempoPct, 2)}% · bars ${!barKnown ? "not known" : beatOffset ? `${plural(beatOffset, "beat")} apart` : "aligned"}`);
+  } else text(part("phase-text"), "Play both decks to see their beat offset");
   next = requestAnimationFrame(draw);
 }
 
-// The check
+// The analysis
 
+const early = (ms) => (ms > 0 ? "early" : "late");
+const offsetText = (ms) => (Math.abs(ms) < 0.5 ? "0 ms" : `${Math.abs(ms).toFixed(0)} ms ${early(ms)}`);
 const bassOpen = () => booth.decks.every((deck) => deck.heard && deck.values.low > 0.4);
 
 function check() {
   const state = compare(booth);
   if (!state || checking) return;
   const [origin, target] = [state.lead.track.id, state.incoming.track.id];
+  const incoming = state.incoming.number;
   const begun = booth.context.currentTime;
   const samples = [];
   let basses = 0;
+  part("intro").hidden = true;
+  part("result").replaceChildren();
+  part("trace").hidden = true;
   checking = setInterval(async () => {
     const now = compare(booth);
     const t = booth.context.currentTime - begun;
-    if (!now || now.lead.track.id !== origin || now.incoming.track.id !== target) { stop("A deck stopped, so there was nothing to compare. Check again with both playing."); return; }
+    if (!now || now.lead.track.id !== origin || now.incoming.track.id !== target) { stop("Measurement stopped because a deck stopped. Keep both decks playing for 10 seconds."); return; }
     const beatMs = now.lead.beat.ms;
     const last = samples.at(-1)?.phase_ms ?? now.phaseMs; // follow a drift past the half beat, where the gap changes sides
     samples.push({ t, phase_ms: now.phaseMs + Math.round((last - now.phaseMs) / beatMs) * beatMs });
     basses += bassOpen();
-    part("check").textContent = `Listening, ${Math.max(0, Math.ceil(CHECK_S - t))}`;
+    if (!page.classList.contains("ears")) trace(samples, incoming);
+    part("check").textContent = `Measuring, ${Math.max(0, Math.ceil(CHECK_S - t))} s`;
     if (t < CHECK_S) return;
     stop();
     try {
-      const attempt = await api("/api/audio/practice", { method: "POST", body: JSON.stringify({ origin, target, by_ear: page.classList.contains("ears"), beat_offset: now.beatOffset, both_basses: basses > samples.length / 2, samples }) });
-      result(attempt.grade);
+      const measured = await api("/api/audio/practice", { method: "POST", body: JSON.stringify({ origin, target, by_ear: page.classList.contains("ears"), beat_offset: now.barKnown ? now.beatOffset : null, both_basses: basses > samples.length / 2, samples }) });
+      trace(samples, incoming);
+      result(measured, incoming);
       await history();
     } catch (error) { say(error.message, true); }
   }, 50);
@@ -305,30 +315,81 @@ function check() {
 function stop(why = "") {
   clearInterval(checking);
   checking = null;
-  part("check").textContent = "Check my mix";
+  part("check").textContent = "Measure 10 seconds";
   if (why) part("result").replaceChildren(element("p", { className: "hint", textContent: why }));
 }
 
-function result({ score, phase_ms: gap, drift_ms_per_min: drift, advice }) {
-  part("result").replaceChildren(
-    element("p", { className: "figure" }, [element("strong", { textContent: score }), element("small", { textContent: "out of 100" })]),
-    element("p", { className: "hint", textContent: `Kicks ${Math.abs(gap).toFixed(0)} ms apart, drifting ${Math.abs(drift).toFixed(0)} ms a minute.` }),
-    advice.length ? element("ul", { className: "advice" }, advice.map((line) => element("li", { textContent: line }))) : element("p", { textContent: "Locked. Now bring it in on a phrase." }),
+// The beat offset over the measurement: flat is a matched tempo, in the band is aligned.
+const shape = (name, facts) => {
+  const node = document.createElementNS("http://www.w3.org/2000/svg", name);
+  for (const [key, value] of Object.entries(facts)) node.setAttribute(key, value);
+  return node;
+};
+function trace(samples, incoming) {
+  const reach = Math.max(40, ...samples.map((sample) => Math.abs(sample.phase_ms))) * 1.25;
+  const y = (ms) => (100 - (ms / reach) * 100).toFixed(1);
+  const line = samples.map(({ t, phase_ms: ms }) => `${((Math.min(t, CHECK_S) / CHECK_S) * 1000).toFixed(1)},${y(ms)}`).join(" ");
+  const plot = shape("svg", { viewBox: "0 0 1000 200", preserveAspectRatio: "none", "aria-hidden": "true" });
+  plot.append(
+    shape("rect", { class: "trace-band", x: 0, width: 1000, y: y(ALIGNED_MS), height: y(-ALIGNED_MS) - y(ALIGNED_MS) }),
+    shape("line", { class: "trace-zero", x1: 0, x2: 1000, y1: 100, y2: 100 }),
+    shape("polyline", { class: "trace-line", points: line }),
+  );
+  part("trace").hidden = false;
+  part("trace").replaceChildren(
+    element("p", { className: "trace-title" }, [element("strong", { textContent: `Beat offset of deck ${incoming}` }), element("small", { textContent: `Green band: within ${ALIGNED_MS} ms` })]),
+    element("div", { className: "trace-plot" }, [plot, element("small", { textContent: `${reach.toFixed(0)} ms early` }), element("small", { textContent: `${reach.toFixed(0)} ms late` })]),
+    element("p", { className: "trace-time" }, [element("small", { textContent: "0 s" }), element("small", { textContent: `${CHECK_S} s` })]),
   );
 }
 
+// Each reading: its name, its value, whether it is on target (null: nothing to judge), and what it means.
+function readings({ reading, check: { both_basses: basses } }, incoming) {
+  const { tempo_pct: tempo, tempo_matched: matched, moved_ms: moved, offset_ms: offset, aligned, beats_apart: apart } = reading;
+  const [deck, other] = [`Deck ${incoming}`, `deck ${3 - incoming}`];
+  const tempoMeans = matched ? `${deck} runs at the same speed as ${other}.`
+    : Math.abs(tempo) > 20 ? "These tempos are too far apart to match."
+      : `${deck} runs ${tempo > 0 ? "faster" : "slower"} than ${other} and ${tempo > 0 ? "gains" : "loses"} ${Math.abs(tempo * 10).toFixed(Math.abs(tempo) < 1 ? 1 : 0)} ms every second. ${tempo > 0 ? "Lower" : "Raise"} its tempo by about ${Math.abs(tempo).toFixed(2)}%.`;
+  const offsetMeans = offset == null ? `It moved ${moved.toFixed(0)} ms during the measurement, so it has no single value. Match the tempo first.`
+    : aligned ? "Close enough that the two kicks are usually heard as one."
+      : `${deck}'s beat lands ${offset > 0 ? "before" : "after"} ${other}'s. ${offset > 0 ? "Hold" : "Push"} its jog wheel ${offset > 0 ? "back" : "forward"} slightly.`;
+  const barsMean = offset == null ? "Bars can be compared once the tempo is matched."
+    : apart == null ? "rekordbox has not analysed both songs, so Studio does not know where their bars start."
+      : apart ? `Beat 1 of ${deck.toLowerCase()} does not fall on beat 1 of ${other}. Restart it on beat 1.` : "Beat 1 of both songs falls together.";
+  return [
+    ["Tempo difference", `${signed(tempo, 2)}%`, matched, tempoMeans],
+    ["Beat offset", offset == null ? "Not steady" : offsetText(offset), offset == null ? null : aligned, offsetMeans],
+    ["Bars", offset == null || apart == null ? "Not measured" : apart ? `${plural(apart, "beat")} apart` : "Aligned", offset == null || apart == null ? null : !apart, barsMean],
+    ["Low EQ", basses ? "Both open" : "No overlap", !basses, basses ? "Both decks had their bass up for most of the measurement, which often sounds muddy. Lower one LOW knob." : "The two basslines did not play over each other for most of the measurement."],
+  ];
+}
+
+function result(measured, incoming) {
+  part("result").replaceChildren(element("dl", { className: "readings" }, readings(measured, incoming).map(([name, value, good, means]) => {
+    const row = element("div", {}, [
+      element("dt", {}, [name, element("small", { textContent: good == null ? "No value" : good ? "On target" : "Adjust" })]),
+      element("dd", {}, [element("strong", { textContent: value }), element("p", { textContent: means })]),
+    ]);
+    row.dataset.state = good == null ? "" : good ? "good" : "adjust";
+    return row;
+  })));
+}
+
 async function history() {
-  const attempts = await api("/api/audio/practice");
-  if (!attempts.length) return;
-  const recent = attempts.slice(-24);
-  const best = Math.max(...attempts.filter((attempt) => attempt.check.by_ear).map((attempt) => attempt.grade.score), 0);
-  const bars = element("div", { className: "scores", role: "img", ariaLabel: `Your last ${plural(recent.length, "check")}: ${recent.map((attempt) => attempt.grade.score).join(", ")}` }, recent.map((attempt) => {
-    const bar = element("i", { title: `${attempt.grade.score}${attempt.check.by_ear ? ", by ear" : ""}` });
-    bar.style.height = `${Math.max(4, attempt.grade.score)}%`;
-    bar.classList.toggle("ear", attempt.check.by_ear);
-    return bar;
-  }));
-  part("history").replaceChildren(bars, element("p", { className: "hint", textContent: `${plural(attempts.length, "check")}${best ? `, best by ear ${best}` : ". By ear only is where the skill grows"}` }));
+  const all = await api("/api/audio/practice");
+  if (!all.length) return;
+  if (!all[0].reading) { say("Studio was updated after it started. Restart it to use the beatmatch analysis.", true); return; }
+  const cell = (text) => element("td", { textContent: text });
+  const rows = all.slice(-KEPT).reverse().map(({ at, playing, incoming, reading, check: { by_ear: ear } }) => element("tr", {}, [
+    cell(when(at)), cell(`${incoming ?? "Unknown song"} over ${playing ?? "unknown song"}`), cell(`${signed(reading.tempo_pct, 2)}%`),
+    cell(reading.offset_ms == null ? "Not steady" : offsetText(reading.offset_ms)), cell(ear ? "By ear" : "Meters on"),
+  ]));
+  const heads = ["Measured", "Songs", "Tempo difference", "Beat offset", "Method"].map((name) => element("th", { scope: "col", textContent: name }));
+  part("history").replaceChildren(
+    element("h3", { textContent: "Previous measurements" }),
+    element("div", { className: "table-scroll" }, [element("table", {}, [element("thead", {}, [element("tr", {}, heads)]), element("tbody", {}, rows)])]),
+    ...(all.length > KEPT ? [element("p", { className: "hint", textContent: `The latest ${KEPT} of ${all.length}.` })] : []),
+  );
 }
 
 // The controller
@@ -376,7 +437,7 @@ function control({ detail }) {
   else if (action === "load" && !shift && crate.chosen) load(deck, crate.chosen);
   else if (action === "load" && !shift) say("Turn BROWSE to choose a song, then load it.");
   else if (action === "sync" && shift) panels[number - 1].reach.click();
-  else if (action === "sync") say("Sync does nothing here: matching by hand is the exercise.");
+  else if (action === "sync") say("Sync is not available: these decks are matched by hand.");
   else if (action.startsWith("pad") && role === "pad") {
     const index = Number(action.slice(3)) - 1;
     const cue = deck.track?.cues.find((candidate) => candidate.hot === index);
@@ -417,6 +478,6 @@ part("help").addEventListener("click", ({ target }) => {
 document.addEventListener("pointerdown", () => booth.wake().then(() => { if (part("notice").textContent === SILENT) say(""); }).catch(() => {}), { once: true });
 window.addEventListener("pagehide", () => controller?.dark());
 
-history();
+history().catch((error) => say(error.message, true));
 if (localStorage.getItem(OPEN) === "open") show(true);
 if (await allowed()) look();

@@ -92,7 +92,7 @@ function show(detail) {
   document.title = `${title(track)} · TheBundle Studio`;
   part("title").textContent = title(track);
   if (!part("art").firstChild) part("art").append(cover(track, true));
-  part("facts").replaceChildren(keyChip(track), element("span", { textContent: `${bpm(track.bpm)} BPM` }), element("span", { textContent: time(track.duration_s) }), element("span", { textContent: track.artist ?? "" }), ...(track.source === "spotify" ? [spotifyLink(track)] : []));
+  part("facts").replaceChildren(keyChip(track), element("span", { textContent: `${track.estimated && track.bpm ? "≈" : ""}${bpm(track.bpm)} BPM` }), element("span", { textContent: time(track.duration_s) }), element("span", { textContent: track.artist ?? "" }), ...(track.source === "spotify" ? [spotifyLink(track)] : []));
   cues = track.cues;
   part("save").disabled = true;
   wave.load(wave.columns, track.analysis, cues);

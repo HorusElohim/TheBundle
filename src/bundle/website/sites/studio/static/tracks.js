@@ -9,6 +9,8 @@ export const time = (seconds) => {
   return `${Math.floor(whole / 60)}:${String(whole % 60).padStart(2, "0")}`;
 };
 export const bpm = (value) => (value == null ? DASH : value.toFixed(Math.abs(value - Math.round(value)) < 0.05 ? 0 : 1));
+// A tempo Studio estimated is marked, so it never passes for one rekordbox measured.
+export const tempoOf = (track) => element("span", { className: "track-bpm", textContent: `${track.estimated && track.bpm ? "≈" : ""}${bpm(track.bpm)}`, title: track.bpm == null ? "Tempo not known yet" : track.estimated ? "Estimated by Studio: rekordbox has not analysed this song" : "" });
 export const signed = (value, digits = 1) => {
   const size = Math.abs(value).toFixed(digits);
   return Number(size) === 0 ? size : `${value > 0 ? "+" : "−"}${size}`;
@@ -16,7 +18,7 @@ export const signed = (value, digits = 1) => {
 export const title = (track) => track.title ?? (track.source === "spotify" ? "Name not known yet" : "Untitled");
 export const keyOf = (track) => track.id || track.spotify_id;
 export const forPractice = (track) => track.available && track.duration_s >= 30; // shorter files are samples
-export const RELATION = { same: "same key", relative: "relative key", neighbour: "next key on the wheel", clash: "keys clash", unknown: "key unknown" };
+export const RELATION = { same: "same key", relative: "relative key", neighbour: "adjacent key", clash: "keys clash", unknown: "key unknown" };
 
 // Neighbours on the wheel get neighbouring hues, so tracks that blend look alike.
 export function trackHue(track) {
@@ -154,7 +156,7 @@ export function trackRow(track, { note = "", action, queue = () => [], variant =
   actions.append(...tools);
   const row = element("li", { className: `track-card ${variant}` }, [
     ...(playButton ? [listen] : []), cover(track), name,
-    ...(detail ? [detail] : [facts, keyChip(track), element("span", { className: "track-bpm", textContent: bpm(track.bpm) }),
+    ...(detail ? [detail] : [facts, keyChip(track), tempoOf(track),
       element("span", { className: "track-time", textContent: time(track.duration_s || 0) })]), actions,
   ]);
   row.style.setProperty("--tint", `hsl(${trackHue(track)} 83% 70%)`);
