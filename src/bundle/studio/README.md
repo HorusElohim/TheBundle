@@ -643,8 +643,10 @@ this computer or of an HTTPS site. FFmpeg decodes and writes sound.
   rekordbox. It holds the playlists they choose (`exports.py`): all music with cues, those made in Studio, rekordbox's
   own, and folders of five songs or more. Each song goes with its cues, style and notes; a style only guessed from its
   artist stays out. Spotify's songs do too, because rekordbox takes files only.
-  **Decks** opens two of them above the library, played from the screen or a controller, without sync. *1* and *2* beside a
-  song on this computer load it, as do the controller's BROWSE and LOAD. Echo, reverb, roll, gate and flanger follow each
+  **Decks** opens two of them above the library, played from the screen or a controller, without sync. *Deck 1* and *Deck 2*
+  on a local card, in My playlist, on the track page or beside the player's waveform load that file. On Music,
+  loading one deck leaves the other playing. From another page the buttons open Music on the chosen deck.
+  The controller's BROWSE and LOAD skip short samples. Echo, reverb, roll, gate and flanger follow each
   deck's beat; the FLX4's BEAT FX, SMART CFX and PAD FX play them. *Beatmatch analysis* compares both decks'
   positions on their beat grids for 10 seconds and gives the tempo difference, beat offset, bars and bass overlap, each
   with its meaning. An offset that moves has no value, and bars are not compared on a grid Studio estimated. There is no

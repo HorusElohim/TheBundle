@@ -2,6 +2,7 @@
 // own player in a frame. One song at a time, so a Spotify track never overlaps another: its terms forbid that. The list a
 // song was started from is its queue, and both follow the owner from page to page.
 
+import { deckButtons } from "./deck-targets.js";
 import { cover, deckUrl, keyOf, time, title, waveOf } from "./tracks.js";
 import { element } from "./ui.js";
 import { Wave } from "./wave.js";
@@ -83,7 +84,7 @@ function sound(at, paused) {
   }
   const name = element(track.id ? "a" : "div", { className: "dock-name" }, [element("strong", { textContent: title(track) }), element("small", { textContent: track.artist ?? "" })]);
   if (track.id) name.href = `/audio/tracks/${encodeURIComponent(track.id)}`;
-  return { lead: [cover(track), name], toggle: [toggle], main: [canvas, clock] };
+  return { lead: [cover(track), name], toggle: [toggle], main: [canvas, clock, ...deckButtons(track)] };
 }
 
 function spotify() {

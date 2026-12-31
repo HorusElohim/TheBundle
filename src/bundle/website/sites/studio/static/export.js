@@ -201,7 +201,8 @@ function reviewLinks() {
   const links = getting.elements.links;
   const { maxLinks, textLimit } = links.dataset;
   const urls = links.value.match(/https:\/\/www\.youtube\.com\/watch\?v=[\w-]{11}/g) ?? [];
-  const limit = new Set(urls).size > Number(maxLinks) ? `Keep up to ${maxLinks} distinct videos at a time.`
+  const limit = !maxLinks || !textLimit ? "Restart Studio and reload this page to review playlist links."
+    : new Set(urls).size > Number(maxLinks) ? `Keep up to ${maxLinks} distinct videos at a time.`
     : links.value.length > Number(textLimit) ? `Keep up to ${textLimit} characters at a time.` : "";
   links.setCustomValidity(limit);
   status(part("link-review"), limit || (urls.length ? `${plural(urls.length, "link")} · Review before continuing.` : ""), Boolean(limit));

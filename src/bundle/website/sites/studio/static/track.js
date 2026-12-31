@@ -1,3 +1,4 @@
+import { deckButtons } from "./deck-targets.js";
 import { shortcut } from "./audio-keys.js";
 // One track: its waveform and phrases, its hot cues, an edit cut on its beats, and what mixes after it.
 
@@ -106,10 +107,7 @@ async function open() {
   const [detail, columns] = await Promise.all([api(url), waveOf({ id: page.dataset.track })]);
   wave.columns = columns;
   show(detail);
-  page.querySelector(".page-head .actions").prepend(youtubeLink(track));
-  const toDeck = part("to-deck");
-  toDeck.href = `/audio?deck1=${encodeURIComponent(track.id)}`;
-  toDeck.hidden = !track.available;
+  part("track-actions").replaceChildren(youtubeLink(track), ...deckButtons(track));
   if (track.source === "spotify") {
     part("play").disabled = false;
     part("play").addEventListener("click", () => playInDock(track));

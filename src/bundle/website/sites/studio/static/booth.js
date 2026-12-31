@@ -5,7 +5,8 @@ import { shortcut } from "./audio-keys.js";
 import { Booth, compare } from "./deck.js";
 import { EFFECTS, PAD_EFFECTS, lengthName } from "./effects.js";
 import { allowed, connect } from "./midi.js";
-import { youtubeLink, bpm, cover, forPractice, keyChip, signed, time, title } from "./tracks.js";
+import { forPractice } from "./deck-targets.js";
+import { youtubeLink, bpm, cover, keyChip, signed, time, title } from "./tracks.js";
 import { api, element, plural, status, when } from "./ui.js";
 import { Wave, cueColor } from "./wave.js";
 
@@ -112,7 +113,7 @@ function act(work) {
 function press(deck) {
   show(true);
   if (deck.buffer) act(() => deck.toggle());
-  else say(crate.songs.some(forPractice) ? `Deck ${deck.number} is empty. Press ${deck.number} beside a song below to load it.` : "No song in this list is on this computer right now. Plug in the drive that holds your music, or choose another list.", true);
+  else say(crate.songs.some(forPractice) ? `Deck ${deck.number} is empty. Press Deck ${deck.number} beside a song below to load it.` : "No song in this list is on this computer right now. Plug in the drive that holds your music, or choose another list.", true);
 }
 
 function drawPads({ deck, pads }) {
@@ -209,14 +210,7 @@ function browse(steps) {
   if (crate.chosen) crate.reveal(crate.chosen);
 }
 
-// One button per deck beside each song that is on this computer.
-export function deckButtons(track) {
-  if (!forPractice(track)) return [];
-  return [element("span", { className: "to-deck" }, booth.decks.map((deck) => {
-    const label = `Load ${title(track)} on deck ${deck.number}`;
-    return element("button", { type: "button", textContent: String(deck.number), title: label, ariaLabel: label, onclick: () => loadDecks({ [deck.number]: track }) });
-  }))];
-}
+page.addEventListener("load-decks", ({ detail }) => loadDecks(detail));
 
 // Load songs by deck number and bring the decks into view.
 export function loadDecks(songs) {

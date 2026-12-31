@@ -3,10 +3,11 @@
 
 import { playlistThunder } from "./video-links.js";
 import { shortcut } from "./audio-keys.js";
-import { crate, deckButtons, loadDecks } from "./booth.js";
+import { crate, loadDecks } from "./booth.js";
+import { deckButtons, offerPair } from "./deck-targets.js";
 import { syncRows, updateRow } from "./rows.js";
 import { forgetSpotify, keep } from "./selection.js";
-import { finder, forPractice, keyOf, title, trackRow } from "./tracks.js";
+import { finder, keyOf, title, trackRow } from "./tracks.js";
 import { api, day, element, plural, status } from "./ui.js";
 
 const PAGE = 60;
@@ -162,9 +163,7 @@ async function openPlaylist() {
     part("recover").hidden = !playlist.length;
     part("folder").hidden = !missing;
     part("cue-export").href = `/audio/export?playlist=${encodeURIComponent(value)}`;
-    const [first, second] = new Map(ready.filter(forPractice).map((track) => [track.id, track])).values();
-    part("practise").hidden = !first;
-    part("practise").onclick = () => loadDecks({ 1: first, 2: second });
+    offerPair(part("practise"), ready);
     draw();
     await load(); // Keep All my music and its counts in step with newly indexed files.
   } catch (error) {

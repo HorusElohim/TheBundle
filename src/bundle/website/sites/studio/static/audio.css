@@ -86,7 +86,7 @@ circle.now { stroke: var(--accent) !important; stroke-width: 5; animation: beat 
 .track-time { color: var(--muted); }
 .track-row.chosen { background: var(--raise); box-shadow: inset 3px 0 var(--accent); }
 .to-deck { display: flex; gap: .3rem; }
-.to-deck button { --deck-color: var(--accent); min-width: 2.3rem; min-height: 2.3rem; padding: 0; border-color: color-mix(in srgb, var(--deck-color) 55%, var(--edge)); color: var(--deck-color); }
+.to-deck button { --deck-color: var(--accent); flex: 1; min-width: 3.9rem; min-height: 2.75rem; white-space: nowrap; padding: 0 .4rem; font-size: .82rem; border-color: color-mix(in srgb, var(--deck-color) 55%, var(--edge)); color: var(--deck-color); }
 .to-deck button:last-child { --deck-color: #8dbffc; }
 .to-deck button:hover { background: var(--deck-color); color: var(--bg); }
 
@@ -231,6 +231,16 @@ input[type="range"] { min-height: 1.8rem; padding: 0; border: 0; background: non
 .dock-name small { color: var(--muted); }
 .dock-player { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: .2rem 1rem; align-items: center; min-width: 0; }
 .framed .dock-player { grid-template-columns: minmax(0, 1fr); max-width: 44rem; }
+.dock-player:has(.to-deck) { grid-template-columns: minmax(0, 1fr) auto auto; }
+@media (min-width: 801px) and (max-width: 1200px) {
+  .dock:not(.framed) { grid-template-columns: 3.4rem minmax(0, 1fr) auto minmax(0, 2.5fr) auto; gap: .55rem; padding-inline: 1rem; }
+}
+@media (max-width: 1050px) {
+  .dock-player:has(.to-deck) { grid-template-columns: minmax(0, 1fr) auto; gap: .1rem .5rem; }
+  .dock-player:has(.to-deck) .dock-wave { grid-column: 1; }
+  .dock-player:has(.to-deck) .dock-time { grid-column: 1; font-size: .75rem; }
+  .dock-player .to-deck { grid-area: 1 / 2 / span 2 / 3; }
+}
 .dock-wave { display: block; width: 100%; height: 3rem; border-radius: var(--radius-small); cursor: pointer; touch-action: none; }
 .dock-time { color: var(--muted); font-size: .88rem; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .dock iframe { width: 100%; height: 80px; border: 0; border-radius: 12px; }
@@ -615,7 +625,7 @@ details.made summary { color: var(--text); font-weight: 600; cursor: pointer; }
 .track-card > .youtube-link { flex-wrap: wrap; }
 .track-card.suggestion > .youtube-link { grid-area: video; }
 .track-list:not(.covers, .narrow) .track-row.listed { grid-template: "play art name note key bpm time video" auto / 2.4rem 3.35rem minmax(0, 1.3fr) minmax(0, 1fr) 3rem 3.2rem 3.4rem var(--tools, auto); gap: .25rem .7rem; }
-[data-tracks] { --tools: 17.6rem; } /* room for the deck buttons, so the columns line up with rows that have none */
+[data-tracks] { --tools: 20.8rem; } /* room for the deck buttons, so the columns line up with rows that have none */
 .track-list.narrow .track-row, .suggestion.track-card { display: grid; grid-template: "play art name key" auto "play art name bpm" auto "note note note note" auto "video video video video" auto / 2.25rem 2.6rem minmax(0, 1fr) 3rem; gap: .15rem .5rem; padding: .6rem; }
 .track-list.narrow .track-row:not(.listed) { grid-template-columns: 0 2.6rem minmax(0,1fr) 3rem; }
 :is(.track-list.narrow, .mix-songs, .results) .track-card .track-time { display: none; }
@@ -623,6 +633,10 @@ details.made summary { color: var(--text); font-weight: 600; cursor: pointer; }
 :is(.track-list.narrow, .mix-songs, .results) .track-note:empty { display: none; }
 :is(.track-list.narrow, .mix-songs, .results) .youtube-link { width: 100%; justify-content: flex-end; }
 :is(.track-list.narrow, .mix-songs, .results) .youtube-link a { margin-right: auto; }
+.covers .track-row .to-deck { flex-basis: 100%; }
+@container (max-width: 370px) {
+  .track-row .youtube-link:has(.to-deck) > a:first-child { font-size: 0; gap: 0; }
+}
 .covers .track-row .key-chip { width: 100%; }
 .covers .track-row .track-name { align-self: start; }
 .track-list.covers .youtube-link { width: 100%; gap: .15rem; justify-content: space-between; }
@@ -636,6 +650,10 @@ details.made summary { color: var(--text); font-weight: 600; cursor: pointer; }
 .download progress { grid-area: bar; }
 @container (max-width: 900px) {
   .track-list:not(.covers, .narrow) .track-row.listed { grid-template: "play art name key bpm time" auto "note note note video video video" auto / 2.4rem 2.8rem minmax(0,1fr) 3.3rem 3.4rem 4rem; }
+}
+@container (590px < width <= 900px) {
+  [data-tracks]:not(.covers) .track-row.listed:has(.to-deck) { grid-template-areas: "play art name key bpm time" "note note note note note note" "video video video video video video"; }
+  [data-tracks]:not(.covers) .track-row.listed:has(.to-deck) .youtube-link { justify-self: end; }
 }
 @container (max-width: 590px) {
   .track-list:not(.covers, .narrow) .track-row.listed { grid-template: "art name key play" auto "art name bpm play" auto "note note note note" auto "video video video video" auto / 3.2rem minmax(0,1fr) 3rem 2.75rem; gap: .15rem .6rem; }

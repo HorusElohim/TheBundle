@@ -1272,6 +1272,37 @@ def test_audio_refresh_preserves_matching_rows_and_layout(audio_page):
     page.locator("[data-empty]").wait_for()
 
 
+def test_music_routes_auditions_and_playlist_picks_to_either_deck_in_place(audio_page):
+    page, url = audio_page
+    page.goto(f"{url}/audio")
+    page.set_viewport_size({"width": 390, "height": 860})
+    row = page.locator("[data-tracks] [data-id=kicks]")
+    row.wait_for()
+    assert row.locator(".to-deck button").all_text_contents() == ["Deck 1", "Deck 2"]
+    row.locator(".pick").click()
+    row.locator(".track-play").click()
+    for width in (820, 390):
+        page.set_viewport_size({"width": width, "height": 860})
+        assert page.locator(".dock-wave").evaluate("canvas => canvas.clientWidth >= 140")
+    page.locator(".dock").get_by_role("button", name="Load Kicks & co on deck 1").click()
+    first = page.locator('[data-deck="1"]')
+    first.locator(".deck-head strong").filter(has_text="Kicks & co").wait_for()
+    first.locator(".play").click()
+    playing = first.locator(".play.on").element_handle()
+    page.locator("[data-open-crate]").click()
+    page.locator("[data-selection]").get_by_role("button", name="Load Kicks & co on deck 2").click()
+    page.locator('[data-deck="2"] .deck-head strong').filter(has_text="Kicks & co").wait_for()
+    assert playing.evaluate("el => el.isConnected && el.classList.contains('on')")
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+
+
+def test_track_detail_can_send_the_file_to_deck_two(audio_page):
+    page, url = audio_page
+    page.goto(f"{url}/audio/tracks/kicks")
+    page.locator(".page-head").get_by_role("button", name="Load Kicks & co on deck 2").click()
+    page.locator('[data-deck="2"] .deck-head strong').filter(has_text="Kicks & co").wait_for()
+
+
 def test_songs_load_on_the_decks_from_the_library_and_one_thing_plays_at_a_time(audio_page):
     page, url = audio_page
     page.goto(f"{url}/audio")
@@ -1551,6 +1582,9 @@ def test_long_playlist_paste_keeps_every_line_for_review(audio_page):
     assert "50" in field.evaluate("field => field.validationMessage")
     field.fill(links.splitlines()[0])
     assert field.evaluate("field => field.checkValidity()")
+    field.evaluate("field => { field.dataset.maxLinks = field.dataset.textLimit = ''; }")  # older running server
+    field.fill(links.splitlines()[1])
+    assert "Restart Studio" in page.locator("[data-link-review]").text_content()
 
 
 def test_first_video_copies_one_watch_url_on_request(audio_page, spotify, monkeypatch):

@@ -18,7 +18,6 @@ export const signed = (value, digits = 1) => {
 };
 export const title = (track) => track.title ?? (track.source === "spotify" ? "Name not known yet" : "Untitled");
 export const keyOf = (track) => track.id || track.spotify_id;
-export const forPractice = (track) => track.available && track.duration_s >= 30; // shorter files are samples
 export const RELATION = { same: "same key", relative: "relative key", neighbour: "adjacent key", clash: "keys clash", unknown: "key unknown" };
 
 // Neighbours on the wheel get neighbouring hues, so tracks that blend look alike.

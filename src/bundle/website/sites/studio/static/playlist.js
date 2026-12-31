@@ -3,7 +3,8 @@ import { shortcut } from "./audio-keys.js";
 import { lastFile, written } from "./exports.js";
 import { draft, rename } from "./selection.js";
 import { syncRows, updateRow } from "./rows.js";
-import { forPractice, trackRow } from "./tracks.js";
+import { deckButtons, offerPair } from "./deck-targets.js";
+import { trackRow } from "./tracks.js";
 import { api, element, plural, status } from "./ui.js";
 
 const sheet = document.querySelector("[data-playlist-sheet]");
@@ -28,12 +29,9 @@ function render() {
   part("selection-summary").textContent = count ? `${plural(count, "song")} · Saved in this browser. Use ✓ to remove.` : "Use + on any track. Your picks stay together across tools.";
   if (!sheet.open) return;
   queue = draft.tracks.map((entry) => ({ ...entry, ...library.get(entry.id), spotify_id: entry.spotify_id || library.get(entry.id)?.spotify_id }));
-  const pair = queue.filter(forPractice).slice(0, 2);
-  const decks = part("decks-selection");
-  decks.hidden = !pair.length;
-  decks.href = `/audio?${new URLSearchParams(pair.map(({ id }, index) => [`deck${index + 1}`, id]))}`;
+  offerPair(part("decks-selection"), queue);
   syncRows(part("selection"), queue, (track) => track.id || track.spotify_id, (row, track) => updateRow(row, track,
-    () => trackRow(track, { queue: () => queue })));
+    () => trackRow(track, { queue: () => queue, tools: deckButtons(track) })));
 }
 async function open() {
   sheet.showModal();
