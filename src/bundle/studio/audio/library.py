@@ -57,7 +57,7 @@ from .listenbrainz import ListenBrainz
 from .model import SONG_S, Analysis, Collection, Cue, Track
 from .pipeline import Pipeline
 from .placing import Placing
-from .radio import Map, Mix, Radio, key_of
+from .radio import Branch, Map, Mix, Radio, key_of
 from .rekordbox import RekordboxUnavailable, library_xml, read_analysis, read_collection, read_wave, stamp
 from .spotify import Spotify, SpotifyError
 from .styles import BY_ID
@@ -462,9 +462,20 @@ class AudioService:
     async def learn_radio(self) -> None:
         self.radio.learn(await self._all_music())
 
-    async def mix(self, seeds: list[str], new: float, count: int, first: str | None) -> Mix:
+    async def expand_artist(self, *, artist: str | None = None, name: str | None = None) -> Branch:
         try:
-            return await self.radio.mix(await self._all_music(), seeds, new, count, first)
+            branch = await self.radio.expand(await self._all_music(), artist, name)
+        except SpotifyError as error:
+            raise AudioConflict(str(error)) from error
+        except (httpx.HTTPError, KeyError, ValueError) as error:
+            raise AudioConflict("Artist lookup is unavailable. Try again in a moment.") from error
+        if branch is None:
+            raise AudioConflict("This artist is no longer on the map. Search by name to add them again.")
+        return branch
+
+    async def mix(self, seeds: list[str], new: float, count: int, first: str | None, new_artists: float) -> Mix:
+        try:
+            return await self.radio.mix(await self._all_music(), seeds, new, count, first, new_artists)
         except SpotifyError as error:
             raise AudioConflict(str(error)) from error
         except httpx.HTTPError as error:

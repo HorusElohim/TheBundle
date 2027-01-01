@@ -16,6 +16,15 @@
       <p class="sub" data-summary>Reading your music…</p>
     <p class="error" data-problem hidden></p>
 
+    <form class="artist-search" data-artist-search>
+      <input type="search" data-search list="artists" maxlength="100" required aria-label="Find an artist or song" placeholder="Find an artist or song" autocomplete="off">
+      <datalist id="artists"></datalist>
+      <button type="submit">Find</button>
+      <button type="button" data-surprise hidden>Surprise me</button>
+    </form>
+    <p class="hint">Search the map or enter an artist’s full name to look beyond it with Spotify and ListenBrainz.</p>
+    <p class="status" data-branch-status role="status"></p>
+
     <section class="card tuning" aria-labelledby="start-title" data-invite hidden>
       <div class="tuning-copy">
         <h2 id="start-title">Find artists who belong in the same set</h2>
@@ -29,13 +38,11 @@
     <div class="radio-view" data-view hidden>
       <figure class="music-map">
         <div class="map-tools">
-          <input type="search" data-search list="artists" aria-label="Find an artist or song" placeholder="Find an artist or song" autocomplete="off">
-          <datalist id="artists"></datalist>
           <button type="button" data-zoom="0.6" aria-label="Zoom in">+</button><button type="button" data-zoom="1.6" aria-label="Zoom out">−</button><button type="button" data-whole aria-label="Show the whole map">All</button>
         </div>
         <svg data-map role="group" aria-label="Your music. Each circle is an artist, each dot one of your songs."></svg>
         <div class="tree-tip" data-tip hidden></div>
-        <figcaption class="hint"><span class="leaf-key"></span> Your artists, a dot for each song &nbsp; <span class="leaf-key ring"></span> Artists you could discover. In rows below: artists nobody has connected to the others yet. Drag to move, pinch to zoom.</figcaption>
+        <figcaption class="hint"><span class="leaf-key"></span> Your artists, a dot for each song &nbsp; <span class="leaf-key ring"></span> Artists to explore. Use Expand beside a chosen name to see who listeners play nearby. Drag to move, pinch to zoom.</figcaption>
       </figure>
 
       <a class="button jump" href="#playlist" data-jump hidden></a>
@@ -43,11 +50,17 @@
         <div data-empty-mix>
           <h2>Start from an artist you like</h2>
           <p class="hint">Click a circle on the map. Click a second one to blend both.</p>
-          <button type="button" data-surprise>Surprise me</button>
         </div>
         <div class="mix-body" data-mix hidden>
           <ul class="seeds" data-seeds aria-label="Playing around"></ul>
+          <div class="segments presets" role="group" aria-label="Discovery mode">
+            <button type="button" data-preset="0">Familiar</button>
+            <button type="button" data-preset="50" aria-pressed="true">Explore</button>
+            <button type="button" data-preset="100">Deep discovery</button>
+          </div>
           <label class="blend"><span>My music</span><input type="range" min="0" max="100" step="10" value="50" data-new aria-label="How much new music"><span>New music</span></label>
+          <label class="blend"><span>My artists</span><input type="range" min="0" max="100" step="10" value="50" data-new-artists aria-label="New artists among new songs"><span>New artists</span></label>
+          <p class="hint" data-balance></p>
           <div class="actions">
             <select data-count aria-label="Length of the playlist"><option value="15">15 songs</option><option value="30" selected>30 songs</option><option value="50">50 songs</option><option value="100">100 songs</option></select>
             <button type="button" data-shuffle>Shuffle</button><button type="button" data-clear>Start over</button>

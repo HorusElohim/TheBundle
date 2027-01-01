@@ -470,6 +470,9 @@ class FakeSpotify:
         ids = [f"{artist[:2]}{n:020d}" for n in range(10)]
         by = [{"name": artist}]
         found = [{"id": k, "name": n, "duration_ms": 200_000, "artists": by} for k, n in zip(ids, names, strict=True)]
+        if artist == "Friend":
+            for track in found[4:]:
+                track["artists"] = [*by, {"name": "Two"}]
         return JSONResponse({"tracks": {"items": [*found, None]}})
 
     async def _video(self, request) -> JSONResponse:
@@ -509,12 +512,17 @@ class FakeSpotify:
     async def _who(self, request) -> JSONResponse:
         """ListenBrainz: it knows the Spotify song and its two artists."""
         songs = await request.json()
+        if songs and songs[0]["artist_credit_name"] == "Offline":
+            return JSONResponse({}, 503)
+        if songs and songs[0]["artist_credit_name"] == "Atlas":
+            return JSONResponse([{"index": 0, "artist_mbids": ["atlas"]}])
         known = [index for index, song in enumerate(songs) if song["recording_name"] == "Real name"]
         return JSONResponse([{"index": index, "artist_mbids": ["one", "two"]} for index in known])
 
     async def _near(self, request) -> JSONResponse:
         ((asked,),) = [question["artist_mbids"] for question in await request.json()]
         near = {"one": [("friend", "Friend", 90), ("star", "Star", 100)], "two": [("artist", "The Artist", 50)]}
+        near.update(atlas=[("orbit", "Orbit", 60)], orbit=[("ember", "Ember", 90)])
         near["artist"] = [("star", "Star", 10_000), ("friend", "Friend", 80)]
         rows = [{"artist_mbid": key, "name": name, "score": score} for key, name, score in near.get(asked, [])]
         return JSONResponse([{**row, "reference_mbid": asked} for row in rows])
@@ -874,6 +882,52 @@ def test_a_radio_mixes_own_and_new_songs_and_becomes_a_spotify_playlist(radio, s
     assert "Night" in {playlist["name"] for playlist in listed}
 
 
+def test_deep_discovery_excludes_library_credits_even_on_new_collaborations(radio, spotify):
+    with radio() as app:
+        learned(app)
+        ask = {"artists": ["one"], "new": 1, "count": 10}
+        deep = app.post("/api/audio/radio/mix", json={**ask, "new_artists": 1}).json()
+        assert {song["artist"] for song in deep["songs"]} == {"Friend", "Star"}
+        assert all(song["new_artist"] and song["new"] for song in deep["songs"])
+        assert 'artist:"Two"' not in spotify.asked  # a second credit in the library
+        known = app.post("/api/audio/radio/mix", json={**ask, "new_artists": 0}).json()
+        assert {song["artist"] for song in known["songs"]} == {"One", "Two", "The Artist"}
+        assert all(not song["new_artist"] and song["new"] for song in known["songs"])
+        blend = app.post("/api/audio/radio/mix", json={**ask, "new_artists": 0.4}).json()
+        assert sum(song["new_artist"] for song in blend["songs"]) == 4
+        assert app.post("/api/audio/radio/mix", json={**ask, "new_artists": 1.5}).status_code == 422
+
+
+def test_expand_artist_outside_the_library_and_follow_their_neighbours(radio, spotify):
+    with radio() as app:
+        route = "/api/audio/radio/expand"
+        start = app.post(route, json={"name": "Atlas"})
+        assert start.status_code == 200
+        assert start.json()["artist"] == {"id": "atlas", "name": "Atlas"}
+        assert start.json()["neighbours"] == [{"id": "orbit", "name": "Orbit"}]
+        branch = app.post(route, json={"artist": "orbit"}).json()
+        assert branch["neighbours"] == [{"id": "ember", "name": "Ember"}]
+        assert app.get("/api/audio/radio").json()["started"] is False
+        ask = {"artists": ["orbit"], "new": 1, "new_artists": 1, "count": 5}
+        mix = app.post("/api/audio/radio/mix", json=ask).json()
+        assert {song["artist"] for song in mix["songs"]} == {"Orbit", "Ember"}
+        assert app.post(route, json={"artist": "not-on-map"}).status_code == 409
+        assert app.post(route, json={"name": "Atlas"}, headers={"Origin": "https://bad.example"}).status_code == 403
+        assert app.post(route, json={"name": "  "}).status_code == 422
+        assert app.post(route, json={"name": "Atlas", "artist": "one"}).status_code == 422
+        assert app.post(route, json={"name": "Not Filed"}).json()["artist"]["name"] == "Not Filed"
+
+
+def test_artist_lookup_keeps_spotify_tracks_when_the_neighbour_service_is_down(radio):
+    with radio() as app:
+        result = app.post("/api/audio/radio/expand", json={"name": "Offline"})
+        assert result.status_code == 200
+        branch = result.json()
+        assert "ListenBrainz" in branch["problem"]
+        ask = {"artists": [branch["artist"]["id"]], "new": 1, "new_artists": 1, "count": 5}
+        assert {song["artist"] for song in app.post("/api/audio/radio/mix", json=ask).json()["songs"]} == {"Offline"}
+
+
 def test_without_spotifys_permission_no_playlist_is_made_and_the_sign_in_returns_to_the_radio(radio, spotify, tmp_path):
     file = tmp_path / "studio" / "audio" / "spotify.json"
     file.write_text(json.dumps({**json.loads(file.read_text()), "scope": "user-library-read"}))
@@ -1200,6 +1254,45 @@ def test_style_radio_keeps_the_mix_when_switching_maps(audio_page):
     page.goto(f"{url}/audio/styles")
     page.locator("[data-tree]").wait_for()
     assert page.locator("[data-mode=styles]").get_attribute("aria-pressed") == "true"
+
+
+def test_artist_discovery_search_expand_and_keep_the_shared_playlist(audio_page):
+    page, url = audio_page
+    page.goto(f"{url}/audio/radio")
+    search = page.get_by_label("Find an artist or song", exact=True)
+    search.fill("Atlas")
+    search.press("Enter")
+    page.locator("[data-map] g[data-artist=orbit]").wait_for()
+    page.locator("#playlist .track-card").first.wait_for()
+    page.locator("#playlist .pick").first.click()
+    page.locator("[data-map] g[data-artist=orbit]").press("Enter")
+    page.get_by_role("button", name="Expand Orbit").click()
+    page.locator("[data-map] g[data-artist=ember]").wait_for()
+    assert page.request.get(f"{url}/api/audio/radio").json()["started"] is False
+    page.locator("[data-open-crate]").click()
+    assert page.locator("[data-selection] .track-card").count() == 1
+
+
+def test_radio_discovery_controls_exclude_known_artists_and_switch_neighbourhoods(audio_page):
+    page, url = audio_page
+    page.goto(f"{url}/audio/radio")
+    page.get_by_role("button", name="Draw my map").click()
+    page.locator("[data-map] g.artist[data-artist=one]").press("Enter", timeout=10000)
+    page.locator("#playlist .track-card").first.wait_for()
+    for mode, tracks, fraction in [("Familiar", "0", "0"), ("Explore", "50", "50"), ("Deep discovery", "100", "100")]:
+        with page.expect_response("**/radio/mix") as reply:
+            page.get_by_role("button", name=mode, exact=True).click()
+        assert reply.value.request.post_data_json["new_artists"] == int(fraction) / 100
+        assert page.locator("[data-new]").input_value() == tracks
+        assert page.locator("[data-new-artists]").input_value() == fraction
+    page.locator("#playlist:not([aria-busy]) .track-card").first.wait_for()
+    assert all(note.startswith("New artist") for note in page.locator("#playlist .track-note").all_text_contents())
+    for width in (1440, 820, 390, 360, 1440):
+        page.set_viewport_size({"width": width, "height": 860})
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    page.get_by_role("button", name="Surprise me").click()
+    page.get_by_role("button", name="Take out One").wait_for(state="hidden")
+    assert page.locator("[data-seeds] .expand").count() == 1
 
 
 def test_audio_shortcuts_switch_views_and_leave_typing_alone(audio_page):

@@ -71,10 +71,19 @@ class StyleRequest(Data):
     style: str | None = Field(max_length=40)  # None: what Studio found by itself
 
 
+class ArtistLookup(Data):
+    name: str = Field(min_length=1, max_length=100, pattern=r"\S")
+
+
+class ArtistExpansion(Data):
+    artist: str = Field(min_length=1, max_length=180)
+
+
 class MixRequest(Data):
     artists: list[str] = Field(min_length=1, max_length=8)
     new: float = Field(default=0.5, ge=0, le=1)  # how much of it is music not in the library
     count: int = Field(default=30, ge=5, le=100)
+    new_artists: float = Field(default=0.5, ge=0, le=1)  # fraction of new songs by unfamiliar artists
     first: str | None = Field(default=None, max_length=80)  # the song it starts with
 
 
@@ -276,9 +285,16 @@ async def learn_radio(service: Service):
     return await service.radio_map()
 
 
+@page.router.post("/api/audio/radio/expand", dependencies=guarded)
+async def expand_radio(service: Service, body: ArtistLookup | ArtistExpansion):
+    if isinstance(body, ArtistLookup):
+        return await service.expand_artist(name=body.name.strip())
+    return await service.expand_artist(artist=body.artist)
+
+
 @page.router.post("/api/audio/radio/mix", dependencies=guarded)
 async def mix(service: Service, body: MixRequest):
-    return await service.mix(body.artists, body.new, body.count, body.first)
+    return await service.mix(body.artists, body.new, body.count, body.first, body.new_artists)
 
 
 @page.router.post("/api/audio/radio/playlist", status_code=201, dependencies=guarded)

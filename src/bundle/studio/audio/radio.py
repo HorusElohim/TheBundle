@@ -33,7 +33,6 @@ import random
 import re
 import statistics
 from collections import Counter, defaultdict
-from contextlib import suppress
 from typing import TYPE_CHECKING, Any
 
 import httpx
@@ -93,6 +92,18 @@ class Started(Data):
     id: str = "map"
 
 
+class Artist(Data):
+    id: str
+    name: str
+
+
+class Branch(Data):
+    artist: Artist
+    neighbours: list[Artist]
+    weights: dict[str, float] = Field(default_factory=dict)
+    problem: str | None = None
+
+
 class Pick(Data):
     """A song of a radio."""
 
@@ -100,6 +111,7 @@ class Pick(Data):
     artist: str
     spotify_id: str
     new: bool  # not in the owner's library
+    new_artist: bool = False  # every credit on this song is outside the library
     near: str  # the artist on the map it belongs to
     track: str | None = None  # its id in the library
     duration_s: float
@@ -128,7 +140,13 @@ def song_of(track: Track) -> tuple[str, str]:
 class Map:
     """The library's artists and how close they are. Built from what is known; asks nobody."""
 
-    def __init__(self, tracks: list[Track], identities: dict[str, Identity], company: dict[str, Company]) -> None:
+    def __init__(
+        self,
+        tracks: list[Track],
+        identities: dict[str, Identity],
+        company: dict[str, Company],
+        expanded: dict[str, str] | None = None,
+    ) -> None:
         self.tracks = {key_of(track): track for track in tracks}
         self.names: dict[str, str] = {}
         self.songs: dict[str, list[str]] = defaultdict(list)
@@ -141,6 +159,10 @@ class Map:
                 for other in people:
                     if one != other:
                         self.links[one][other] = TOGETHER
+        self.familiar = {plain(name) for name in self.names.values()}
+        self.familiar_ids = set(self.names) | self.recognised
+        for key, name in (expanded or {}).items():
+            self.names.setdefault(key, name)
         # Superstars are played next to everybody. A score counts by what it is to both: high for one and little for the
         # other is not close.
         most: Counter[str] = Counter()
@@ -257,7 +279,7 @@ class Map:
         for artist in self.own:
             closest = sorted(self.links[artist].items(), key=lambda link: -link[1])[:CLOSEST]
             for place, (other, _) in enumerate(closest):
-                if not self.songs.get(other) and not other.startswith("name:"):
+                if plain(self.names[other]) not in self.familiar and not other.startswith("name:"):
                     weight[other] += 1 / (place + 3)
                     backers[other] += 1
         return [artist for artist, _ in weight.most_common() if backers[artist] > 1][:NEW_ARTISTS]
@@ -293,6 +315,7 @@ class Radio:
         self._identities = {one.id: one for one in map(Identity.model_validate_json, store.records("identities"))}
         self._company = {one.id: one for one in map(Company.model_validate_json, store.records("company"))}
         self._started = bool(store.records("started"))
+        self._expanded: dict[str, str] = {}  # session roots, not library credits or consent to scan
         self._absent: set[str] = set()  # searched for on Spotify and not there; not asked again until a restart
         self._work: asyncio.Task[None] | None = None
         self.problem: str | None = None
@@ -320,17 +343,27 @@ class Radio:
             for key in known:
                 self._store.drop(table, key)
             known.clear()
+        self._expanded.clear()
         self._store.drop("started", Started().id)
         self._started = False
 
-    def map(self, tracks: list[Track]) -> Map:
+    def map(self, tracks: list[Track], *, branches: bool = False) -> Map:
         songs = [track for track in tracks if track.title and (track.duration_s >= SONG_S or not track.id)]
-        return Map(songs, self._identities, self._company)
+        known = Map(songs, self._identities, self._company, self._expanded if branches else None)
+        # A short file without a map dot still makes all of its credits familiar.
+        known.familiar.update(plain(name) for track in tracks for name in (*track.artists, *known.credited(track)))
+        return known
 
     def view(self, tracks: list[Track]) -> dict[str, Any]:
         known = self.map(tracks)
         waiting = len(self._unidentified(known)) + len(self._alone(known))
-        state = {"started": self.started, "learning": self.learning, "waiting": waiting, "problem": self.problem}
+        state = {
+            "started": self.started,
+            "learning": self.learning,
+            "waiting": waiting,
+            "problem": self.problem,
+            "artist_discovery": True,
+        }
         return {**(known.view() if self.started else {"artists": [], "links": []}), **state}
 
     # Learning
@@ -364,7 +397,10 @@ class Radio:
         await self._befriend(tracks)
 
     async def _befriend(self, tracks: list[Track]) -> None:
-        async for near in self._brainz.neighbours(self._alone(self.map(tracks))):
+        await self._neighbours(self._alone(self.map(tracks)))
+
+    async def _neighbours(self, artists: list[str]) -> None:
+        async for near in self._brainz.neighbours(artists):
             found = {artist: Company(id=artist, near=others) for artist, others in near.items()}
             self._store.put("company", list(found.items()))
             self._company |= found
@@ -380,28 +416,88 @@ class Radio:
         self._store.put("identities", list(found.items()))
         self._identities |= found
 
+    async def _lookup(self, name: str) -> Artist:
+        """Use the catalogue credit, then identify the artist from their recordings, never from a namesake alone."""
+        if not self._spotify.connected:
+            raise SpotifyError("Connect Spotify on Music to search beyond the map.")
+        songs = await self._spotify.songs_by(name)
+        if not songs:
+            raise SpotifyError("No Spotify tracks matched that artist. Check the spelling and try again.")
+        credit = next(person for person in songs[0].artists if plain(person) == plain(name))
+        recordings = [(song.title, credit) for song in songs if len(song.artists) == 1]
+        votes: Counter[str] = Counter()
+        if recordings:
+            try:
+                matches = await self._brainz.artists_of(recordings)
+            except (httpx.HTTPError, ValueError, KeyError):
+                log.warning("ListenBrainz artist identification unavailable")
+                matches = {}
+            for ids in matches.values():
+                if len(ids) == 1:
+                    votes.update(ids)
+        best = votes.most_common(2)
+        if best and (len(best) == 1 or best[0][1] > best[1][1]):
+            return Artist(id=best[0][0], name=credit)
+        return Artist(id=f"name:{plain(credit)}", name=credit)
+
+    async def expand(self, tracks: list[Track], artist: str | None, name: str | None) -> Branch | None:
+        """Follow one explicit choice. An artist search must not opt in to scanning the library."""
+        known = self.map(tracks, branches=True)
+        if name:
+            artist = next((key for key, value in known.names.items() if plain(value) == plain(name)), None)
+        if artist is not None and artist in known.names:
+            if artist.startswith("name:") and self._spotify.connected:
+                root = await self._lookup(known.names[artist])
+            else:
+                root = Artist(id=artist, name=known.names[artist])
+        elif name:
+            root = await self._lookup(name)
+        else:
+            return None
+        self._expanded[root.id] = root.name
+        if len(self._expanded) > NEW_ARTISTS:
+            del self._expanded[next(iter(self._expanded))]
+        if root.id.startswith("name:"):
+            return Branch(
+                artist=root,
+                neighbours=[],
+                problem="No verified artist match on ListenBrainz. Showing the artist without connections.",
+            )
+        if root.id not in self._company:
+            try:
+                await self._neighbours([root.id])
+            except (httpx.HTTPError, ValueError, KeyError):
+                return Branch(artist=root, neighbours=[], problem="ListenBrainz is unavailable. Try Expand later.")
+        known = self.map(tracks, branches=True)
+        close = known.links[root.id]
+        ordered = sorted(self.company(root.id) - {root.id}, key=lambda key: (-close[key], key))
+        neighbours = [Artist(id=key, name=known.names[key]) for key in ordered[:CLOSEST]]
+        return Branch(artist=root, neighbours=neighbours, weights={other.id: close[other.id] for other in neighbours})
+
     # Mixing
 
-    async def mix(self, tracks: list[Track], seeds: list[str], new: float, count: int, first: str | None = None) -> Mix:
+    async def mix(
+        self, tracks: list[Track], seeds: list[str], new: float, count: int, first: str | None = None, new_artists: float = 0.5
+    ) -> Mix:
         """`count` songs around the artists `seeds`, about `new` (0 to 1) of them not in the library, `first` leading."""
-        known = self.map(tracks)
+        known = self.map(tracks, branches=True)
         seeds = [seed for seed in seeds if seed in known.names]
         if not seeds:
             return Mix(songs=[])
         wanted = round(count * new)
+        mine, missing = await self._own(known, seeds, count - wanted, first)
         found: list[Pick] = []
         problem = None
-        try:
-            found = await self.discover(known, seeds, wanted) if wanted else []
-        except SpotifyError as error:
-            problem = str(error)
-        except httpx.HTTPError as error:
-            log.warning("no new music: %s", type(error).__name__)
-            problem = "Spotify did not answer, so this is only your own music."
-        mine, missing = await self._own(known, seeds, count - len(found), first)
-        if found and len(mine) + len(found) < count:  # little of the owner's around these artists: more discoveries
-            with suppress(SpotifyError, httpx.HTTPError):
-                found = await self.discover(known, seeds, count - len(mine))
+        if wanted:
+            try:
+                found = await self.discover(known, seeds, count - len(mine), new_artists)
+            except SpotifyError as error:
+                problem = str(error)
+            except httpx.HTTPError as error:
+                log.warning("no new music: %s", type(error).__name__)
+                problem = "Spotify did not answer. Try again in a moment."
+        if new < 1 and len(mine) + len(found) < count and len(mine) == count - wanted and wanted:
+            mine, missing = await self._own(known, seeds, count - len(found), first)
         lead = [pick for pick in mine if first is not None and pick.track == first]
         rest = [pick for pick in [*mine, *found] if pick not in lead]
         random.shuffle(rest)
@@ -461,14 +557,29 @@ class Radio:
             self._store.put("identities", [(key, self._identities[key])])
         return found
 
-    async def discover(self, known: Map, seeds: list[str], count: int) -> list[Pick]:
-        """Songs the owner does not have, by the chosen artists and those near them, closest first."""
+    async def discover(self, known: Map, seeds: list[str], count: int, new_artists: float) -> list[Pick]:
+        """Split the catalogue budget by artist. Never relax either endpoint of the slider."""
         if not self._spotify.connected:
             raise SpotifyError("Connect Spotify on the Music page to get new music too.")
         close = known.close_to(seeds)
-        # A weighted draw, as for the owner's songs; the chosen artists are always asked for.
-        drawn = sorted(close, key=lambda artist: (artist in seeds, random.random() ** (1 / close[artist] ** 2)), reverse=True)
-        return await self._gather(known, {artist: SEED_EACH if artist in seeds else EACH for artist in drawn}, count)
+        # Keep the seeds first, but vary their neighbours on each shuffle.
+        ordered = sorted(close, key=lambda artist: (artist in seeds, random.random() ** (1 / close[artist] ** 2)), reverse=True)
+        wanted = round(count * new_artists)
+        fresh, familiar = [], []
+        for artist in ordered:
+            if artist in known.familiar_ids or plain(known.names[artist]) in known.familiar:
+                familiar.append(artist)
+            else:
+                fresh.append(artist)
+
+        async def take(artists: list[str], number: int, outside: bool) -> list[Pick]:
+            each = {artist: SEED_EACH if artist in seeds else EACH for artist in artists}
+            return await self._gather(known, each, number, outside)
+
+        picks = await take(fresh, count if not familiar and new_artists > 0 else wanted, True)
+        if new_artists < 1:
+            picks += await take(familiar, count - len(picks), False)
+        return picks
 
     async def around(self, known: Map, circles: list[dict[str, float]], count: int) -> list[Pick]:
         """New songs for a cluster: by the closest artists of each circle in turn, two by its own and one by the others."""
@@ -483,9 +594,11 @@ class Radio:
                     each.setdefault(artist, EACH if circle[artist] == 1 else 1)
         return await self._gather(known, each, count)
 
-    async def _gather(self, known: Map, each: dict[str, int], count: int) -> list[Pick]:
+    async def _gather(self, known: Map, each: dict[str, int], count: int, outside: bool | None = None) -> list[Pick]:
         """Songs the owner does not have, by these artists in order, so many by each."""
-        artists = list(each)
+        if not count:
+            return []
+        artists = list(each)[: max(CLOSEST, count)] if outside is not None else list(each)
         owned = {(core(track.title or ""), plain(name)) for track in known.tracks.values() for name in known.credited(track)}
         picks: list[Pick] = []
         for start in range(0, len(artists), SEARCHES_AT_ONCE):
@@ -496,6 +609,12 @@ class Radio:
             for artist, songs in zip(asked, answers, strict=True):
                 fresh = []
                 for song in random.sample(songs, len(songs)):
+                    if outside is not None:
+                        credits = {plain(name) for name in song.artists}
+                        if outside and credits & known.familiar:
+                            continue
+                        if not outside and not credits <= known.familiar:
+                            continue
                     names = {(core(song.title), plain(name)) for name in song.artists}
                     if not _VARIANT.search(song.title) and not names & owned:
                         owned |= names
@@ -506,6 +625,7 @@ class Radio:
                         artist=", ".join(song.artists),
                         spotify_id=song.id,
                         new=True,
+                        new_artist=bool(outside),
                         near=artist,
                         duration_s=song.duration_s,
                     )

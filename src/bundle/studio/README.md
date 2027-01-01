@@ -683,8 +683,14 @@ What it stands on:
 - **The radio** (`radio.py`) draws every song on a map of artists and makes Spotify playlists from it. `listenbrainz.py`
   asks ListenBrainz who made a song and who an artist is played next to, once and kept; the owner starts it, and only
   titles and artists' names are sent. A score counts by what it is to both artists, so superstars are not close to
-  everybody. New songs are searches in the owner's Spotify, by artists close to the chosen ones. `map.js` places the
-  artists: the same library always gives the same map.
+  everybody. Find an artist by full name beyond the map: Studio looks up catalogue credits on Spotify, then asks
+  ListenBrainz about that artist’s recordings. Searching or expanding one artist does not opt into drawing the library.
+  *Expand* follows their closest neighbours, including artists outside the collection. *Surprise me* starts a different
+  station, away from the current neighbourhood when possible.
+  *Familiar* draws from your library. *Explore* blends it with new songs. The second slider chooses how much of that
+  new music should come from unfamiliar artists. *Deep discovery* requires all credits to be outside the library,
+  including Liked Songs known to Studio. A sparse station can be shorter than requested. The map uses filled circles
+  for the library and hollow circles for discoveries. Pick songs or add the mix to the shared playlist as usual.
 - **Similar songs** (`similar.py`), in Radio’s Song mix, gather around the songs the owner picks, in the library or in
   Spotify's catalogue. Library songs are compared by styles, tempo and artist; new ones are by the artists people play next
   to the picked ones (ListenBrainz), searched in the owner's Spotify. Only the picked songs are looked up, and where nobody

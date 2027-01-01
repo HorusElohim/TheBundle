@@ -16,12 +16,15 @@ const [wires, circles, names] = [shape("g", { class: "wires" }), shape("g", { cl
 svg.append(wires, circles, names);
 
 let found; // the server's answer
+let links = [];
 let nodes = []; // the artists, placed
 let byId = new Map();
 let guests = []; // artists of the playlist who are not on the map otherwise
 let seeds = [];
 let songs = []; // the playlist
 let asked = 0;
+let lookup = 0;
+const branches = new Map();
 
 const length = (seconds) => { const minutes = Math.round(seconds / 60); return minutes < 60 ? `${minutes} min` : `${Math.floor(minutes / 60)} h ${minutes % 60} min`; };
 const songOf = (key) => found.songs[key];
@@ -51,11 +54,35 @@ for (const button of modes) button.onclick = () => {
 // The map
 
 function draw() {
-  nodes = layout(found.artists, found.links);
+  const people = [...found.artists];
+  const indices = new Map(people.map(({ id }, index) => [id, index]));
+  const add = (artist) => {
+    if (!indices.has(artist.id)) indices.set(artist.id, people.push({ ...artist, songs: [] }) - 1);
+    return indices.get(artist.id);
+  };
+  const edges = new Map();
+  const link = (a, b, weight) => edges.set(`${Math.min(a, b)}:${Math.max(a, b)}`, [a, b, weight]);
+  for (const [a, b, weight] of found.links) link(a, b, weight);
+  for (const { artist, neighbours, weights } of branches.values()) {
+    const index = add(artist);
+    for (const neighbour of neighbours) link(index, add(neighbour), weights[neighbour.id]);
+  }
+  for (const id of seeds) if (byId.has(id)) add(byId.get(id));
+  links = [...edges.values()];
+  nodes = layout(people, links);
+  part("surprise").hidden = !nodes.length;
+  part("invite").classList.toggle("compact", branches.size > 0);
+  if (!found.learning && branches.size) {
+    const own = nodes.filter((node) => node.songs.length).length;
+    part("summary").textContent = `${plural(own, "library artist")} · ${plural(nodes.length - own, "artist")} to explore`;
+  }
+  part("view").hidden = !found.started && !nodes.length;
+  if (!nodes.length) return;
   byId = new Map(nodes.map((node) => [node.id, node]));
   view.whole = boxOf(nodes, 60, 95);
   part("search").list.replaceChildren(...nodes.map((node) => element("option", { value: node.name })));
   view.show(view.whole);
+  invite();
   paint();
 }
 
@@ -104,7 +131,7 @@ function paint() {
   };
   const lit = everyone.filter((node) => playing.has(node.id) && !seeds.includes(node.id));
   const nearest = (node) => seeds.map((id) => byId.get(id)).sort((a, b) => Math.hypot(a.x - node.x, a.y - node.y) - Math.hypot(b.x - node.x, b.y - node.y))[0];
-  wires.replaceChildren(...found.links.map(([a, b]) => line(nodes[a], nodes[b], "")), ...(seeds.length ? lit.map((node) => line(nearest(node), node, "beam")) : []));
+  wires.replaceChildren(...links.map(([a, b]) => line(nodes[a], nodes[b], "")), ...(seeds.length ? lit.map((node) => line(nearest(node), node, "beam")) : []));
   label();
   mark();
 }
@@ -188,31 +215,51 @@ svg.addEventListener("pointerleave", () => { tip.hidden = true; });
 // The playlist
 
 function toggle(id, first) {
+  lookup++;
+  status(part("branch-status"), "");
   const guest = guests.find((one) => one.id === id);
   if (guest && !byId.has(id)) { nodes.push(guest); byId.set(id, guest); }
   if (first) seeds = [id];
   else seeds = seeds.includes(id) ? seeds.filter((seed) => seed !== id) : [...seeds, id].slice(-8);
-  mix(first);
+  if (seeds.includes(id) && !byId.get(id).songs.length && !branches.has(id)) {
+    asked++;
+    expand({ artist: id }, false);
+  } else mix(first);
 }
 
 async function mix(first) {
   const mine = ++asked;
   part("mix").hidden = !seeds.length;
   part("empty-mix").hidden = seeds.length > 0;
-  part("seeds").replaceChildren(...seeds.map((id) => element("li", {}, [element("button", { type: "button", textContent: `${byId.get(id).name} ×`, ariaLabel: `Take out ${byId.get(id).name}`, onclick: () => toggle(id) })])));
+  part("seeds").replaceChildren(...seeds.map((id) => {
+    const name = byId.get(id).name;
+    return element("li", {}, [
+      element("button", { type: "button", textContent: `${name} ×`, ariaLabel: `Take out ${name}`, onclick: () => toggle(id) }),
+      element("button", { type: "button", className: "expand", textContent: "Expand", ariaLabel: `Expand ${name}`, onclick: () => expand({ artist: id }, false) }),
+    ]);
+  }));
   if (!seeds.length) { songs = []; guests = []; part("jump").hidden = true; paint(); return; }
   paint();
   part("add-radio").disabled = thunder.disabled = true;
   part("songs").setAttribute("aria-busy", "true");
   status(part("mix-status"), "Finding songs that fit…");
   try {
-    const answer = await api("/api/audio/radio/mix", { method: "POST", body: JSON.stringify({ artists: seeds, new: part("new").valueAsNumber / 100, count: Number(part("count").value), first: first ?? null }) });
+    const settings = { artists: seeds, new: music.valueAsNumber / 100, new_artists: newcomers.valueAsNumber / 100,
+      count: Number(part("count").value), first: first ?? null };
+    const answer = await api("/api/audio/radio/mix", { method: "POST", body: JSON.stringify(settings) });
     if (mine !== asked) return; // clicked on meanwhile
     songs = answer.songs;
     invite();
     drawSongs();
-    status(part("mix-status"), answer.problem ?? (songs.length > part("count").value / 2 ? "" : songs.length ? "Little is known around here, so the list is short. Blend in an artist from the map." : "None of these songs are on Spotify. Try an artist nearby."), Boolean(answer.problem));
-  } catch (error) { if (mine === asked) status(part("mix-status"), error.message, true); } finally { if (mine === asked) part("songs").removeAttribute("aria-busy"); }
+    const short = songs.length ? "Short mix. Blend in another artist for more songs." : "No matches with these settings. Try Explore or choose another artist.";
+    status(part("mix-status"), answer.problem ?? (songs.length < Number(part("count").value) ? short : ""), Boolean(answer.problem));
+  } catch (error) {
+    if (mine === asked) {
+      songs = []; guests = [];
+      drawSongs();
+      status(part("mix-status"), error.message, true);
+    }
+  } finally { if (mine === asked) part("songs").removeAttribute("aria-busy"); }
 }
 
 // From the file when it is here, else in Spotify's player.
@@ -220,10 +267,11 @@ const forPlayer = (song) => ({ ...songOf(song.track), ...song, id: songOf(song.t
 
 function drawSongs() {
   const fresh = songs.filter((song) => song.new).length;
+  const discoveries = new Set(songs.filter((song) => song.new_artist).map((song) => song.near)).size;
   part("songs").replaceChildren(...songs.map((song) => {
     const track = forPlayer(song);
     const drop = element("button", { type: "button", className: "drop", textContent: "×", ariaLabel: `Dismiss ${song.title}`, onclick: () => { songs = songs.filter((other) => other !== song); drawSongs(); } });
-    const row = trackRow(track, { variant: "suggestion", note: song.new ? "New to you" : "", tools: [drop], queue: () => songs.map(forPlayer) });
+    const row = trackRow(track, { variant: "suggestion", note: song.new_artist ? "New artist" : song.new ? "New song" : "", tools: [drop], queue: () => songs.map(forPlayer) });
     row.onpointerenter = () => point(song.near, true);
     row.onpointerleave = () => point(song.near, false);
     return row;
@@ -231,7 +279,7 @@ function drawSongs() {
   part("jump").hidden = !songs.length;
   part("jump").textContent = `See the ${plural(songs.length, "song")}`;
   part("add-radio").disabled = thunder.disabled = !songs.length;
-  part("songs").dataset.facts = `${plural(songs.length, "song")}, ${fresh} new to you, ${length(songs.reduce((sum, song) => sum + song.duration_s, 0))}`;
+  part("songs").dataset.facts = `${plural(songs.length, "song")}, ${fresh} new · ${plural(discoveries, "new artist")} · ${length(songs.reduce((sum, song) => sum + song.duration_s, 0))}`;
   paint();
 }
 
@@ -242,12 +290,45 @@ const thunder = playlistThunder(playlistTracks);
 part("add-radio").after(thunder);
 part("add-radio").onclick = () => keep(playlistTracks(), `${seeds.map((id) => byId.get(id).name).join(" + ")} radio`);
 part("shuffle").addEventListener("click", () => mix());
-part("clear").addEventListener("click", () => { seeds = []; mix(); view.fly(view.whole); });
-part("new").addEventListener("change", () => mix());
+part("clear").addEventListener("click", () => {
+  lookup++;
+  status(part("branch-status"), "");
+  seeds = [];
+  mix();
+  view.fly(view.whole);
+});
+const music = part("new"), newcomers = part("new-artists");
+const presets = page.querySelectorAll("[data-preset]");
+function balance() {
+  newcomers.disabled = !music.valueAsNumber;
+  for (const button of presets) button.setAttribute("aria-pressed", String([music, newcomers].every((field) => field.value === button.dataset.preset)));
+  part("balance").textContent = newcomers.disabled ? "Library songs only." : `${music.value}% new music · ${newcomers.value}% of it by artists outside your library.`;
+}
+function preset(value) {
+  music.value = newcomers.value = value;
+  balance();
+}
+for (const button of presets) button.onclick = () => { preset(button.dataset.preset); mix(); };
+for (const field of [music, newcomers].filter(Boolean)) {
+  field.oninput = balance;
+  field.onchange = () => mix();
+}
+if (newcomers) balance();
 part("count").addEventListener("change", () => mix());
 part("surprise").addEventListener("click", () => {
-  const known = nodes.filter((node) => node.songs.length && found.links.some(([a, b]) => nodes[a] === node || nodes[b] === node));
-  const node = known[Math.floor(Math.random() * known.length)];
+  const current = new Set(seeds);
+  const nearby = new Set(current);
+  for (const [a, b] of links) {
+    if (current.has(nodes[a].id)) nearby.add(nodes[b].id);
+    if (current.has(nodes[b].id)) nearby.add(nodes[a].id);
+  }
+  const other = nodes.filter((node) => !current.has(node.id) && node.ties);
+  const distant = other.filter((node) => !nearby.has(node.id));
+  const choices = distant.length ? distant : other.length ? other : nodes.filter((node) => !current.has(node.id));
+  if (!choices.length) return status(part("branch-status"), "Search for another artist to grow this map.");
+  const node = choices[Math.floor(Math.random() * choices.length)];
+  preset(50);
+  seeds = [];
   toggle(node.id);
   visit(node);
 });
@@ -260,30 +341,63 @@ function visit(node) {
   view.fly({ x: node.x - width / 2, y: node.y - height / 2, width, height });
 }
 
-part("search").addEventListener("change", ({ target }) => {
-  const wanted = target.value.trim().toLowerCase();
-  if (!wanted) return;
-  const holds = (node) => node.songs.find((key) => title(songOf(key)).toLowerCase().includes(wanted));
-  const node = nodes.find((one) => one.name.toLowerCase() === wanted) ?? nodes.find((one) => one.name.toLowerCase().includes(wanted)) ?? nodes.find(holds);
-  target.setCustomValidity(node ? "" : "Not in your music, and not near it.");
-  target.reportValidity();
-  if (!node) return;
+async function expand(body, start) {
+  const mine = ++lookup;
+  const message = part("branch-status");
+  status(message, "Looking for artists played together…");
+  try {
+    const branch = await api("/api/audio/radio/expand", { method: "POST", body: JSON.stringify(body) });
+    if (lookup !== mine) return;
+    const { artist, neighbours } = branch;
+    branches.set(artist.id, branch);
+    if (body.artist && body.artist !== artist.id) seeds = [...new Set(seeds.map((id) => id === body.artist ? artist.id : id))];
+    if (start) {
+      seeds = [artist.id];
+      part("search").value = "";
+      if (!music.valueAsNumber) preset(50);
+    }
+    draw();
+    const messageText = neighbours.length ? `${artist.name} · ${plural(neighbours.length, "related artist")} on the map.` : `No related artists found for ${artist.name}.`;
+    status(message, branch.problem || messageText);
+    visit(byId.get(artist.id));
+    mix();
+  } catch (error) {
+    if (lookup !== mine) return;
+    status(message, error.message, true);
+    if (!start) mix();
+  }
+}
+
+part("artist-search")?.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const name = part("search").value.trim();
+  if (!name) return;
+  await artists;
+  if (!found?.artist_discovery) return fail(new Error("Restart Studio and reload this page to enable artist discovery."));
+  const wanted = name.toLowerCase();
+  const artist = nodes.find((one) => one.name.toLowerCase() === wanted);
+  const holds = (node) => node.songs.find((key) => title(songOf(key)).toLowerCase() === wanted);
+  const node = artist ?? nodes.find(holds);
+  if (!node) return expand({ name }, true);
   visit(node);
-  target.value = "";
-  if (!seeds.includes(node.id)) toggle(node.id, node.name.toLowerCase().includes(wanted) ? undefined : holds(node));
+  part("search").value = "";
+  if (!seeds.includes(node.id)) toggle(node.id, artist ? undefined : holds(node));
 });
-part("search").addEventListener("input", ({ target }) => target.setCustomValidity(""));
 
 async function load() {
   found = await api("/api/audio/radio");
+  if (!found.artist_discovery || !newcomers) {
+    part("search").disabled = true;
+    throw new Error("Restart Studio and reload this page to enable artist discovery.");
+  }
   const own = found.artists.filter((artist) => artist.songs.length).length;
   part("invite").hidden = found.started || found.learning;
-  part("view").hidden = !found.started;
+  part("view").hidden = !found.started && !branches.size;
   part("problem").hidden = !found.problem;
   part("problem").textContent = found.problem ?? "";
   part("summary").textContent = found.learning ? "Finding out who is played with whom. The map grows while you watch…"
     : found.started ? `${plural(Object.keys(found.songs).length, "song")} by ${plural(own, "artist")}, and ${found.artists.length - own} more to discover` : "Playlists that start from the music you love";
-  if (found.started && !seeds.length) draw();
+  if (found.started && (!seeds.length || !found.learning)) draw();
   if (found.learning) setTimeout(() => load().catch(fail), 4000);
 }
 
