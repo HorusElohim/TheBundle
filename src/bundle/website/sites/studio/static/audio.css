@@ -413,7 +413,12 @@ details.made summary { color: var(--text); font-weight: 600; cursor: pointer; }
 .map-tools { position: absolute; top: .8rem; left: .8rem; right: .8rem; z-index: 2; display: flex; gap: .4rem; pointer-events: none; }
 .map-tools > * { pointer-events: auto; background: var(--raise); }
 [data-radio] .map-tools { justify-content: flex-end; }
-.artist-search { display: grid; grid-template-columns: minmax(0, 26rem) auto auto; justify-content: start; gap: .45rem; }
+.artist-search .artist-matches { right: auto; width: min(100%, 32rem); max-height: min(22rem, 45dvh); }
+.artist-matches button { display: flex; justify-content: space-between; align-items: center; gap: .75rem; width: 100%; text-align: left; background: none; border-color: transparent; }
+.artist-matches strong { min-width: 0; overflow-wrap: anywhere; }
+.artist-matches small { max-width: 46%; overflow-wrap: anywhere; text-align: right; }
+.artist-matches .hint { margin: .55rem; font-size: .88rem; }
+.artist-search { position: relative; display: grid; grid-template-columns: minmax(0, 26rem) auto auto; justify-content: start; gap: .45rem; }
 .artist-search input, .mix, .mix-body, .blend input { min-width: 0; }
 .artist-search button, .presets button, .seeds button { min-height: 2.75rem; }
 .artist-search + .hint { margin: 0; }

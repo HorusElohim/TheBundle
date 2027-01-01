@@ -683,7 +683,8 @@ What it stands on:
 - **The radio** (`radio.py`) draws every song on a map of artists and makes Spotify playlists from it. `listenbrainz.py`
   asks ListenBrainz who made a song and who an artist is played next to, once and kept; the owner starts it, and only
   titles and artists' names are sent. A score counts by what it is to both artists, so superstars are not close to
-  everybody. Find an artist by full name beyond the map: Studio looks up catalogue credits on Spotify, then asks
+  everybody. Type part of a name in Artist map to see local artists and songs, plus matching Spotify credits after
+  three characters. Pick a result by click or with the arrow keys and Enter. Studio takes the full credit, then asks
   ListenBrainz about that artist’s recordings. Searching or expanding one artist does not opt into drawing the library.
   *Expand* follows their closest neighbours, including artists outside the collection. *Surprise me* starts a different
   station, away from the current neighbourhood when possible.

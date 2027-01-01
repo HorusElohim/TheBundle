@@ -1,5 +1,6 @@
 // The Radio page: all music as a map of artists, a playlist that grows from the ones clicked, and its way into Spotify.
 
+import { artistSearch } from "./artist-search.js";
 import { playlistThunder } from "./video-links.js";
 import { boxOf, dots, layout } from "./map.js";
 import { mark } from "./player.js";
@@ -80,7 +81,7 @@ function draw() {
   if (!nodes.length) return;
   byId = new Map(nodes.map((node) => [node.id, node]));
   view.whole = boxOf(nodes, 60, 95);
-  part("search").list.replaceChildren(...nodes.map((node) => element("option", { value: node.name })));
+  search.index(nodes, songOf);
   view.show(view.whole);
   invite();
   paint();
@@ -368,20 +369,19 @@ async function expand(body, start) {
   }
 }
 
-part("artist-search")?.addEventListener("submit", async (event) => {
-  event.preventDefault();
-  const name = part("search").value.trim();
-  if (!name) return;
+part("search").addEventListener("input", () => {
+  lookup++;
+  status(part("branch-status"), "");
+});
+const search = artistSearch(part("artist-search"), async ({ name, node, first }) => {
   await artists;
   if (!found?.artist_discovery) return fail(new Error("Restart Studio and reload this page to enable artist discovery."));
-  const wanted = name.toLowerCase();
-  const artist = nodes.find((one) => one.name.toLowerCase() === wanted);
-  const holds = (node) => node.songs.find((key) => title(songOf(key)).toLowerCase() === wanted);
-  const node = artist ?? nodes.find(holds);
   if (!node) return expand({ name }, true);
+  lookup++;
+  status(part("branch-status"), "");
   visit(node);
   part("search").value = "";
-  if (!seeds.includes(node.id)) toggle(node.id, artist ? undefined : holds(node));
+  if (first || !seeds.includes(node.id)) toggle(node.id, first);
 });
 
 async function load() {

@@ -17,12 +17,12 @@
     <p class="error" data-problem hidden></p>
 
     <form class="artist-search" data-artist-search>
-      <input type="search" data-search list="artists" maxlength="100" required aria-label="Find an artist or song" placeholder="Find an artist or song" autocomplete="off">
-      <datalist id="artists"></datalist>
+      <input type="search" data-search maxlength="100" required aria-label="Find an artist or song" placeholder="Artist or song · map and Spotify" autocomplete="off" aria-controls="artist-matches">
+      <ul class="results artist-matches" id="artist-matches" aria-label="Artist and song matches" hidden></ul>
       <button type="submit">Find</button>
       <button type="button" data-surprise hidden>Surprise me</button>
     </form>
-    <p class="hint">Search the map or enter an artist’s full name to look beyond it with Spotify and ListenBrainz.</p>
+    <p class="hint">Type part of an artist’s name. Choose a match from your map or Spotify to start Radio.</p>
     <p class="status" data-branch-status role="status"></p>
 
     <section class="card tuning" aria-labelledby="start-title" data-invite hidden>

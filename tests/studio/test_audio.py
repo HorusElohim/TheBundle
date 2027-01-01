@@ -466,6 +466,8 @@ class FakeSpotify:
             track = {"id": "f" * 22, "name": "Kicks & Co", "duration_ms": 128_000, "artists": [{"name": "The Artist"}]}
             return JSONResponse({"tracks": {"items": [track] if "Kicks" in words else []}})
         artist = words.split('"')[1] if '"' in words else "Friend"
+        if words.casefold().startswith("artist:atl"):
+            artist = "Atlas"
         names = ["Real name (Extended Mix)", "Hit (Live)", *(f"Song {n}" for n in range(8))]
         ids = [f"{artist[:2]}{n:020d}" for n in range(10)]
         by = [{"name": artist}]
@@ -1254,6 +1256,68 @@ def test_style_radio_keeps_the_mix_when_switching_maps(audio_page):
     page.goto(f"{url}/audio/styles")
     page.locator("[data-tree]").wait_for()
     assert page.locator("[data-mode=styles]").get_attribute("aria-pressed") == "true"
+
+
+def test_radio_suggests_unmapped_artists_as_you_type_and_uses_the_full_credit(audio_page):
+    page, url = audio_page
+    page.goto(f"{url}/audio/radio")
+    search = page.get_by_label("Find an artist or song", exact=True)
+    results = page.get_by_role("list", name="Artist and song matches")
+    search.fill("Atl")
+    option = results.get_by_role("button", name="Atlas Spotify", exact=True)
+    option.wait_for()
+    assert option.count() == 1
+    assert page.request.get(f"{url}/api/audio/radio").json()["started"] is False
+    with page.expect_response("**/radio/expand") as reply:
+        option.click()
+    assert reply.value.request.post_data_json == {"name": "Atlas"}
+    page.locator("#playlist .track-card").first.wait_for()
+    assert page.get_by_role("button", name="Expand Atlas").is_visible()
+    search.fill("Orb")
+    results.get_by_role("button", name="Orbit On map").wait_for()
+    search.press("ArrowDown")
+    page.keyboard.press("Enter")
+    page.get_by_role("button", name="Expand Orbit").wait_for()
+
+
+def test_radio_find_by_partial_name_shows_choices_instead_of_guessing(audio_page):
+    page, url = audio_page
+    page.goto(f"{url}/audio/radio")
+    search = page.get_by_label("Find an artist or song", exact=True)
+    search.fill("Atl")
+    page.get_by_role("button", name="Find", exact=True).click()
+    page.get_by_role("button", name="Atlas Spotify").wait_for()
+    search.fill("Fri")
+    page.get_by_role("button", name="Friend Spotify").wait_for()
+    search.press("Escape")
+    search.fill("Atl")
+    search.press("Enter")
+    page.get_by_role("button", name="Atlas Spotify").click()
+    page.locator("[data-map] g[data-artist=orbit]").wait_for()
+
+
+def test_editing_radio_search_replaces_the_pending_choice_without_changing_station(audio_page):
+    page, url = audio_page
+    page.goto(f"{url}/audio/radio")
+    page.locator("[data-summary]").filter(has_text="Playlists").wait_for()
+    search = page.get_by_label("Find an artist or song", exact=True)
+    submitted = []
+    page.on("request", lambda request: submitted.append(request.url) if request.url.endswith("/radio/expand") else None)
+    search.fill("x" * 94)
+    search.fill("Atl")
+    page.get_by_role("button", name="Atlas Spotify").wait_for()
+    assert submitted == []
+    requests = []
+    page.route("**/radio/expand", lambda route: requests.append(route))
+    page.get_by_role("button", name="Atlas Spotify").click()
+    page.locator("[data-branch-status]").filter(has_text="Looking").wait_for()
+    search.fill("Fri")
+    page.get_by_role("button", name="Friend Spotify").wait_for()
+    with page.expect_response("**/radio/expand"):
+        requests[0].continue_()
+    page.wait_for_load_state("networkidle")
+    assert search.input_value() == "Fri"
+    assert page.get_by_role("button", name="Friend Spotify").is_visible()
 
 
 def test_artist_discovery_search_expand_and_keep_the_shared_playlist(audio_page):
