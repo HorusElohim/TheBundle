@@ -1,0 +1,20 @@
+{% extends "layout.html" %}
+{% block scripts %}
+  <script type="module" src="{{ url_for('static', path='workflows.js') }}?v={{ asset_version }}"></script>
+{% endblock %}
+{% block title %}{{ model.label }} · TheBundle Studio{% endblock %}
+{% block main %}
+  <main class="page" data-model="{{ model.slug }}">
+    <div class="page-head"><div>
+      <a class="back" href="/workflows?provider=higgsfield">Higgsfield</a>
+      <h1>{{ model.label }}</h1>
+      <p class="sub"><span class="chip">{{ model.output }}</span><code>{{ model.slug }}</code></p>
+    </div></div>
+
+    <form class="card form run" data-run-model aria-label="Settings">
+      <div class="fields" data-controls></div>
+      <p class="hint">Getting the price is free. Nothing is spent until you approve it on the next page.</p>
+      <div class="actions"><button type="submit" class="primary" data-estimate>Get the price</button><p class="status" data-status role="status"></p></div>
+    </form>
+  </main>
+{% endblock %}

@@ -1,0 +1,103 @@
+{% extends "layout.html" %}
+{% block scripts %}
+  <link rel="stylesheet" href="{{ url_for('static', path='audio.css') }}?v={{ asset_version }}">
+  <script type="module" src="{{ url_for('static', path='export.js') }}?v={{ asset_version }}"></script>
+{% endblock %}
+{% block title %}Export · TheBundle Studio{% endblock %}
+{% block main %}
+  <main class="page" data-export-page>
+    <svg width="0" height="0" aria-hidden="true" class="export-symbols">
+      <!-- Store marks: Simple Icons v14 (CC0). -->
+      <symbol id="beatport" viewBox="0 0 24 24"><path d="M21.429 17.055a7.114 7.114 0 0 1-.794 3.246 6.917 6.917 0 0 1-2.181 2.492 6.698 6.698 0 0 1-3.063 1.163 6.653 6.653 0 0 1-3.239-.434 6.796 6.796 0 0 1-2.668-1.932 7.03 7.03 0 0 1-1.481-2.983 7.124 7.124 0 0 1 .049-3.345 7.015 7.015 0 0 1 1.566-2.937l-4.626 4.73-2.421-2.479 5.201-5.265a3.791 3.791 0 0 0 1.066-2.675V0h3.41v6.613a7.172 7.172 0 0 1-.519 2.794 7.02 7.02 0 0 1-1.559 2.353l-.153.156a6.768 6.768 0 0 1 3.49-1.725 6.687 6.687 0 0 1 3.845.5 6.873 6.873 0 0 1 2.959 2.564 7.118 7.118 0 0 1 1.118 3.8Zm-3.089 0a3.89 3.89 0 0 0-.611-2.133 3.752 3.752 0 0 0-1.666-1.424 3.65 3.65 0 0 0-2.158-.233 3.704 3.704 0 0 0-1.92 1.037 3.852 3.852 0 0 0-1.031 1.955 3.908 3.908 0 0 0 .205 2.213c.282.7.76 1.299 1.374 1.721a3.672 3.672 0 0 0 2.076.647 3.637 3.637 0 0 0 2.635-1.096c.347-.351.622-.77.81-1.231.188-.461.285-.956.286-1.456Z"/></symbol>
+      <symbol id="bandcamp" viewBox="0 0 24 24"><path d="M0 18.75l7.437-13.5H24l-7.438 13.5H0z"/></symbol>
+      <symbol id="match-file" viewBox="0 0 24 24">
+        <path d="M3 10a9 9 0 0 1 15.5-4L21 8m0-5v5h-5M21 14a9 9 0 0 1-15.5 4L3 16m0 5v-5h5m.5-4 2.4 2.4L16 9.5"
+              fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+      </symbol>
+    </svg>
+    <div class="page-head">
+      <div><h1>Export</h1><p class="sub">From a list of songs to rekordbox, with cues.</p></div>
+      <div class="actions"><button type="button" data-export hidden>Export other music</button><button type="button" data-youtube hidden>Downloads</button></div>
+    </div>
+    <p class="error" data-problem hidden></p>
+
+    <form class="card get" data-get-form>
+      <div><h2>Get music</h2><p class="hint">Paste links you have permission to download. Studio saves the audio as MP3.</p></div>
+      <div class="get-line">
+        <textarea class="big-search" name="links" rows="1" required data-max-links="{{ max_links }}" data-text-limit="{{ link_text_limit }}" autocomplete="off" spellcheck="false" aria-label="YouTube links" placeholder="Paste one link or many"></textarea>
+        <button type="button" data-paste>Paste links</button>
+        <button type="submit" class="primary" data-get>Get</button>
+      </div>
+      <label class="switch"><input type="checkbox" name="video" checked><span>Keep the video (MP4) too</span></label>
+      <p class="status" data-link-review role="status"></p>
+      <p class="status" data-get-status role="status"></p>
+    </form>
+
+    <details class="card source-card" data-source-card>
+      <summary>Or start from a Spotify playlist</summary>
+      <form class="source" data-source>
+        <p class="hint">Start replaces the current list. With Automatic on, Studio prepares hot cues for your files and writes the XML for import into rekordbox. Choose a new name to keep a previous export.</p>
+        <p class="hint" data-no-spotify hidden>Connect Spotify and allow playlists on the <a href="/audio">Music page</a> to choose one here.</p>
+        <div class="source-fields">
+          <label data-from-spotify>Playlist <select name="playlist"></select></label>
+          <label>File for rekordbox <span class="file-name"><input name="file" required maxlength="96" autocomplete="off" spellcheck="false">.xml</span></label>
+        </div>
+        <div class="source-go"><button type="submit" class="primary" data-go>Start</button></div>
+        <p class="status" data-source-status role="status"></p>
+      </form>
+    </details>
+
+    <section class="block" data-run aria-label="Progress">
+      <div class="run-head"><h2 data-run-name></h2><div class="actions"><label class="switch"><input type="checkbox" data-auto checked><span>Automatic</span></label><button type="button" data-clear hidden>Clear the list</button></div></div>
+      <ol class="pipeline" data-steps></ol>
+      <p class="error" data-run-problem hidden></p>
+      <div class="notice missing" data-missing hidden>
+        <div><strong data-missing-title></strong><p>Add your files to <strong>New songs</strong> or use <svg class="match-hint" role="img" aria-label="Match file"><use href="#match-file"/></svg> to match a file in your library.</p></div>
+        <button type="button" data-folder>Open the folder</button>
+      </div>
+      <details class="made" data-made hidden><summary data-made-title></summary><div data-written-run></div></details>
+      <ul class="pipe-songs" data-songs></ul>
+    </section>
+
+    <dialog class="sheet" data-file-sheet closedby="any" aria-labelledby="file-title">
+      <form method="dialog"><button class="sheet-close" aria-label="Close">×</button></form>
+      <h2 id="file-title" data-file-title></h2>
+      <input type="search" class="big-search" data-file-search aria-label="Search your files" placeholder="Search your files" autocomplete="off">
+      <ul class="track-list narrow" data-file-list></ul>
+      <button type="button" data-file-none hidden>None of my files is this song</button>
+    </dialog>
+
+    <dialog class="sheet" data-youtube-sheet closedby="any" aria-labelledby="youtube-title">
+      <form method="dialog"><button class="sheet-close" aria-label="Close">×</button></form>
+      <header class="queue-head">
+        <h2 id="youtube-title">Downloads</h2>
+        <div class="queue-filters" data-download-filters role="group" aria-label="Filter downloads">
+          <button type="button" value="all" aria-pressed="true">All <span>0</span></button>
+          <button type="button" value="active" aria-pressed="false">Active <span>0</span></button>
+          <button type="button" value="ready" aria-pressed="false">Done <span>0</span></button>
+          <button type="button" value="failed" aria-pressed="false">Failed <span>0</span></button>
+        </div>
+      </header>
+      <p class="hint" data-download-empty hidden>No downloads in this view.</p>
+      <p class="status" data-youtube-status role="status"></p>
+      <ul class="downloads" data-downloads aria-label="Downloads"></ul>
+      <p class="hint" data-youtube-folder hidden>Saved in <code></code></p>
+      <p class="hint">YouTube's sound is about 128 kbps and an MP3 cannot make it better, so buy the file for songs you play out. Download only what is yours, free to use, or what you have permission for.</p>
+    </dialog>
+
+    <dialog class="sheet" data-export-sheet closedby="any" aria-labelledby="export-title">
+      <form method="dialog"><button class="sheet-close" aria-label="Close">×</button></form>
+      <h2 id="export-title">Export to rekordbox</h2>
+      <p class="hint">Choose what goes into the file. Every song gets its cues, style and notes; songs without cues get suggested ones. Your own cues, genres and comments stay. Spotify's songs are left out: rekordbox takes files only.</p>
+      <form class="stack" data-export-form>
+        <div class="export-lists" data-lists></div>
+        <div class="inline-form">
+          <label class="wide">File name <span class="file-name"><input name="file" required maxlength="96" autocomplete="off" spellcheck="false">.xml</span></label>
+          <button type="submit" class="primary" data-write disabled>Export</button>
+        </div>
+        <p class="status" data-export-status role="status"></p>
+      </form>
+      <div class="made" data-written></div>
+    </dialog>
+  </main>
+{% endblock %}

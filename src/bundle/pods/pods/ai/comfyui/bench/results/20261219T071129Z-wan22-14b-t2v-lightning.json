@@ -1,0 +1,90 @@
+{
+ "profile": "wan22-14b-t2v-lightning",
+ "summary": "Wan 2.2 14B T2V fp8 + lightx2v 4-step LoRA: 640x640, 81 frames at 16 fps, 4 steps (2+2), cfg 1",
+ "template": "video_wan2_2_14B_t2v",
+ "prompt": "Cinematic wide shot at golden hour: a lone rider on a black horse gallops along a misty mountain ridge, the camera tracking alongside in a smooth dolly move. Long shadows, volumetric light through drifting fog, dust kicked up by hooves, anamorphic lens flare, shallow depth of field, rich film grain, 35mm film look.",
+ "started_at": "20261219T071129Z",
+ "comfyui": "0.49.3",
+ "packages": {
+  "comfyui-frontend-package": "1.61.21",
+  "comfyui-workflow-templates": "0.11.142",
+  "comfyui-embedded-docs": "0.5.20",
+  "comfy-aimdo": "0.6.2",
+  "comfy-kitchen": "0.2.44"
+ },
+ "pytorch": "2.11.0+cu130",
+ "argv": [
+  "--listen",
+  "0.0.0.0",
+  "--max-upload-size",
+  "100",
+  "--base-directory",
+  "/opt/content",
+  "--temp-directory",
+  "/tmp/comfyui",
+  "--disable-auto-launch"
+ ],
+ "gpu": "cuda:0 NVIDIA GeForce RTX 3090 : cudaMallocAsync",
+ "vram_total_mib": 24090,
+ "host_ram_gib": 31.2,
+ "runs": [
+  {
+   "kind": "cold",
+   "seed": 20261219,
+   "prompt_id": "ffed1866-c64e-46d8-8fa2-e8aaf994f387",
+   "runtime_s": 113.8,
+   "wall_s": 114.5,
+   "peak_vram_mib": 22580,
+   "peak_host_ram_gib": 5.2,
+   "peak_swap_gib": 0.4,
+   "outputs": [
+    "data/output/bench/wan22-14b-t2v-lightning/20261219T071129Z-cold_00001_.mp4"
+   ]
+  },
+  {
+   "kind": "warm",
+   "seed": 20261220,
+   "prompt_id": "e8286520-08cd-441c-8346-23df9f592cf9",
+   "runtime_s": 110.6,
+   "wall_s": 110.9,
+   "peak_vram_mib": 23228,
+   "peak_host_ram_gib": 5.4,
+   "peak_swap_gib": 0.4,
+   "outputs": [
+    "data/output/bench/wan22-14b-t2v-lightning/20261219T071129Z-warm_00001_.mp4"
+   ]
+  }
+ ],
+ "models": [
+  {
+   "file": "diffusion_models/wan2.2_t2v_high_noise_14B_fp8_scaled.safetensors",
+   "bytes": 14293923632,
+   "sha256": "cad711ae211c8b23455ec68cd6a190a33a3d874234a77eb57266d73f8f0e6c9f"
+  },
+  {
+   "file": "diffusion_models/wan2.2_t2v_low_noise_14B_fp8_scaled.safetensors",
+   "bytes": 14293923632,
+   "sha256": "e71b96d7c82e638694c5e7fb98fac4bfb0e4ddc5fbbb4b1df40da8f0f1278a97"
+  },
+  {
+   "file": "loras/wan2.2_t2v_lightx2v_4steps_lora_v1.1_high_noise.safetensors",
+   "bytes": 1226977424,
+   "sha256": "698321cb86bd30c4af06c9b84e656a1048c8cb54e06d50694536fb5de37fde41"
+  },
+  {
+   "file": "loras/wan2.2_t2v_lightx2v_4steps_lora_v1.1_low_noise.safetensors",
+   "bytes": 1226977424,
+   "sha256": "ec95216e614b3c132c11bfb387b11feedf62163150ccc9068bca8a189771e75a"
+  },
+  {
+   "file": "text_encoders/umt5_xxl_fp8_e4m3fn_scaled.safetensors",
+   "bytes": 6735906897,
+   "sha256": "c3355d30191f1f066b26d93fba017ae9809dce6c627dda5f6a66eaa651204f68"
+  },
+  {
+   "file": "vae/wan_2.1_vae.safetensors",
+   "bytes": 253815318,
+   "sha256": "2fc39d31359a4b0a64f55876d8ff7fa8d780956ae2cb13463b0223e15148976b"
+  }
+ ]
+}

@@ -1,0 +1,115 @@
+{% extends "layout.html" %}
+{% block scripts %}
+  <link rel="stylesheet" href="{{ url_for('static', path='audio.css') }}?v={{ asset_version }}">
+  <script type="module" src="{{ url_for('static', path='music.js') }}?v={{ asset_version }}"></script>
+{% endblock %}
+{% block title %}Music · TheBundle Studio{% endblock %}
+{% block main %}
+  <main class="page wide" data-music>
+    <div class="page-head">
+      <div><h1>Music</h1><p class="sub" data-summary></p></div>
+      <div class="actions"><button type="button" data-decks aria-expanded="false" aria-controls="decks">Decks</button><button type="button" data-prep hidden></button><a class="button primary" href="/audio/export">Export</a><button type="button" data-spotify>Connect Spotify</button></div>
+    </div>
+    <p class="error" data-problem hidden></p>
+
+    <section class="block decks" id="decks" data-booth aria-labelledby="decks-title" hidden>
+      <div class="block-head">
+        <h2 id="decks-title">Decks</h2>
+        <div class="actions"><span class="chip" data-controller data-state="">No controller</span><button type="button" data-connect>Connect controller</button><button type="button" data-pair title="Two songs on this computer with a steady tempo, less than 6% apart">Suggest a pair</button></div>
+      </div>
+      <p class="notice" data-notice role="status"></p>
+      <div class="stage" data-stage>
+        <canvas class="wave" data-wave="1" aria-hidden="true"></canvas>
+        <div class="phase" data-phase><span class="phase-needle" data-needle></span><span class="phase-text" data-phase-text>Play both decks to compare them</span></div>
+        <canvas class="wave" data-wave="2" aria-hidden="true"></canvas>
+      </div>
+      <div class="booth">
+        <section class="deck" data-deck="1" aria-label="Deck 1"></section>
+        <section class="mixer" data-mixer aria-label="Mixer"></section>
+        <section class="deck" data-deck="2" aria-label="Deck 2"></section>
+      </div>
+      <div class="desk">
+        <section class="card effects" data-effects aria-label="Effects"></section>
+        <section class="card coach" aria-labelledby="coach-title">
+          <div class="block-head">
+            <h2 id="coach-title">Beatmatch analysis</h2>
+            <div class="actions">
+              <div class="segments" role="group" aria-label="Meters" data-help><button type="button" value="eyes" aria-pressed="true">Meters on</button><button type="button" value="ears" aria-pressed="false">By ear</button></div>
+              <button type="button" class="primary" data-check disabled>Measure 10 seconds</button>
+            </div>
+          </div>
+          <p class="hint" data-intro>Match the two decks by hand, then measure how far apart their beats are and whether they stay there.</p>
+          <div data-trace hidden></div>
+          <div data-result aria-live="polite"></div>
+          <div data-history></div>
+          <details class="more"><summary>How this is measured</summary>
+            <p>Studio compares the position of both decks on the songs' beat grids, 20 times a second. The grids come from rekordbox, or from Studio for songs rekordbox has not analysed. It does not listen to the sound, so a wrong grid gives a wrong reading.</p>
+            <p><strong>Beat offset</strong> is the time between the two decks' beats. Within 10 ms, two kicks are usually heard as one. <strong>Tempo difference</strong> is how much faster or slower the incoming deck runs; at 0.05% the beats move apart by 30 ms a minute. Both limits are Studio's own, not an industry standard.</p>
+            <p>The <strong>incoming</strong> deck is the one started last.</p>
+          </details>
+        </section>
+      </div>
+    </section>
+
+    <section class="block" aria-label="Tracks">
+      <div class="toolbar sticky">
+        <input type="search" class="big-search" data-search aria-label="Search tracks" placeholder="Title, artist, 128 or 8A" autocomplete="off">
+        <div class="segments" role="group" aria-label="Show" data-filter>
+          <button type="button" value="all" aria-pressed="true">All</button>
+          <button type="button" value="available" aria-pressed="false">On this computer</button>
+          <button type="button" value="bare" aria-pressed="false">No cues</button>
+          <button type="button" value="spotify" aria-pressed="false">Spotify</button>
+          <button type="button" value="edit" aria-pressed="false">My edits</button>
+        </div>
+        <label class="inline" data-playlist-field hidden>Spotify playlist <select data-playlist></select></label>
+        <label class="inline">Sort <select data-sort><option value="plays">Most played</option><option value="played_at">Last played</option><option value="title">Title</option><option value="bpm">Tempo</option><option value="key">Key</option></select></label>
+        <div class="segments" role="group" aria-label="View" data-layout><button type="button" value="list" aria-pressed="true">List</button><button type="button" value="covers" aria-pressed="false">Covers</button></div>
+      </div>
+      <p class="status" data-playlist-status role="status"></p>
+      <div class="actions" data-recover hidden>
+        <a class="button primary" data-cue-export>Hot cues for rekordbox</a>
+        <button type="button" data-practise hidden>Load on the decks</button>
+        <button type="button" data-add-playlist>Add all to playlist</button>
+        <button type="button" data-folder>Open New songs</button>
+        <button type="button" data-recheck>Check again</button>
+      </div>
+      <p class="status" data-folder-status role="status"></p>
+      <details class="more"><summary>What the columns mean</summary>
+        <dl class="glossary">
+          <div><dt>Key</dt><dd>The musical key in Camelot notation, from rekordbox. The same number, or one step up or down with the same letter, usually blends.</dd></div>
+          <div><dt>BPM</dt><dd>Beats per minute, from rekordbox. <strong>≈</strong> marks a tempo Studio estimated because rekordbox has not analysed the song.</dd></div>
+          <div><dt>Cues</dt><dd>Cue points saved in rekordbox, or placed in Studio.</dd></div>
+          <div><dt>Most played</dt><dd>Sorted by rekordbox's own play count.</dd></div>
+          <div><dt>Last played</dt><dd>The latest date the song appears in rekordbox's history. It says when, not how it was mixed.</dd></div>
+        </dl>
+      </details>
+      <ul class="track-list" data-tracks></ul>
+      <p class="hint well" data-empty hidden>No track matches.</p>
+      <div data-more aria-hidden="true"></div>
+    </section>
+
+    <dialog class="sheet" data-spotify-sheet closedby="any" aria-labelledby="spotify-title">
+      <form method="dialog"><button class="sheet-close" aria-label="Close">×</button></form>
+      <h2 id="spotify-title" data-spotify-title></h2>
+      <p class="hint" data-spotify-text></p>
+      <form class="form" data-spotify-form hidden>
+        <ol class="steps-list">
+          <li>Open <a href="https://developer.spotify.com/dashboard" target="_blank" rel="noopener">Spotify's developer page</a>, sign in with your Premium account and choose <strong>Create app</strong>. Any name and description will do.</li>
+          <li>As the redirect address, enter <code data-redirect>{{ spotify_address }}</code> <button type="button" class="link" data-copy>Copy</button> and tick <strong>Web API</strong>. Save.</li>
+          <li>Copy the app's <strong>Client ID</strong> and paste it here. Studio never asks for its secret.</li>
+        </ol>
+        <div class="actions"><input name="client_id" required maxlength="64" autocomplete="off" spellcheck="false" aria-label="Spotify Client ID" placeholder="Client ID"><button type="submit" class="primary">Connect Spotify</button></div>
+      </form>
+      <div class="actions"><button type="button" class="primary" data-allow hidden>Allow playlists</button><button type="button" data-disconnect hidden>Disconnect Spotify</button></div>
+      <p class="status" data-spotify-status role="status"></p>
+    </dialog>
+
+    <dialog class="sheet" data-prep-sheet closedby="any" aria-labelledby="prep-title">
+      <form method="dialog"><button class="sheet-close" aria-label="Close">×</button></form>
+      <h2 id="prep-title"></h2>
+      <p class="hint" data-prep-text></p>
+      <div class="actions"><button type="button" data-prepare>Prepare cues</button></div>
+      <p class="status" data-prep-status role="status"></p>
+    </dialog>
+  </main>
+{% endblock %}

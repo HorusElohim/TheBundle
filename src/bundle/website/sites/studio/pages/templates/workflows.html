@@ -1,0 +1,35 @@
+{% extends "layout.html" %}
+{% block scripts %}
+  <script type="module" src="{{ url_for('static', path='workflows.js') }}?v={{ asset_version }}"></script>
+{% endblock %}
+{% block title %}Workflows · TheBundle Studio{% endblock %}
+{% block main %}
+  <main class="page">
+    <div class="page-head"><div><h1>Workflows</h1><p class="sub">Pick one, describe what you want, and press Run.</p></div></div>
+    <div class="toolbar"><div class="segments" role="group" aria-label="Where it runs">
+      <button type="button" data-provider="comfyui" aria-pressed="true">On this machine, free</button>
+      <button type="button" data-provider="higgsfield" aria-pressed="false">Higgsfield, paid</button>
+    </div></div>
+
+    <div class="block" data-provider-panel="higgsfield" hidden>
+      <p class="hint" data-higgsfield-state>—</p>
+      <ul class="card-grid" data-models></ul>
+    </div>
+
+    <div class="block" data-provider-panel="comfyui">
+      <ul class="card-grid" data-workflows></ul>
+      <p class="hint well" data-workflows-empty hidden>No workflows yet. Add one below.</p>
+
+      <details class="more"><summary>Add your own workflow</summary>
+        <form class="card form" data-upload>
+          <p class="hint">In ComfyUI choose <strong>Workflow → Export (API)</strong> and select that file here. Add the regular
+            workflow file too if you want to open its jobs in ComfyUI later.</p>
+          <label>API workflow<input type="file" name="api" accept=".json,application/json" required></label>
+          <label>Regular workflow (optional)<input type="file" name="graph" accept=".json,application/json"></label>
+          <label>Name<input name="name" pattern="[A-Za-z0-9][A-Za-z0-9._\-]{0,79}" required autocomplete="off"></label>
+          <div class="actions"><button type="submit" class="primary">Add workflow</button><p class="status" data-status role="status"></p></div>
+        </form>
+      </details>
+    </div>
+  </main>
+{% endblock %}

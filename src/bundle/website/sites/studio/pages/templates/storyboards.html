@@ -1,0 +1,18 @@
+{% extends "layout.html" %}
+{% block scripts %}
+  <script type="module" src="{{ url_for('static', path='storyboards.js') }}?v={{ asset_version }}"></script>
+{% endblock %}
+{% block title %}Storyboards · TheBundle Studio{% endblock %}
+{% block main %}
+  <main class="page">
+    <div class="page-head"><div><h1>Storyboards</h1><p class="sub">Line up shots in order, then generate each one when you are ready.</p></div>
+      <form class="actions" data-new-board>
+        <input name="name" maxlength="120" required autocomplete="off" aria-label="Storyboard name" placeholder="Name a new storyboard">
+        <button type="submit" class="primary">Create</button>
+        <p class="status" data-status role="status"></p>
+      </form>
+    </div>
+    <ul class="card-grid" data-boards></ul>
+    <p class="hint well" data-boards-empty hidden>No storyboards yet. Name one above to start.</p>
+  </main>
+{% endblock %}

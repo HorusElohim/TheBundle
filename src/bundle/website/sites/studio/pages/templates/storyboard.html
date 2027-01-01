@@ -1,0 +1,32 @@
+{% extends "layout.html" %}
+{% block scripts %}
+  <script type="module" src="{{ url_for('static', path='storyboards.js') }}?v={{ asset_version }}"></script>
+{% endblock %}
+{% block title %}{{ board.name }} · TheBundle Studio{% endblock %}
+{% block main %}
+  <main class="page" data-board="{{ board.id }}">
+    <div class="page-head">
+      <div>
+        <a class="back" href="/storyboards">Storyboards</a>
+        <h1 data-board-name>{{ board.name }}</h1>
+        <p class="sub" data-board-summary>—</p>
+      </div>
+      <details class="more"><summary>Rename</summary>
+        <form class="actions" data-rename>
+          <input name="name" maxlength="120" required autocomplete="off" aria-label="Storyboard name" value="{{ board.name }}">
+          <button type="submit">Save name</button>
+        </form>
+      </details>
+    </div>
+    <p class="status" data-board-status role="status"></p>
+
+    <ol class="shot-list" data-shots></ol>
+    <p class="hint well" data-shots-empty hidden>No shots yet. Add the first one below.</p>
+
+    <form class="actions add-shot" data-new-shot>
+      <input name="title" maxlength="200" required autocomplete="off" aria-label="Shot title" placeholder="What happens in the next shot?">
+      <button type="submit" class="primary">Add shot</button>
+      <p class="status" data-status role="status"></p>
+    </form>
+  </main>
+{% endblock %}

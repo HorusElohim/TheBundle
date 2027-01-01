@@ -22,6 +22,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
+from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -30,6 +31,7 @@ from fastapi import FastAPI
 from .security import DEFAULT_SECURITY_HEADERS, SELF_ONLY_CSP
 
 InitializePages = Callable[[FastAPI], None]
+Lifespan = Callable[[FastAPI], AbstractAsyncContextManager[None]]
 
 
 @dataclass(frozen=True)
@@ -42,6 +44,7 @@ class SiteManifest:
     static_path: Path | None = None
     components_path: Path | None = None
     initialize_pages: InitializePages | None = None
+    lifespan: Lifespan | None = None  # entered when the server starts serving, left when it stops
     content_security_policy: str = SELF_ONLY_CSP
     route_content_security_policies: Mapping[str, str] = field(default_factory=dict)
     security_headers: Mapping[str, str] = field(default_factory=lambda: DEFAULT_SECURITY_HEADERS)

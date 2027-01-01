@@ -1,0 +1,117 @@
+{% extends "layout.html" %}
+{% block scripts %}
+  <script type="module" src="{{ url_for('static', path='montage.js') }}?v={{ asset_version }}"></script>
+{% endblock %}
+{% block title %}Project · TheBundle Studio{% endblock %}
+{% block main %}
+  <main class="page" data-project="{{ project_id }}">
+    <div class="page-head">
+      <div>
+        <a class="back" href="/montage">Montage</a>
+        <h1 data-field="name">—</h1>
+        <p class="sub"><span class="chip" data-field="state">—</span><span data-field="progress"></span></p>
+        <div class="job-bar" role="progressbar" aria-label="Import" aria-valuemin="0" aria-valuemax="100" data-progress-bar hidden><span></span></div>
+      </div>
+      <div class="actions">
+        <button type="button" data-action="analyze" hidden disabled>Analyze files</button>
+        <a class="button" href="/montage?project={{ project_id }}" data-produce hidden>Make a montage</a>
+        <button type="button" class="primary" data-action="import" disabled>Import files</button>
+      </div>
+    </div>
+    <p class="notice" data-field="message" role="status" hidden></p>
+
+    <div class="steps" role="tablist" aria-label="Project steps">
+      <button type="button" role="tab" id="tab-media" aria-controls="step-media" data-step="media" aria-selected="true"><b>1</b><span>Files<small></small></span></button>
+      <button type="button" role="tab" id="tab-scenes" aria-controls="step-scenes" data-step="scenes" aria-selected="false" tabindex="-1" disabled><b>2</b><span>Scenes<small></small></span></button>
+      <button type="button" role="tab" id="tab-moments" aria-controls="step-moments" data-step="moments" aria-selected="false" tabindex="-1" disabled><b>3</b><span>Best moments<small></small></span></button>
+      <button type="button" role="tab" id="tab-edit" aria-controls="step-edit" data-step="edit" aria-selected="false" tabindex="-1" disabled><b>4</b><span>Edit<small></small></span></button>
+      <button type="button" role="tab" id="tab-export" aria-controls="step-export" data-step="export" aria-selected="false" tabindex="-1" disabled><b>5</b><span>Video<small></small></span></button>
+    </div>
+
+    <section class="block" id="step-media" role="tabpanel" aria-labelledby="tab-media">
+      <p class="hint">Every file of the share. Select one to open it. <span data-field="counts"></span></p>
+      <ul class="media-grid" data-media></ul>
+      <p class="hint well" data-media-empty>The files appear here once the sender's list arrives.</p>
+    </section>
+
+    <section class="block" id="step-scenes" role="tabpanel" aria-labelledby="tab-scenes" hidden>
+      <p class="hint">Studio splits each file into scenes and describes them. Open a file to see its scenes and play them.</p>
+      <div data-analyses></div>
+      <p class="links"><a data-field="manifest" href="/api/montage/projects/{{ project_id }}/analysis">Analysis data (JSON)</a></p>
+    </section>
+
+    <section class="block" id="step-moments" role="tabpanel" aria-labelledby="tab-moments" hidden>
+      <p class="hint" data-moments-summary></p>
+      <ol class="scene-list" data-moments></ol>
+      <div data-moments-rest></div>
+      <details class="more"><summary>Compare with your own picks</summary>
+        <p class="hint">Mark what you would keep. Studio never uses it to choose; it only shows how close the choice came. <span data-reference-author></span></p>
+        <ul class="reference-list" data-reference></ul>
+        <form class="inline-form" data-reference-form>
+          <label>File <select name="media_id" required></select></label>
+          <label>From (s) <input name="start_s" type="number" min="0" step="0.1" value="0" required></label>
+          <label>To (s) <input name="end_s" type="number" min="0" step="0.1" placeholder="still"></label>
+          <label>Mark as <select name="label"><option value="highlight">Highlight</option><option value="unusable">Unusable</option></select></label>
+          <label>Same moment as <input name="group" maxlength="80" placeholder="group name"></label>
+          <button type="submit">Add pick</button>
+        </form>
+        <p class="notice" data-reference-status role="status"></p>
+        <div data-comparison></div>
+      </details>
+      <div data-moments-notes></div>
+      <p class="links"><a href="/api/montage/projects/{{ project_id }}/moments">Ranking data (JSON)</a></p>
+    </section>
+
+    <section class="block" id="step-edit" role="tabpanel" aria-labelledby="tab-edit" hidden>
+      <form class="card inline-form" data-direct-form>
+        <label>Music <select name="soundtrack" required></select></label>
+        <label>Shape <select name="shape"><option value="1080x1920">9:16 vertical</option><option value="1080x1080">1:1 square</option><option value="1920x1080">16:9 wide</option></select></label>
+        <label>Length (s) <input name="duration_s" type="number" min="1" max="600" step="0.5" value="30" required></label>
+        <label class="wide">Title <input name="title" type="text" maxlength="80" placeholder="Optional, up to six words"></label>
+        <button type="submit" class="primary">Make the edit</button>
+      </form>
+      <p class="notice" data-timeline-status role="status"></p>
+      <p class="hint" data-timeline-summary>Studio cuts the best moments to the beat of the music. Nothing is exported yet.</p>
+      <div class="timeline-track" data-timeline-track hidden></div>
+      <div class="block" data-timeline-plan hidden>
+        <h2>Shots</h2>
+        <ol class="scene-list" data-timeline-clips></ol>
+        <details class="more"><summary>Why it is cut this way</summary>
+          <ul class="findings" data-timeline-decisions></ul>
+          <ul class="findings" data-timeline-effects aria-label="Effects and their cues"></ul>
+          <p class="links"><a data-timeline-json href="/api/montage/projects/{{ project_id }}/timeline">Edit data (JSON)</a></p>
+        </details>
+      </div>
+    </section>
+
+    <section class="block" id="step-export" role="tabpanel" aria-labelledby="tab-export" hidden>
+      <div class="with-aside">
+        <figure class="player" data-render-player hidden>
+          <video controls preload="metadata" playsinline></video>
+          <figcaption><details class="more"><summary>Video details</summary><p class="hint" data-render-facts></p><p class="hint" data-render-transition hidden></p></details></figcaption>
+        </figure>
+        <aside class="stack">
+          <form class="card form" data-render-form>
+            <h2>Export</h2>
+            <p class="hint" data-render-summary></p>
+            <label>Between shots <select name="transition"><option value="cut">Straight cuts</option><option value="dip">Dip to black</option><option value="local">One AI transition</option></select></label>
+            <div class="actions">
+              <button type="submit" class="primary" data-profile="final">Export full quality</button>
+              <button type="submit" data-profile="preview">Quick preview</button>
+            </div>
+            <p class="notice" data-render-status role="status"></p>
+          </form>
+          <section class="block" aria-labelledby="renders-title"><h2 id="renders-title">Every export</h2><ul class="job-list" data-renders></ul></section>
+        </aside>
+      </div>
+    </section>
+
+    <dialog class="viewer" data-viewer aria-labelledby="viewer-title">
+      <div class="card-head">
+        <h2 id="viewer-title" data-viewer-title>—</h2>
+        <button type="button" data-viewer-close>Close</button>
+      </div>
+      <figure class="player" data-viewer-body></figure>
+    </dialog>
+  </main>
+{% endblock %}

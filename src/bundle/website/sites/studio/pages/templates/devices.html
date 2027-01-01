@@ -1,0 +1,14 @@
+{% extends "layout.html" %}
+{% block scripts %}
+  <link rel="stylesheet" href="{{ url_for('static', path='devices.css') }}?v={{ asset_version }}">
+  <script type="module" src="{{ url_for('static', path='devices.js') }}?v={{ asset_version }}"></script>
+{% endblock %}
+{% block title %}Devices · TheBundle Studio{% endblock %}
+{% block main %}
+  <main class="page" data-devices>
+    <div class="page-head"><div><h1>Devices</h1><p class="sub">Your controllers, live. See what every knob does, and train your hands to find it.</p></div>
+      <div class="actions"><button type="button" class="primary" data-connect>Connect a device</button></div></div>
+    <p class="notice" data-notice role="status"></p>
+    <ul class="device-grid" data-list></ul>
+  </main>
+{% endblock %}

@@ -192,6 +192,7 @@ import asyncio
 from bundle.lambdalabs import LambdaClient, LambdaLabsConfig, RemoteJob
 from pathlib import Path
 
+
 async def main():
     # --- Low-level client ---
     async with LambdaClient(api_key="your_key") as client:
@@ -228,13 +229,14 @@ async def main():
         auto_terminate=True,
         filesystem_name="bundle-recon3d",  # enables --ignore-existing on upload
     )
-    await job.launch()                     # reads ~/.bundle/lambdalabs.json for defaults
+    await job.launch()  # reads ~/.bundle/lambdalabs.json for defaults
     await job.wait()
-    await job.setup()                      # installs bundle on remote
+    await job.setup()  # installs bundle on remote
     await job.upload(Path("./workspace"), Path("/home/ubuntu/job1"))
     await job.run("bundle recon3d gaussians --workspace /home/ubuntu/job1 --renderer 3dgut")
     await job.download(Path("/home/ubuntu/job1/runs"), Path("./workspace/runs"))
     # terminate() called automatically when auto_terminate=True
+
 
 asyncio.run(main())
 ```

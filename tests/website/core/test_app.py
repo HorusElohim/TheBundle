@@ -19,6 +19,7 @@
 
 import json
 import logging
+from contextlib import asynccontextmanager
 
 from fastapi.responses import PlainTextResponse
 from fastapi.testclient import TestClient
@@ -194,3 +195,18 @@ def test_site_replaces_the_default_security_headers(tmp_path):
 
     assert response.headers["X-Content-Type-Options"] == "nosniff"
     assert "Permissions-Policy" not in response.headers
+
+
+def test_manifest_lifespan_runs_while_the_app_serves(tmp_path):
+    events = []
+
+    @asynccontextmanager
+    async def lifespan(app):
+        events.append("start")
+        app.state.resource = "open"
+        yield
+        events.append("stop")
+
+    with TestClient(create_app(SiteManifest(static_path=tmp_path, lifespan=lifespan))) as client:
+        assert (events, client.app.state.resource) == (["start"], "open")
+    assert events == ["start", "stop"]

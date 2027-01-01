@@ -1,0 +1,50 @@
+{% extends "layout.html" %}
+{% block scripts %}
+  <link rel="stylesheet" href="{{ url_for('static', path='audio.css') }}?v={{ asset_version }}">
+  <script type="module" src="{{ url_for('static', path='track.js') }}?v={{ asset_version }}"></script>
+{% endblock %}
+{% block title %}Track · TheBundle Studio{% endblock %}
+{% block main %}
+  <main class="page" data-track="{{ track_id }}">
+    <div class="page-head">
+      <div class="track-head"><span data-art></span><div><a class="back" href="/audio">Music</a><h1 data-title>…</h1><p class="sub" data-facts></p></div></div>
+      <div class="actions" data-track-actions></div>
+    </div>
+    <p class="notice" data-notice role="status"></p>
+
+    <section class="player-deck" aria-label="Waveform">
+      <canvas class="wave" data-wave></canvas>
+      <canvas class="wave overview" data-overview></canvas>
+      <div class="transport">
+        <button type="button" class="primary" data-play disabled>Play</button>
+        <span class="time" data-time>0:00</span><span class="phrase" data-phrase></span>
+        <span class="legend"><span class="key low">Bass</span><span class="key mid">Mids</span><span class="key high">Highs</span></span>
+      </div>
+    </section>
+
+    <section class="block" aria-labelledby="cues-title" data-cues-block>
+      <div class="block-head"><h2 id="cues-title">Hot cues</h2>
+        <div class="actions"><button type="button" data-suggest>Fill from phrases</button><button type="button" data-reset hidden>Back to rekordbox's cues</button><button type="button" class="primary" data-save disabled>Save cues</button></div></div>
+      <ul class="pads" data-pads></ul>
+      <p class="hint">Press an empty pad to set a cue at the playhead, on the nearest beat.</p>
+      <p class="status" data-cue-status role="status"></p>
+    </section>
+
+    <section class="block" aria-labelledby="edit-title" data-edit hidden>
+      <div class="block-head"><h2 id="edit-title">Make an edit</h2><p class="hint" data-edit-length></p></div>
+      <p class="hint">Every part starts on its beat. Leave parts out, or repeat one for a longer mix in. The original stays as it is.</p>
+      <ol class="blocks" data-blocks></ol>
+      <form class="actions" data-edit-form>
+        <input name="name" maxlength="120" autocomplete="off" aria-label="Name of the edit">
+        <button type="submit">Create edit</button>
+        <p class="status" data-edit-status role="status"></p>
+      </form>
+    </section>
+
+    <section class="block" aria-labelledby="matches-title">
+      <div class="block-head"><h2 id="matches-title">Compatible tracks</h2><p class="hint">Within 6% in tempo and in a related key, closest first. Studio compares these two facts only, not the sound.</p></div>
+      <ul class="track-list" data-matches></ul>
+      <p class="hint" data-no-matches hidden>No song in your library is within 6% in tempo and in a related key.</p>
+    </section>
+  </main>
+{% endblock %}

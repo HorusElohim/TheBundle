@@ -14,7 +14,9 @@ reads, which is how ffmpeg and the downloader fetch them.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncGenerator
+import re
+from collections.abc import AsyncGenerator, Callable
+from pathlib import Path
 from typing import Any
 
 import yt_dlp
@@ -29,13 +31,66 @@ log = logger.get_logger(__name__)
 # Only formats a plain HTTP client can read end to end (no HLS manifests or storyboards).
 STREAMABLE_PROTOCOLS = {"https", "http"}
 
-BASE_OPTIONS: dict[str, Any] = {"quiet": True, "no_warnings": True, "skip_download": True}
+# The player other sites embed answers where YouTube asks yt-dlp's usual clients to sign in; no account is used.
+# Reading any of them takes a JavaScript runtime and the scripts of `yt-dlp[default]`.
+CLIENT_OPTIONS: dict[str, Any] = {
+    "quiet": True,
+    "no_warnings": True,
+    "noprogress": True,
+    "socket_timeout": 30,
+    "extractor_args": {"youtube": {"player_client": ["default", "web_embedded"]}},
+    "js_runtimes": {"deno": {}, "node": {}},
+}
+BASE_OPTIONS: dict[str, Any] = CLIENT_OPTIONS | {"skip_download": True}
+# H.264 with AAC, which every player and DJ program opens; YouTube has it up to 1080p.
+VIDEO_FORMAT = "bestvideo[vcodec^=avc1]+bestaudio[ext=m4a]/best[vcodec^=avc1]/best"
+SOUND_FORMAT = "bestaudio[ext=m4a]/bestaudio/best[height<=360]/best"
 
 
 def _extract(url: str, **options: Any) -> dict[str, Any]:
     """Blocking yt-dlp metadata extraction; run it in a worker thread."""
     with yt_dlp.YoutubeDL(BASE_OPTIONS | options) as ydl:
         return ydl.extract_info(url, download=False)
+
+
+async def first_video(query: str) -> tuple[str, str] | None:
+    """The first public video ID and title. Read only search metadata, never the player or streams."""
+    results = await asyncio.to_thread(
+        _extract, f"ytsearch1:{query}", extract_flat=True, playlistend=1, socket_timeout=8, retries=0, extractor_retries=0
+    )
+    first = next(iter(results.get("entries") or []), None)
+    if not first or not re.fullmatch(r"[A-Za-z0-9_-]{11}", first.get("id") or ""):
+        return None
+    return first["id"], first.get("title") or query
+
+
+def fetch(
+    url: str,
+    folder: Path,
+    *,
+    sound_only: bool,
+    check: Callable[[dict[str, Any]], None],
+    report: Callable[[dict[str, Any]], None],
+) -> tuple[dict[str, Any], Path]:
+    """Download one video, or its sound, into `folder` as `media.*` with its picture `media.jpg` (blocking).
+
+    `check` sees what YouTube says about the video before anything is downloaded, `report` follows yt-dlp's progress;
+    either stops the download by raising.
+    """
+    options = CLIENT_OPTIONS | {
+        "noplaylist": True,
+        "format": SOUND_FORMAT if sound_only else VIDEO_FORMAT,
+        "merge_output_format": "mp4",
+        "outtmpl": str(folder / "media.%(ext)s"),
+        "writethumbnail": True,
+        "postprocessors": [{"key": "FFmpegThumbnailsConvertor", "format": "jpg", "when": "before_dl"}],
+        "progress_hooks": [report],
+    }
+    with yt_dlp.YoutubeDL(options) as client:
+        info = client.extract_info(url, download=False)
+        check(info)
+        info = client.process_ie_result(info, download=True)
+    return info, Path(info["requested_downloads"][0]["filepath"])
 
 
 def _itag(format_id: str) -> int | None:

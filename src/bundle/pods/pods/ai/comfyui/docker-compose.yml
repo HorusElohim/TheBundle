@@ -1,34 +1,37 @@
+# ComfyUI on the GPU host, configured through .env (see .env.example).
+# Private by default: Docker publishes ports past host firewalls such as ufw, so bind to loopback
+# unless a private address that only trusted peers reach is set in COMFYUI_BIND.
 services:
   comfyui:
     build:
       context: .
-      dockerfile: Dockerfile
       target: nvidia
       args:
-        COMFYUI_VERSION: ${COMFYUI_VERSION:-master}
-    image: thebundle/ai/comfyui:latest
+        COMFYUI_VERSION: ${COMFYUI_VERSION:-v0.49.3}
+        UID: ${COMFYUI_UID:-1000}
+        GID: ${COMFYUI_GID:-1000}
+    image: thebundle/ai/comfyui:${COMFYUI_VERSION:-v0.49.3}
     container_name: thebundle.ai.comfyui
     restart: unless-stopped
-    tty: true
     ports:
-      - "8188:8188"
+      - "${COMFYUI_BIND:-127.0.0.1}:${COMFYUI_PORT:-8188}:8188"
     gpus: all
     shm_size: "16gb"
     environment:
-      - HF_HOME=/opt/content/cache/huggingface
-      - HF_TOKEN=${HF_TOKEN:-}
-      - XDG_CACHE_HOME=/opt/content/cache
-      - VRAM=${VRAM:-high}
-      - INSTALL_CUSTOM_NODES=${INSTALL_CUSTOM_NODES:-1}
-      - CUSTOM_NODES_UPDATE=${CUSTOM_NODES_UPDATE:-0}
-      - CUSTOM_NODES_INSTALL_DEPS=${CUSTOM_NODES_INSTALL_DEPS:-1}
+      HF_HOME: /opt/content/cache/huggingface
+      HF_TOKEN: ${HF_TOKEN:-}
+      VRAM: ${VRAM:-auto}
+      CORS_HEADER: ${COMFYUI_CORS_ORIGIN:-}
+      INSTALL_CUSTOM_NODES: ${INSTALL_CUSTOM_NODES:-0}
+      CUSTOM_NODES_UPDATE: ${CUSTOM_NODES_UPDATE:-0}
+      CUSTOM_NODES_INSTALL_DEPS: ${CUSTOM_NODES_INSTALL_DEPS:-1}
     volumes:
-      - ./data/models:/opt/content/models
-      - ./data/input:/opt/content/input
-      - ./data/output:/opt/content/output
-      - ./data/custom_nodes:/opt/content/custom_nodes
-      - ./data/user:/opt/content/user
-      - ./data/cache:/opt/content/cache
-      - ./data/user_db:/opt/ComfyUI/user
+      # models, input, output, custom_nodes, user and cache persist here; a missing directory is an
+      # error rather than a root-owned folder created by Docker.
+      - type: bind
+        source: ${COMFYUI_DATA:-./data}
+        target: /opt/content
+        bind:
+          create_host_path: false
     tmpfs:
-      - /tmp/comfyui:mode=775,uid=65534,gid=65534
+      - /tmp/comfyui:mode=0700,uid=${COMFYUI_UID:-1000},gid=${COMFYUI_GID:-1000}

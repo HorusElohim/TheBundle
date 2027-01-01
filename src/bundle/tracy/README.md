@@ -30,6 +30,7 @@ from bundle import tracy
 with tracy.zone("load"):
     data = load()
 
+
 # Decorator (sync or async)
 @tracy.zone("process")
 async def process(data): ...
@@ -40,9 +41,9 @@ async def process(data): ...
 ```python
 import bundle.tracy as tracy
 
-tracy.start()              # install sys.setprofile hook
+tracy.start()  # install sys.setprofile hook
 run_workload()
-tracy.stop()               # remove hook, flush pending data
+tracy.stop()  # remove hook, flush pending data
 
 # Filter to bundle code only (skip stdlib/third-party)
 tracy.start(bundle_only=True)
@@ -51,10 +52,10 @@ tracy.start(bundle_only=True)
 #### Live metrics and annotations
 
 ```python
-tracy.plot("queue_size", len(q))              # numeric plot in viewer
+tracy.plot("queue_size", len(q))  # numeric plot in viewer
 tracy.message("batch complete", color=0x00FF00)  # timeline annotation
-tracy.frame_mark()                             # frame boundary marker
-tracy.set_thread_name("worker-1")             # name the current thread
+tracy.frame_mark()  # frame boundary marker
+tracy.set_thread_name("worker-1")  # name the current thread
 ```
 
 ## Public API

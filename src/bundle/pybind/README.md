@@ -139,7 +139,6 @@ Programmatic usage
 
 
 ```python
-
 pyb = Pybind("pyproject.toml")
 resolved = await pyb.resolve()
 extensions = await pyb.get_spec_extensions()

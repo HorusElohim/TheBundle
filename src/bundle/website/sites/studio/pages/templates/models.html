@@ -1,0 +1,30 @@
+{% extends "layout.html" %}
+{% block scripts %}
+  <script type="module" src="{{ url_for('static', path='models.js') }}?v={{ asset_version }}"></script>
+{% endblock %}
+{% block title %}Models · TheBundle Studio{% endblock %}
+{% block main %}
+  <main class="page" data-catalog>
+    <div class="page-head">
+      <div><h1>Models</h1><p class="sub"><span data-summary>—</span> Workflows need them to run; Studio never deletes one.</p></div>
+      <div class="actions"><button type="button" data-verify hidden>Check unchecked files</button></div>
+    </div>
+    <div class="toolbar">
+      <div class="segments" role="group" aria-label="Show">
+        <button type="button" data-show="all" aria-pressed="true">All</button>
+        <button type="button" data-show="installed" aria-pressed="false">Installed</button>
+        <button type="button" data-show="missing" aria-pressed="false">Not installed</button>
+      </div>
+      <input type="search" data-search placeholder="Search models" aria-label="Search models">
+    </div>
+    <p class="status" data-status role="status"></p>
+
+    <ul class="catalog-list" data-entries></ul>
+    <p class="hint" data-entries-empty hidden>No model matches.</p>
+
+    <details class="more"><summary>Other files in the models folder (<span data-unknown-count>—</span>)</summary>
+      <ul class="unknown-list" data-unknown></ul>
+      <p class="hint" data-unknown-empty>Every model file in the folder is in the catalog.</p>
+    </details>
+  </main>
+{% endblock %}

@@ -1,0 +1,54 @@
+{% extends "layout.html" %}
+{% block scripts %}
+  <script type="module" src="{{ url_for('static', path='montage.js') }}?v={{ asset_version }}"></script>
+  <script type="module" src="{{ url_for('static', path='production.js') }}?v={{ asset_version }}"></script>
+{% endblock %}
+{% block title %}Montage · TheBundle Studio{% endblock %}
+{% block main %}
+  <main class="page" data-montage>
+    <div class="page-head"><div><h1>Montage</h1><p class="sub" data-summary>—</p></div></div>
+
+    <div class="maker">
+      <form class="card form produce" method="post" data-link-form aria-labelledby="produce-title">
+        <h2 id="produce-title">New montage</h2>
+        <fieldset><legend>Your photos and videos</legend>
+          <label>Portalis share link
+            <textarea name="link" rows="2" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"
+              placeholder="https://portalis.live/c#…"></textarea>
+          </label>
+          <label>or a project you already opened<select name="project" data-project-choice><option value="">Choose a project</option></select></label>
+        </fieldset>
+        <fieldset><legend>Style</legend><div class="choices" data-profiles></div></fieldset>
+        <div class="row">
+          <fieldset><legend>Length</legend><div class="options" data-durations></div></fieldset>
+          <fieldset><legend>Shape</legend><div class="options" data-aspects></div></fieldset>
+        </div>
+        <details class="more"><summary>Music, name and AI options</summary>
+          <label>Music from YouTube <small>Leave empty to use the music in your files.</small>
+            <input name="soundtrack_link" type="url" autocomplete="off" placeholder="https://youtu.be/…">
+          </label>
+          <label>Project name<input name="name" maxlength="120" autocomplete="off" placeholder="Summer in Puglia"></label>
+          <fieldset><legend>Transitions</legend><div class="choices" data-engines></div></fieldset>
+          <p class="hint">To look at the files before making anything, <button type="button" class="link" data-open-only>open the link only</button>.</p>
+        </details>
+        <div class="submit">
+          <button type="submit" class="primary" data-submit>Make montage</button>
+          <p class="hint" data-produce-summary>—</p>
+          <p class="status" data-status role="status"></p>
+        </div>
+      </form>
+
+      <section class="block" aria-labelledby="productions-title">
+        <div class="block-head"><h2 id="productions-title">Your montages</h2></div>
+        <ul class="productions" data-productions></ul>
+        <p class="hint well" data-productions-empty hidden>Your finished montages play here. Paste a share link to make the first one.</p>
+      </section>
+    </div>
+
+    <section class="block" aria-labelledby="projects-title">
+      <div class="block-head"><h2 id="projects-title">Projects</h2></div>
+      <ul class="result-grid" data-projects></ul>
+      <p class="hint" data-projects-empty hidden>Each share link you open becomes a project here, with all its files.</p>
+    </section>
+  </main>
+{% endblock %}

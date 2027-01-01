@@ -21,10 +21,10 @@ with Store("data.h5", mode="w") as store:
 
 # Read
 with Store("data.h5", mode="r") as store:
-    arr = store.read_dataset("experiment/values")   # np.ndarray
-    meta = store.read_attrs("experiment")            # dict
-    names = store.list_datasets("experiment")        # ["values"]
-    store.has("experiment/values")                   # True
+    arr = store.read_dataset("experiment/values")  # np.ndarray
+    meta = store.read_attrs("experiment")  # dict
+    names = store.list_datasets("experiment")  # ["values"]
+    store.has("experiment/values")  # True
 ```
 
 ### Data model support
@@ -37,9 +37,11 @@ with Store("data.h5", mode="r") as store:
 from bundle.core.data import Data
 from bundle.hdf5 import Store
 
+
 class RunMeta(Data):
     version: str
     machine: str
+
 
 with Store("data.h5", mode="w") as store:
     store.write_attrs("run", RunMeta(version="1.0", machine="host"))

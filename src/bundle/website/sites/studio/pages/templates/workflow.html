@@ -1,0 +1,51 @@
+{% extends "layout.html" %}
+{% block scripts %}
+  <script type="module" src="{{ url_for('static', path='workflows.js') }}?v={{ asset_version }}"></script>
+{% endblock %}
+{% block title %}{{ workflow }} · TheBundle Studio{% endblock %}
+{% block main %}
+  <main class="page" data-workflow="{{ workflow }}">
+    <div class="page-head"><div>
+      <a class="back" href="/workflows">Workflows</a>
+      <h1>{{ workflow }}</h1>
+      <p class="sub" data-summary>—</p>
+    </div></div>
+
+    <div class="with-aside">
+      <form class="card form run" data-run aria-label="Settings">
+        <div class="fields" data-controls></div>
+        <div class="actions">
+          <button type="submit" class="primary">Run</button>
+          <button type="button" data-reset>Reset settings</button>
+          <p class="status" data-status role="status"></p>
+        </div>
+      </form>
+
+      <aside class="stack">
+        <section class="card requirements" data-requirements aria-labelledby="models-title" hidden>
+          <h2 id="models-title">Models</h2>
+          <p class="error" data-blocked hidden></p>
+          <button type="button" class="primary" data-install-missing hidden>Install missing models</button>
+          <p class="notice" data-license-flag hidden></p>
+          <details class="more" data-requirement-details><summary data-requirement-summary>—</summary>
+            <ul class="requirement-list" data-requirement-list></ul>
+          </details>
+          <p class="status" data-install-status role="status"></p>
+        </section>
+      </aside>
+    </div>
+
+    <details class="more"><summary>Advanced: edit the workflow's JSON</summary>
+      <section class="card form raw" aria-label="API JSON">
+        <p class="hint">This runs or saves the JSON exactly as written here. The settings above are not applied to it.</p>
+        <textarea data-raw spellcheck="false" aria-label="API JSON"></textarea>
+        <div class="actions">
+          <button type="button" data-run-raw>Run this JSON</button>
+          <input data-save-name aria-label="New workflow name" placeholder="new workflow name" autocomplete="off">
+          <button type="button" data-save>Save as workflow</button>
+        </div>
+        <p class="status" data-raw-status role="status"></p>
+      </section>
+    </details>
+  </main>
+{% endblock %}

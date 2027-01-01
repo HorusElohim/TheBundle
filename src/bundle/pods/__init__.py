@@ -17,6 +17,6 @@
 # specific language governing permissions and limitations
 # under the License.
 
-"""Bundle pods CLI package."""
+"""Containerized services managed through Docker Compose."""
 
-from .manager import PodManager, PodSpec
+from .manager import ContainerState, PodManager, PodSpec, PodState, PodStatus

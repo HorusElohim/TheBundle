@@ -1,0 +1,39 @@
+{% extends "layout.html" %}
+{% block scripts %}
+  <script type="module" src="{{ url_for('static', path='budget.js') }}?v={{ asset_version }}"></script>
+{% endblock %}
+{% block title %}Budget · TheBundle Studio{% endblock %}
+{% block main %}
+  <main class="page" data-budget-page>
+    <div class="page-head"><div><h1>Budget</h1>
+      <p class="sub">Limits for paid generation. Everything else runs on this machine for free. <span data-field="configured"></span></p></div></div>
+
+    <div class="with-aside even">
+      <section class="card" aria-labelledby="spend-title">
+        <div class="card-head"><h2 id="spend-title">Spent</h2><span class="chip" data-field="paid">—</span></div>
+        <dl class="meters large">
+          <div><dt>Today</dt><dd data-field="today">—</dd><meter data-meter="today" min="0" max="1" value="0" aria-label="Spent today"></meter></div>
+          <div><dt>This month</dt><dd data-field="month">—</dd><meter data-meter="month" min="0" max="1" value="0" aria-label="Spent this month"></meter></div>
+        </dl>
+        <p class="hint">Counted by Studio from the estimates you approved. Higgsfield does not report a balance.</p>
+      </section>
+
+      <form class="card form" data-budget-form aria-labelledby="limits-title">
+        <h2 id="limits-title">Limits</h2>
+        <label class="switch"><input type="checkbox" name="paid_enabled"> Allow paid generation</label>
+        <div class="row">
+          <label>Per job (USD)<input name="per_job_usd" type="number" min="0" step="0.01" required></label>
+          <label>Per day (USD)<input name="daily_usd" type="number" min="0" step="0.01" required></label>
+          <label>Per month (USD)<input name="monthly_usd" type="number" min="0" step="0.01" required></label>
+        </div>
+        <div class="actions"><button type="submit" class="primary">Save limits</button><p class="status" data-status role="status"></p></div>
+      </form>
+    </div>
+
+    <section class="block" aria-labelledby="ledger-title">
+      <div class="block-head"><h2 id="ledger-title">Approved paid jobs</h2></div>
+      <ul class="job-list" data-ledger></ul>
+      <p class="hint" data-ledger-empty hidden>Nothing approved yet.</p>
+    </section>
+  </main>
+{% endblock %}
